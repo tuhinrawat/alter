@@ -886,3 +886,10 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
   .rt-brand__word { font-size: 18px; }
   header.st-header { height: auto; }
 }
+
+/* ---- Chat settings in the sidebar (richtext-chatsettings.js) */
+#sampling-btn.rt-cs__gone, #sampling-btn[hidden] { display: none !important; }
+#drawer[hidden] { display: none !important; }
+.rt-cs .st-drawer__body { padding: 2px 0 12px; overflow: visible; gap: 18px; }
+.rt-cs .st-drawer__foot, .rt-cs > div:last-child:not(.st-drawer__body) { position: sticky; bottom: 0; display: flex; gap: 8px; justify-content: flex-end;
+  padding: 10px 0; background: var(--st-surface); border-top: 1px solid var(--st-line-soft); }
