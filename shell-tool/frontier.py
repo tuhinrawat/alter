@@ -45,7 +45,7 @@ DEFAULTS = {
         "openai": {"judge": "", "checker": ""},
         "gemini": {"judge": "", "checker": ""},
         "custom": {"judge": "", "checker": ""},
-        "gemini_cli": {"judge": "", "checker": ""},
+        "gemini_cli": {"judge": "auto", "checker": "auto"},
     },
     "failover": True,                        # when a provider fails (credit, key, limits, down), try the next one
     "chain": [],                             # your order of providers after the primary one (empty: the default order)
@@ -557,6 +557,8 @@ def test_provider(prov):
         r = _ask(prov, m, "", "Reply with exactly: OK", 50, False, "checker", None)
     except Exception as e:      # noqa: BLE001
         why = P.classify(str(e))
+        if why and why[0]:
+            P.rest(PROVIDER_STATE, prov, why[0], why[1])      # a failed test counts: skip it until it can work again
         return {"ok": False, "error": str(e)[:300], "reason": why[1] if why else None}
     P.clear(PROVIDER_STATE, prov)
     _write_ledger({"id": "t" + uuid.uuid4().hex[:8], "time": time.time(), "purpose": "connection test", "provider": prov, "model": m,
@@ -693,8 +695,8 @@ def handle(method, path, one, body, pdir_of):
                 ids = sorted({m["id"].split("/", 1)[1] for m in openrouter_models() if m["id"].startswith("google/gemini")}, reverse=True)
             except OSError:
                 ids = []
-            return 200, {"models": [{"id": m, "name": m, "in": 0, "out": 0} for m in ids],
-                         "note": "Uses your Google plan through the Gemini CLI; no per-token charge here"}
+            return 200, {"models": [{"id": "auto", "name": "auto", "in": 0, "out": 0}] + [{"id": m, "name": m, "in": 0, "out": 0} for m in ids],
+                         "note": "Uses your Google plan through the Gemini CLI; no per-token charge here. auto lets the CLI pick."}
         if prov in ("openai", "gemini", "custom"):
             try:
                 ids = P.list_models(prov, settings(), K)

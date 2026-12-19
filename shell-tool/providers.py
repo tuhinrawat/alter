@@ -47,8 +47,9 @@ DEFAULT_MODELS = {   # role -> model, per provider (you can change them in the F
     "gemini": {"judge": "", "checker": ""},
     "custom": {"judge": "", "checker": ""},
     "claude_cli": {"judge": "opus", "checker": "haiku"},
-    "gemini_cli": {"judge": "", "checker": ""},
+    "gemini_cli": {"judge": "auto", "checker": "auto"},      # auto: the Gemini CLI picks (Pro for hard prompts, Flash otherwise)
 }
+GEMINI_HOME = os.path.expanduser(r"~\.gemini")
 
 
 # ------------------------------------------------------------------ which providers are usable, and resting ones
@@ -68,11 +69,14 @@ def ready(prov, s, K):
     if info["kind"] == "cli":
         if not cli_path("claude" if prov == "claude_cli" else "gemini"):
             return False, "not installed"
+        if prov == "gemini_cli" and not any(os.path.exists(os.path.join(GEMINI_HOME, f)) for f in ("oauth_creds.json", "google_accounts.json")) \
+                and not os.environ.get("GEMINI_API_KEY"):
+            return False, "not signed in"
     elif not K.get_key(prov):
         return False, "no key"
     if prov == "custom" and not (s.get("custom") or {}).get("base"):
         return False, "no address"
-    if not (s["models"].get(prov) or {}).get("judge") and prov in ("openai", "gemini", "custom", "gemini_cli"):
+    if not (s["models"].get(prov) or {}).get("judge") and prov in ("openai", "gemini", "custom"):
         return False, "pick a judge model"
     return True, ""
 
@@ -211,11 +215,14 @@ def call_gemini_cli(model, system, user, timeout=900):
     if not exe:
         raise RuntimeError("the Gemini CLI (gemini) is not installed")
     prompt = (system + "\n\n" if system else "") + user
-    args = [exe, "-p", "Follow the instructions in the input above and answer.", "--output-format", "json"]
-    if model:
+    # read-only (plan mode: no tool may run) and from an empty folder, so the judge never sees or touches your files
+    args = [exe, "-p", "Follow the instructions in the input above and answer.", "--output-format", "json", "--approval-mode", "plan"]
+    if model and model != "auto":
         args += ["-m", model]
+    work = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs", "gemini-empty")
+    os.makedirs(work, exist_ok=True)
     p = subprocess.run(args, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                       cwd=work, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = (p.stdout or "").strip()
     try:
         d = json.loads(out[out.index("{"):])
@@ -245,6 +252,4 @@ def list_models(prov, s, K):
         if prov == "gemini":
             ids = [i for i in ids if i.startswith("gemini") and not re.search(r"embedding|image|tts|live|audio", i)]
         return ids
-    if prov == "gemini_cli":
-        return ["gemini-3.8-pro", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-2.5-flash"]
     return []

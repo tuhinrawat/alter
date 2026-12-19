@@ -797,3 +797,22 @@ pre, code, kbd, samp, .hljs, .rt-files__code { font-family: var(--rt-mono) !impo
 .rt-pv__acts .rt-f__btn { padding: 2px 8px; font-size: var(--st-fs-xs); }
 .rt-pv__custom { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; font-size: var(--st-fs-xs); }
 .rt-pv__custom .st-input { width: 100%; box-sizing: border-box; }
+
+/* Frontier panel: tabs and cards */
+.rt-ft__tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--st-line); margin: -2px 0 10px; position: sticky; top: 0; background: var(--st-surface); z-index: 2; }
+.rt-ft__tabs::-webkit-scrollbar { display: none; }
+.rt-ft__tabs button { border: 0; background: none; padding: 7px 9px; cursor: pointer; color: var(--st-ink-muted); white-space: nowrap;
+  font: 500 var(--st-fs-sm) var(--rt-sans); border-bottom: 2px solid transparent; }
+.rt-ft__tabs button[aria-selected="true"] { color: var(--st-ink); border-bottom-color: var(--st-accent); }
+.rt-ft__card { border: 1px solid var(--st-line-soft); border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 6px; }
+.rt-ft__h { font: 600 var(--st-fs-xs) var(--rt-sans); text-transform: uppercase; letter-spacing: .05em; color: var(--st-ink-muted); }
+.rt-ft__seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px; border-radius: 10px; background: var(--st-surface-2); }
+.rt-ft__seg button { border: 0; border-radius: 8px; padding: 7px 2px; background: transparent; color: var(--st-ink-muted); cursor: pointer; font: 600 var(--st-fs-xs) var(--rt-sans); }
+.rt-ft__seg button[aria-pressed="true"] { background: var(--st-accent); color: var(--st-accent-ink, #fff); }
+.rt-ft__now { display: flex; gap: 8px; align-items: center; font-size: var(--st-fs-sm); }
+.rt-ft__chain { display: flex; flex-wrap: wrap; gap: 4px; }
+.rt-ft__chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--st-surface-2); color: var(--st-ink); }
+.rt-ft__chip--rest { color: var(--st-warn-text); background: color-mix(in srgb, var(--st-warn) 16%, transparent); }
+.rt-ft__link { border: 0; background: none; padding: 0; color: var(--st-accent); cursor: pointer; font: inherit; font-size: var(--st-fs-xs); align-self: flex-start; }
+.rt-ft__muted { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--st-ink-muted); margin-left: 6px; }
+.rt-ft__card .rt-mgrid { margin: 0; }

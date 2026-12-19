@@ -70,14 +70,15 @@
   const pct = (v) => (v == null ? "–" : Math.round(v * 100) + "%");
   const money = (v) => (v == null ? "–" : v < 0.01 && v > 0 ? "$" + v.toFixed(4) : "$" + v.toFixed(2));
   async function drawMetrics() {
-    const fp = document.querySelector('.rt-sb__pane[data-pane="frontier"] [data-f="body"]');
+    const fp = document.querySelector('.rt-sb__pane[data-pane="frontier"] [data-f="metrics"]');   // the Overview tab only
     if (!fp || fp.querySelector("[data-metrics]")) return;
     const box = document.createElement("div");
     box.dataset.metrics = "1";
-    fp.prepend(box);
+    box.className = "rt-ft__card";
+    fp.append(box);
     try {
       const m = await api("/agent/metrics?days=30");
-      box.innerHTML = `<div class="rt-sb__sec">Measurements · last 30 days</div>
+      box.innerHTML = `<div class="rt-ft__h">Last 30 days</div>
         <div class="rt-mgrid">
           <div><b>${m.runs}</b><span>Code mode runs</span></div>
           <div><b>${pct(m.escalation_rate)}</b><span>needed the frontier model</span></div>

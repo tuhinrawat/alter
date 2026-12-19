@@ -119,47 +119,70 @@
   async function savePool(next, routing) {
     try { pool = {...pool, ...(await api("/frontier/pool", {pool: next, routing}))}; await load(); } catch (e) { say("warn", "Could not save the judges", e.message); }
   }
+  const TABS = [["overview", "Overview"], ["providers", "Providers"], ["judges", "Judges"], ["learning", "Learning"],
+                ["activity", "Activity"], ["settings", "Settings"]];
+  let tab = (() => { try { return localStorage.getItem("strata.frontier.tab") || "overview"; } catch (e) { return "overview"; } })();
   function draw(proj) {
     const s = st.settings, sp = st.spend, prov = s.provider, m = s.models[prov];
     const pinfo = (st.providers || []).find((x) => x.id === prov) || {};
     const ready = !!pinfo.ready;
-    let html = `<div class="rt-sb__sec">Level</div>
-      <select class="rt-f__sel" data-set="level">${Object.entries(LEVELS).map(([k, v]) => `<option value="${k}"${k === s.level ? " selected" : ""}>${v[0]}</option>`).join("")}</select>
-      <div class="rt-f__note">${E(LEVELS[s.level][1])}</div>
-      <div class="rt-sb__sec">Providers</div>
-      <div class="rt-f__note">Add every key or subscription you have. Alter uses the first one; if it runs out of credit, refuses its
-        key, hits a rate or plan limit or is down, it rests for a while and the same request goes to the next one.</div>
-      <label class="rt-f__chk"><input type="checkbox" data-set="failover"${s.failover !== false ? " checked" : ""}> Switch to the next provider automatically when one fails</label>
-      <div class="rt-f__note">Order now: ${(st.chain || []).map((c, i) => `${i + 1}. ${E((PROVIDERS[c] || [c])[0])}`).join(" → ") || "nothing is set up yet"}</div>
-      ${providersHtml(s)}
-      <div class="rt-sb__sec">Models</div>
-      ${poolHtml(prov)}
-      <label class="rt-f__lab">Checker <span>quick, cheap checks</span></label><select class="rt-f__sel" data-model="checker">${modelOptions(prov, m.checker)}</select>`;
-    if (prov === "openrouter") html += `<div class="rt-sb__sec">Privacy</div>
-      <label class="rt-f__chk"><input type="checkbox" data-set="openrouter_no_data_collection"${s.openrouter_no_data_collection ? " checked" : ""}> Only providers that don't collect your data</label>
-      <label class="rt-f__chk"><input type="checkbox" data-set="openrouter_zdr"${s.openrouter_zdr ? " checked" : ""}> Zero data retention only (stricter; fewer models)</label>`;
-    html += `<div class="rt-sb__sec">Chat</div>
-      <label class="rt-f__chk"><input type="checkbox" data-set="chat_checks"${s.chat_checks !== false ? " checked" : ""}> Fact-check chat answers that contain prices, numbers, dates, or medical, legal or financial claims</label>
-      <div class="rt-f__note">Sends the question, the answer and the web pages Qwen read to the judge. Automatic on Light and Full; on On demand each answer gets a button instead.</div>`;
-    html += learningHtml(s);
-    html += `<div class="rt-sb__sec">Budgets</div>${bar("Month", sp.month, s.budgets.month)}${bar("Day", sp.day, s.budgets.day)}
-      <div class="rt-f__note">Each session may also spend up to <input class="rt-f__budget" data-budget="session" type="number" min="0" step="0.25" value="${s.budgets.session}"> before it stops asking. ${sp.calls_month} call(s) this month.</div>`;
-    if (proj) {
-      const p = st.project || {allowed: false, exclude: []};
-      html += `<div class="rt-sb__sec">This project · ${E(proj.name)}</div>
-        <label class="rt-f__chk"><input type="checkbox" data-project-allow${p.allowed ? " checked" : ""}> Allow sending this project's code to the frontier model</label>
-        <div class="rt-f__note">Never sent (one pattern per line):</div>
-        <textarea class="st-input rt-f__ex" data-project-exclude rows="3" spellcheck="false">${E((p.exclude || []).join("\n"))}</textarea>`;
-    } else html += `<div class="rt-sb__sec">Projects</div><div class="rt-f__note">Open a project in Code mode to allow or block it. Projects start blocked.</div>`;
-    html += `<div class="rt-sb__sec">Test</div>
-      <button type="button" class="rt-f__btn" data-test${ready ? "" : " disabled"}>Test the connection</button>
-      <span class="rt-f__note" data-test-out>${prov === "claude_cli" ? "Uses a little of your Claude plan." : "Costs a tiny fraction of a cent."}</span>
-      <div class="rt-sb__sec">Recent calls</div>
-      ${logRows.length ? logRows.slice(0, 30).map((r) => `<button type="button" class="rt-sbrow" data-sent="${E(r.id)}">
-        <span class="rt-dot ${r.ok ? "" : "rt-dot--bad"}"></span><span class="rt-sbrow__main"><b>${E(r.purpose)} · ${E(r.model)}</b>
-        <span>${new Date(r.time * 1000).toLocaleString()} · ${r.ok ? `${r.in} in / ${r.out} out${r.removed ? ` · ${r.removed} secret(s) removed` : ""}` : E(r.error || "failed")}</span></span>
-        <span class="rt-sbrow__side">${money(r.cost)}</span></button>`).join("") : `<div class="rt-sb__empty">Nothing sent yet.</div>`}
-      <div data-f="sent"></div>`;
+    const provs = st.providers || [];
+    const label = (id) => E((PROVIDERS[id] || [id])[0]);
+    let html = `<div class="rt-ft__tabs" role="tablist">${TABS.map(([k, v]) => `<button type="button" role="tab" data-ftab="${k}" aria-selected="${k === tab}">${v}</button>`).join("")}</div>`;
+    if (tab === "overview") {
+      const answering = (st.chain || []).find((id) => !(provs.find((x) => x.id === id) || {}).resting);
+      html += `<div class="rt-ft__card">
+          <div class="rt-ft__h">How much to use the frontier model</div>
+          <div class="rt-ft__seg">${Object.entries(LEVELS).map(([k, v]) => `<button type="button" data-level="${k}" aria-pressed="${k === s.level}">${v[0]}</button>`).join("")}</div>
+          <div class="rt-f__note">${E(LEVELS[s.level][1])}</div></div>
+        <div class="rt-ft__card">
+          <div class="rt-ft__h">Who answers</div>
+          <div class="rt-ft__now">${answering ? `<span class="rt-dot"></span><b>${label(answering)}</b> answers now` : `<span class="rt-dot rt-dot--bad"></span><b>No provider is available</b>`}</div>
+          <div class="rt-ft__chain">${(st.chain || []).map((id, i) => { const x = provs.find((y) => y.id === id) || {};
+            return `<span class="rt-ft__chip${x.resting ? " rt-ft__chip--rest" : ""}" title="${x.resting ? E("Resting: " + x.resting.why) : "Ready"}">${i + 1}. ${label(id)}${x.resting ? " · resting" : ""}</span>`; }).join("")}</div>
+          <button type="button" class="rt-ft__link" data-ftab="providers">Manage providers →</button></div>
+        <div class="rt-ft__card"><div class="rt-ft__h">Spending</div>${bar("Month", sp.month, s.budgets.month)}${bar("Day", sp.day, s.budgets.day)}
+          <div class="rt-f__note">${sp.calls_month} call(s) this month. Change the limits in <button type="button" class="rt-ft__link" data-ftab="settings">Settings</button>.</div></div>
+        <div data-f="metrics"></div>
+        <div class="rt-ft__card"><div class="rt-ft__h">Switches</div>
+          <label class="rt-f__chk"><input type="checkbox" data-set="chat_checks"${s.chat_checks !== false ? " checked" : ""}> Fact-check chat answers with prices, numbers, dates, or medical, legal or financial claims</label>
+          <label class="rt-f__chk"><input type="checkbox" data-set="falsify"${s.falsify !== false ? " checked" : ""}> After a check passes, Qwen runs the judge's falsification tests (free, on this PC)</label>
+          <label class="rt-f__chk"><input type="checkbox" data-set="failover"${s.failover !== false ? " checked" : ""}> Switch provider automatically when one fails</label></div>`;
+    } else if (tab === "providers") {
+      html += `<div class="rt-f__note">Add every key or subscription you have. Alter uses them in this order; one that runs out of credit,
+          refuses its key, hits a limit or is down rests for a while and the same request goes to the next.</div>
+        <div class="rt-ft__chain">${(st.chain || []).map((id, i) => `<span class="rt-ft__chip">${i + 1}. ${label(id)}</span>`).join("") || `<span class="rt-f__note">Nothing is set up yet.</span>`}</div>
+        ${providersHtml(s)}`;
+    } else if (tab === "judges") {
+      html += `<div class="rt-f__note">The judges for <b>${label(prov)}</b>, your primary provider. Other providers use the same model family when they have it, otherwise their own judge (Providers tab).</div>
+        ${poolHtml(prov)}
+        <label class="rt-f__lab">Checker <span>quick, cheap checks (risk advice)</span></label><select class="rt-f__sel" data-model="checker">${modelOptions(prov, m.checker)}</select>`;
+      if (prov === "openrouter") html += `<div class="rt-sb__sec">Privacy on OpenRouter</div>
+        <label class="rt-f__chk"><input type="checkbox" data-set="openrouter_no_data_collection"${s.openrouter_no_data_collection ? " checked" : ""}> Only providers that don't collect your data</label>
+        <label class="rt-f__chk"><input type="checkbox" data-set="openrouter_zdr"${s.openrouter_zdr ? " checked" : ""}> Zero data retention only (stricter; fewer models)</label>`;
+    } else if (tab === "learning") {
+      html += learningHtml(s).replace(`<div class="rt-sb__sec">Learning</div>`, "");
+    } else if (tab === "activity") {
+      html += `<div class="rt-ft__card"><div class="rt-ft__h">Test the primary provider</div>
+          <button type="button" class="rt-f__btn" data-test${ready ? "" : " disabled"}>Test the connection</button>
+          <span class="rt-f__note" data-test-out>${prov.endsWith("_cli") ? "Uses a little of your plan." : "Costs a tiny fraction of a cent."}</span></div>
+        <div class="rt-sb__sec">Recent calls <span class="rt-ft__muted">click one to see exactly what was sent</span></div>
+        ${logRows.length ? logRows.slice(0, 40).map((r) => `<button type="button" class="rt-sbrow" data-sent="${E(r.id)}">
+          <span class="rt-dot ${r.ok ? "" : "rt-dot--bad"}"></span><span class="rt-sbrow__main"><b>${E(r.purpose)} · ${E(String(r.model || "").split("/").pop())}</b>
+          <span>${new Date(r.time * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})} · ${label(r.provider || "")}${(r.failover_from || []).length ? " (after " + r.failover_from.map(label).join(", ") + ")" : ""} · ${r.ok ? `${r.in} in / ${r.out} out` : E(String(r.error || "failed").slice(0, 90))}</span></span>
+          <span class="rt-sbrow__side">${money(r.cost)}</span></button>`).join("") : `<div class="rt-sb__empty">Nothing sent yet.</div>`}
+        <div data-f="sent"></div>`;
+    } else {
+      html += `<div class="rt-sb__sec">Budgets</div>${bar("Month", sp.month, s.budgets.month)}${bar("Day", sp.day, s.budgets.day)}
+        <div class="rt-f__note">Each Code mode session may also spend up to <input class="rt-f__budget" data-budget="session" type="number" min="0" step="0.25" value="${s.budgets.session}">. A call that would go over any limit is not sent.</div>`;
+      if (proj) {
+        const pj = st.project || {allowed: false, exclude: []};
+        html += `<div class="rt-sb__sec">This project · ${E(proj.name)}</div>
+          <label class="rt-f__chk"><input type="checkbox" data-project-allow${pj.allowed ? " checked" : ""}> Allow sending this project's code to the frontier model</label>
+          <div class="rt-f__note">Never sent (one pattern per line):</div>
+          <textarea class="st-input rt-f__ex" data-project-exclude rows="3" spellcheck="false">${E((pj.exclude || []).join("\n"))}</textarea>`;
+      } else html += `<div class="rt-sb__sec">Projects</div><div class="rt-f__note">Open a project in Code mode to allow or block it. Projects start blocked.</div>`;
+    }
     pane.el.querySelector('[data-f="body"]').innerHTML = html;
     W.StrataSidebar.badge("frontier", 0);
     W.StrataSidebar.sub(`${money(sp.month)} this month · ${LEVELS[s.level][0]}`);
@@ -185,7 +208,6 @@
         <div><b>${outs.held || 0}</b><span>passes confirmed by tests</span></div>
         <div><b>${L.reused_hints || 0}</b><span>paid calls saved by memory</span></div></div>
       <div class="rt-f__note">${Object.entries(kinds).map(([k, n]) => `${n} ${E(k)}`).join(" · ") || "No cases yet."}</div>
-      <label class="rt-f__chk"><input type="checkbox" data-set="falsify"${L.falsify !== false ? " checked" : ""}> After a check passes, Qwen runs the judge's falsification tests (free, on this PC)</label>
       <div class="rt-f__lab">Frontier calls per task, by week <span>should fall as Alter learns</span></div>
       <div class="rt-learn__trend">${trend.length ? trend.map((w) => `<div title="${E(w.week)}: ${w.tasks} task(s), ${w.calls} call(s), $${w.cost}"><i style="height:${Math.max(4, 44 * w.calls_per_task / maxc)}px"></i><span>${w.calls_per_task}</span></div>`).join("") : `<span class="rt-f__note">No Code mode tasks yet.</span>`}</div>
       <div class="rt-f__lab">When a check is worth it <span>learned from real results</span></div>
@@ -225,6 +247,10 @@
     }
   }
   async function onClick(e) {
+    const ft = e.target.closest("[data-ftab]");
+    if (ft) { tab = ft.dataset.ftab; try { localStorage.setItem("strata.frontier.tab", tab); } catch (err) {} draw(W.StrataCode && W.StrataCode.project && W.StrataCode.project()); return; }
+    const lv = e.target.closest("[data-level]");
+    if (lv) return saveSettings({level: lv.dataset.level});
     const la = e.target.closest("[data-lesson-act]");
     if (la) {
       const path = la.dataset.kind === "chat" ? "/frontier/chat-lessons" : "/frontier/global-lessons";
