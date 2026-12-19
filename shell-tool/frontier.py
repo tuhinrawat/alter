@@ -539,7 +539,16 @@ def status(pdir=None):
                       "key": K.describe(pid) if info["kind"] == "key" else None,
                       "installed": bool(P.cli_path("claude" if pid == "claude_cli" else "gemini")) if info["kind"] == "cli" else None,
                       "models": s["models"].get(pid) or P.DEFAULT_MODELS[pid], "disabled": pid in (s.get("disabled") or [])})
-    return {"settings": s, "providers": provs, "chain": P.chain(s, K, PROVIDER_STATE),
+    month0 = time.mktime(time.localtime()[:2] + (1, 0, 0, 0, 0, 0, -1))
+    split = {}
+    for r in ledger(month0):                                 # where this month's money went (the budget counts all of it)
+        proj = str(r.get("project") or "")
+        k = "evaluations" if "frontier-eval" in proj else "fact checks" if r.get("purpose") == "fact check" else \
+            "your Code mode work" if proj else "other"
+        a = split.setdefault(k, {"calls": 0, "cost": 0.0})
+        a["calls"] += 1
+        a["cost"] = round(a["cost"] + (r.get("cost") or 0), 4)
+    return {"settings": s, "providers": provs, "chain": P.chain(s, K, PROVIDER_STATE), "spend_split": split,
             "keys": {pid: K.describe(pid) for pid in P.REGISTRY if P.REGISTRY[pid]["kind"] == "key"},
             "claude_cli": {"installed": bool(cli)}, "spend": spend(), "left": budget_left(),
             "project": project_settings(pdir) if pdir else None, "prices": ANTHROPIC_PRICES}

@@ -78,7 +78,7 @@
     fp.append(box);
     try {
       const m = await api("/agent/metrics?days=30");
-      box.innerHTML = `<div class="rt-ft__h">Last 30 days</div>
+      box.innerHTML = `<div class="rt-ft__h">Your work, last 30 days <span class="rt-ft__muted">evaluations left out</span></div>
         <div class="rt-mgrid">
           <div><b>${m.runs}</b><span>Code mode runs</span></div>
           <div><b>${pct(m.escalation_rate)}</b><span>needed the frontier model</span></div>

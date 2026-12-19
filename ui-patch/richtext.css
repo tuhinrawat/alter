@@ -893,3 +893,8 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .rt-cs .st-drawer__body { padding: 2px 0 12px; overflow: visible; gap: 18px; }
 .rt-cs .st-drawer__foot, .rt-cs > div:last-child:not(.st-drawer__body) { position: sticky; bottom: 0; display: flex; gap: 8px; justify-content: flex-end;
   padding: 10px 0; background: var(--st-surface); border-top: 1px solid var(--st-line-soft); }
+
+.rt-ft__split { display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
+.rt-ft__split div { display: grid; grid-template-columns: 1fr auto 70px; gap: 8px; align-items: baseline; font-size: var(--st-fs-xs); }
+.rt-ft__split span { color: var(--st-ink-muted); text-transform: capitalize; }
+.rt-ft__split small { color: var(--st-ink-muted); text-align: right; }

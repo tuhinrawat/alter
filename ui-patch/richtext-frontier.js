@@ -142,7 +142,9 @@
             return `<span class="rt-ft__chip${x.resting ? " rt-ft__chip--rest" : ""}" title="${x.resting ? E("Resting: " + x.resting.why) : "Ready"}">${i + 1}. ${label(id)}${x.resting ? " · resting" : ""}</span>`; }).join("")}</div>
           <button type="button" class="rt-ft__link" data-ftab="providers">Manage providers →</button></div>
         <div class="rt-ft__card"><div class="rt-ft__h">Spending</div>${bar("Month", sp.month, s.budgets.month)}${bar("Day", sp.day, s.budgets.day)}
-          <div class="rt-f__note">${sp.calls_month} call(s) this month. Change the limits in <button type="button" class="rt-ft__link" data-ftab="settings">Settings</button>.</div></div>
+          ${Object.keys(st.spend_split || {}).length ? `<div class="rt-ft__split">${Object.entries(st.spend_split).sort((a, b) => b[1].cost - a[1].cost)
+            .map(([k, v]) => `<div><span>${E(k)}</span><b>${money(v.cost)}</b><small>${v.calls} call${v.calls === 1 ? "" : "s"}</small></div>`).join("")}</div>` : ""}
+          <div class="rt-f__note">This month, by where it went. The limits count all of it. Change them in <button type="button" class="rt-ft__link" data-ftab="settings">Settings</button>.</div></div>
         <div data-f="metrics"></div>
         <div class="rt-ft__card"><div class="rt-ft__h">Switches</div>
           <label class="rt-f__chk"><input type="checkbox" data-set="chat_checks"${s.chat_checks !== false ? " checked" : ""}> Fact-check chat answers with prices, numbers, dates, or medical, legal or financial claims</label>
