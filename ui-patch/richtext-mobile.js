@@ -40,7 +40,7 @@
       return `<button type="button" class="rt-msheet__item" data-pane="${E(b.dataset.pane)}"><span class="rt-msheet__ico">${b.querySelector("span").innerHTML}</span>
         <span>${E(b.title)}</span>${badge && !badge.hidden && badge.textContent ? `<em>${E(badge.textContent)}</em>` : ""}</button>`;
     });
-    const tabs = [...document.querySelectorAll(".st-tabs button")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true")
+    const tabs = [...document.querySelectorAll(".st-tabs .st-tab:not([hidden])")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true")
       .map((b, i) => `<button type="button" class="rt-msheet__item" data-tab="${i}"><span class="rt-msheet__ico">◔</span><span>${E(b.textContent.trim())}</span></button>`);
     const unload = document.getElementById("unload-btn");
     sheet.querySelector(".rt-msheet__items").innerHTML = items.join("") + tabs.join("") +
@@ -57,7 +57,7 @@
     closeSheet();
     if (it.dataset.pane) { const b = document.querySelector(`.rt-sbstrip__btn[data-pane="${it.dataset.pane}"]`); if (b) b.click(); }
     else if (it.dataset.tab !== undefined) {
-      const tabs = [...document.querySelectorAll(".st-tabs button")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true");
+      const tabs = [...document.querySelectorAll(".st-tabs .st-tab:not([hidden])")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true");
       if (tabs[+it.dataset.tab]) tabs[+it.dataset.tab].click();
     } else if (it.hasAttribute("data-unload")) {
       if (confirm("Unload the model from the PC's memory? The next message loads it again.")) document.getElementById("unload-btn").click();

@@ -816,3 +816,73 @@ pre, code, kbd, samp, .hljs, .rt-files__code { font-family: var(--rt-mono) !impo
 .rt-ft__link { border: 0; background: none; padding: 0; color: var(--st-accent); cursor: pointer; font: inherit; font-size: var(--st-fs-xs); align-self: flex-start; }
 .rt-ft__muted { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--st-ink-muted); margin-left: 6px; }
 .rt-ft__card .rt-mgrid { margin: 0; }
+
+/* ---- Alter header and chat list (richtext-header.js) */
+@keyframes rt-sheen { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+@keyframes rt-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-accent) 55%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
+header.st-header {
+  height: 56px; gap: 14px; position: relative; z-index: 20;
+  background:
+    radial-gradient(120% 220% at 0% 0%, color-mix(in srgb, #22d3ee 9%, transparent), transparent 45%),
+    radial-gradient(120% 220% at 100% 0%, color-mix(in srgb, #a78bfa 8%, transparent), transparent 45%),
+    color-mix(in srgb, var(--st-surface) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(10px);
+  border-bottom: 0;
+}
+header.st-header::after {                      /* a thin glowing line instead of a plain border */
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, #34d399 18%, #22d3ee 50%, #a78bfa 82%, transparent);
+  background-size: 200% 100%; opacity: .75; animation: rt-sheen 14s linear infinite;
+}
+.st-header__brand[data-alter] { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; }
+.rt-brand__mark { width: 26px; height: 26px; display: grid; place-items: center; filter: drop-shadow(0 0 8px color-mix(in srgb, #22d3ee 45%, transparent)); }
+.rt-brand__mark svg { width: 26px; height: 26px; }
+.rt-brand__word { font: 750 20px/1 var(--rt-sans); letter-spacing: -.02em;
+  background: linear-gradient(100deg, var(--st-ink) 0%, var(--st-ink) 40%, #34d399 62%, #22d3ee 78%, #a78bfa 100%);
+  background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: rt-sheen 18s ease-in-out infinite alternate; }
+.rt-brand__tag { font: 600 9.5px/1 var(--rt-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--st-ink-muted);
+  padding: 3px 6px; border: 1px solid var(--st-line); border-radius: 6px; }
+/* views: Chat plus a More menu */
+.st-tabs.rt-tabs { background: transparent; border: 0; padding: 0; gap: 2px; margin-left: 6px; position: relative; overflow: visible; }
+.st-tabs.rt-tabs .st-tab:not([data-tab="chat"]) { display: none; }
+.st-tabs.rt-tabs .st-tab { height: 32px; border-radius: 9px; padding: 0 12px; font: 600 var(--st-fs-sm) var(--rt-sans); }
+.st-tabs.rt-tabs .st-tab[aria-selected="true"] { background: color-mix(in srgb, var(--st-accent) 14%, transparent); color: var(--st-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-accent) 40%, transparent); }
+.rt-viewmenu { position: relative; }
+.rt-viewmenu__btn { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 9px; border: 0; cursor: pointer;
+  background: transparent; color: var(--st-ink-muted); font: 600 var(--st-fs-sm) var(--rt-sans); }
+.rt-viewmenu__btn:hover { background: var(--st-surface-2); color: var(--st-ink); }
+.rt-viewmenu--on .rt-viewmenu__btn { color: var(--st-ink); background: color-mix(in srgb, var(--st-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-accent) 40%, transparent); }
+.rt-viewmenu__list { position: absolute; top: calc(100% + 8px); left: 0; min-width: 190px; padding: 6px; border-radius: 12px; z-index: 50;
+  background: var(--st-surface); border: 1px solid var(--st-line); box-shadow: 0 18px 40px rgba(0,0,0,.35); display: flex; flex-direction: column; gap: 2px; }
+.rt-viewmenu__list[hidden] { display: none; }
+.rt-viewmenu__list button { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+  color: var(--st-ink); font: 500 var(--st-fs-sm) var(--rt-sans); text-align: left; }
+.rt-viewmenu__list button:hover, .rt-viewmenu__list button[aria-current="true"] { background: var(--st-surface-2); }
+.rt-viewmenu__list svg { width: 16px; height: 16px; opacity: .8; }
+/* status capsule */
+header .st-pill { height: 30px; padding: 0 12px 0 10px; border-radius: 999px; font: 600 12px var(--rt-mono); letter-spacing: .02em;
+  background: color-mix(in srgb, var(--st-surface-2) 80%, transparent); border: 1px solid var(--st-line); }
+header .st-pill[data-state="generating"] { border-color: color-mix(in srgb, var(--st-accent) 50%, var(--st-line)); color: var(--st-ink); }
+header .st-pill[data-state="generating"] .st-pill__dot { animation: rt-pulse 1.6s ease-in-out infinite; }
+/* the Alter button and Unload: quieter */
+header .rt-turbo { height: 30px; padding: 0 11px; border-radius: 999px; font: 600 12px var(--rt-sans); background: transparent; border: 1px solid var(--st-line); }
+header #unload-btn { height: 30px; padding: 0 12px; border-radius: 999px; font: 600 12px var(--rt-sans); background: transparent; border: 1px solid var(--st-line); }
+header #unload-btn:not(:disabled):hover { border-color: var(--st-warn); color: var(--st-warn-text); }
+/* chat list: its own shade, a resize edge */
+.chat-sidebar { position: relative;
+  background: color-mix(in srgb, var(--st-surface) 70%, var(--st-bg)) !important;
+  background-image: linear-gradient(180deg, color-mix(in srgb, #22d3ee 3%, transparent), transparent 40%) !important;
+  border-right: 1px solid var(--st-line-soft); }
+.chat-sidebar[data-open="true"] { width: var(--rt-side-w, 272px); }
+.chat-sidebar .chat-item.on { background: color-mix(in srgb, var(--st-accent) 12%, transparent) !important; box-shadow: inset 2px 0 0 var(--st-accent); }
+.rt-side__grip { position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
+.rt-side__grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background .15s; }
+.chat-sidebar[data-open="true"] .rt-side__grip:hover::after, body.rt-resizing .rt-side__grip::after { background: var(--st-accent); }
+.chat-sidebar[data-open="false"] .rt-side__grip { display: none; }
+body.rt-resizing { cursor: col-resize; user-select: none; }
+@media (max-width: 720px) {
+  .rt-brand__tag, .rt-side__grip, .rt-viewmenu { display: none !important; }
+  .rt-brand__word { font-size: 18px; }
+  header.st-header { height: auto; }
+}

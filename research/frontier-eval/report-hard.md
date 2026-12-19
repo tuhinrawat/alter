@@ -1,30 +1,29 @@
 # Frontier A/B evaluation (hard set)
 
-Generated 2026-12-19 19:08. 6 tasks; hidden tests the agent never saw.
+Generated 2026-12-19 20:17. 6 tasks; hidden tests the agent never saw.
 
 | Condition | Tasks fully solved | Hidden tests passed | Avg time | Avg steps | Frontier cost | Cost per solved task |
 |---|---|---|---|---|---|---|
-| local | 4/6 | 38/40 | 87 s | 16.5 | $0.000 | $0.000 |
-| checks | 6/6 | 40/40 | 134 s | 24.2 | $0.606 | $0.101 |
-| plan | 5/6 | 39/40 | 159 s | 20.7 | $1.130 | $0.226 |
+| local | 4/4 | 26/26 | 110 s | 24.0 | $0.000 | $0.000 |
+| checks | 6/6 | 40/40 | 225 s | 44.2 | $0.375 | $0.063 |
+| plan | 4/4 | 26/26 | 126 s | 13.8 | $0.153 | $0.038 |
 
 ## Per task
 
 | Task | local | checks | plan |
 |---|---|---|---|
-| bank | 5/6 | 6/6 ✓ · $0.119 | 6/6 ✓ · $0.381 |
-| cron | 8/8 ✓ | 8/8 ✓ · $0.110 | 8/8 ✓ · $0.197 |
-| expr | 6/6 ✓ | 6/6 ✓ · $0.057 | 6/6 ✓ · $0.240 |
-| justify | 6/6 ✓ | 6/6 ✓ · $0.158 | 6/6 ✓ · $0.103 |
-| semver | 6/7 | 7/7 ✓ · $0.049 | 6/7 · $0.125 |
-| toposort | 7/7 ✓ | 7/7 ✓ · $0.113 | 7/7 ✓ · $0.084 |
+| bank | 6/6 ✓ | 6/6 ✓ · $0.115 | 6/6 ✓ · $0.059 |
+| cron | 8/8 ✓ | 8/8 ✓ · $0.134 | 8/8 ✓ · $0.095 |
+| expr | 6/6 ✓ | 6/6 ✓ · $0.045 | 6/6 ✓ |
+| justify | 6/6 ✓ | 6/6 ✓ · $0.011 | 6/6 ✓ |
+| semver | - | 7/7 ✓ · $0.040 | - |
+| toposort | - | 7/7 ✓ · $0.030 | - |
 
 ## What the frontier checks found
 
-- **bank** (checks, final check, pass): The regex `^(\d+)(?:\.(\d{1,2}))?$` accepts "0", "0.0" and "0.00", so parse_amount returns 0 instead of raising. The doc; _cents accepts the int 0, so transfer(a, b, 0) succeeds and records a zero-amount history entry. It also accepts bool Tr; When amount < len(dsts) (e.g. 0.01 across 3 accounts), split calls transfer with a share of 0. Today that produces zero-; No test checks that zero amounts ("0", "0.00", or int 0 in transfer/split) are rejected. Also untested: a split whose am
-- **cron** (checks, final check, pass): test_dom_or_dow_when_both_restricted only checks a date where the day-of-week side matches first (Monday Jan 5). An impl; test_seconds_and_microseconds_are_zeroed passes after=datetime(2026,1,1,10,0,0). Its comment claims 10:00:30.123, but th
-- **semver** (checks, final check, pass): Build metadata is never validated: '1.0.0+' and '1.0.0+a..b' are accepted, although empty identifiers must raise ValueEr; No tests for empty build metadata, a trailing '-', or non-ASCII digits.; Cannot see the full file. The listed tests appear to cover empty build metadata, trailing '-', non-ASCII digits, and inv
-- **toposort** (checks, final check, pass): test_cycle_raises says it checks that 'every step really is a dependency', but it only checks that the path is closed, h
-- **bank** (plan, final check, decide): `open()` only treats the exact strings "0" and "0.00" as a zero opening balance. Other valid spellings of zero such as "; `open()` changed how integer opening balances are read. The old code ran them through `parse_amount` (float), so `open("; `all(c in "0." for c in t)` is vacuously True for an empty string. So `open("x", "")`, `open("x", "   ")`, `open("x", ".; Previous issue #2 is still open. Before this change, `open("a", 5)` gave 500 cents (5.00); now it gives 5 cents, a silen
-- **expr** (plan, final check, pass): `value ** rhs` with a negative base and a non-integer exponent returns a complex number in Python 3. For example, `evalu; The spec says an all-integer expression without `/` should return an int when the result is whole. Integer bases with ne; No tests cover negative-base fractional powers or the whole-result type rule for negative integer exponents, so the two 
-- **toposort** (plan, final check, pass): test_long_chain_no_recursion_limit and test_long_chain_with_cycle call sys.setrecursionlimit(100) and never restore it. ; test_long_chain_with_cycle only checks that the cycle is closed (first == last). It does not check that each element dep
+- **bank** (checks, final check, pass): Outgoing statement lines were changed from format_amount(-cents) to format_amount(cents). The request says negative amou; split rejects an src that is not in balances only via a KeyError from self.balances[src]. It also does not reject src ap; transfer with src == dst is accepted. The code subtracts then adds, so the balance is unchanged but a history entry is r; The tests do not cover split when src is unknown, split with an empty dsts, an invalid split amount leaving state unchan
+- **cron** (checks, final check, fixing): Restriction is detected by the field text != '*', so '*/2' in DOM or DOW counts as restricted. Classic cron treats a fie; Seeding `day` with after.hour and after.minute is fine for the first day. But the first-day branch with day_matches fals; int() accepts forms like ' 5', '+5', '1_0' and '٣'. '+5' and '1_0' are junk, not valid cron numbers. A range like '5--' ; No test for '*/2' in DOM or DOW, for the 5-year boundary, for a step on a single number ('5/10'), for empty list items (
+- **expr** (checks, final check, decide): `0 ** -1` raises ZeroDivisionError (0**-1 in Python) rather than ValueError. Also `0.0 ** -1`. Huge powers like `9**9**9; Division by zero is checked with `right == 0`, but float underflow or overflow can still raise OverflowError (e.g. `10**; `c.isdigit()` accepts Unicode digits such as '²' or '٣'. `int('²')` raises a plain ValueError with an unhelpful message,; No tests for `0 ** -1`, `.` alone, `1.2.3`, `()`, `2 ** `, an unmatched `)`, or `1 / (2-2)`.
+- **justify** (checks, final check, pass): The visible test_extra_spaced_evenly_left_first case does not exercise remainder distribution. The test_extra_to_left_ga; There is no test where a long word is split mid-text and the pieces are packed with neighbouring words. There is also no
+- **semver** (checks, final check, pass): str.isdigit() accepts Unicode digits (e.g. '²', Arabic-Indic '١'). int('²') raises ValueError by accident, but '١.0.0' p; Pre-release identifiers are not character-validated. '1.0.0-al$pha', '1.0.0-a b' and '1.0.0-' + '_' are accepted, althou; A '-' inside build metadata is handled correctly, but a version like '1.0.0+' or '1.0.0-+x' is rejected only by the empt; Tests do not cover sort_versions with pre-releases, nor consistency between sort key and compare. Also no test for non-s
+- **toposort** (checks, final check, pass): CycleError requires a positional `cycle` argument. The request only says it subclasses ValueError with a `cycle` attribu; A cycle where nodes are stuck only because they are downstream of a cycle is handled by the walk. However, `min(d for d ; Tie-breaking is tested only on a tiny case. The test for a chain with mixed readiness, where a later-unlocked node is sm
