@@ -1,0 +1,133 @@
+// richtext-files.js - M7: the Files and Preview panels of the right sidebar (local add-on).
+// Files: a read-only view of the open project - folders, a name filter, the file with line numbers and colours. Step
+//   cards in Code mode ("Read calc.py", "Edit test_calc.py") open the file here.
+// Preview: your app running on this PC (a background job that serves http://localhost:PORT), shown in a sandboxed frame
+//   that can only load local addresses (Strata's page header allows nothing else). It opens by itself the first time a
+//   job starts serving.
+"use strict";
+(function (W) {
+  if (!W.StrataSidebar) return;
+  const BASE = window.StrataHostBase;
+  const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  async function api(path) {
+    const r = await fetch(BASE + path, {cache: "no-store"});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  }
+  const proj = () => W.StrataCode && W.StrataCode.project && W.StrataCode.project();
+  const LANG = {py: "python", js: "javascript", mjs: "javascript", ts: "typescript", tsx: "typescript", jsx: "javascript", json: "json",
+                md: "markdown", html: "xml", htm: "xml", xml: "xml", svg: "xml", css: "css", scss: "scss", ps1: "powershell", sh: "bash",
+                bat: "dos", cmd: "dos", yml: "yaml", yaml: "yaml", toml: "ini", ini: "ini", rs: "rust", go: "go", java: "java",
+                kt: "kotlin", cs: "csharp", cpp: "cpp", c: "c", h: "c", rb: "ruby", php: "php", sql: "sql", lua: "lua", swift: "swift"};
+
+  // ================================================================== Files
+  let cwd = ".", openPath = null;
+  const files = W.StrataSidebar.register({id: "files", icon: "▦", title: "Files", mount(el) {
+    el.innerHTML = `<div class="rt-files__bar"><input class="st-input rt-files__filter" placeholder="Filter this folder" spellcheck="false"></div>
+      <div class="rt-files__crumbs"></div><div class="rt-files__list"></div><div class="rt-files__view"></div>`;
+    el.querySelector(".rt-files__filter").addEventListener("input", (e) => {
+      const q = e.target.value.toLowerCase();
+      for (const b of el.querySelectorAll(".rt-files__list [data-name]")) b.hidden = q && !b.dataset.name.toLowerCase().includes(q);
+    });
+    el.addEventListener("click", (e) => {
+      const d = e.target.closest("[data-dir]"); if (d) return listDir(d.dataset.dir);
+      const f = e.target.closest("[data-file]"); if (f) return openFile(f.dataset.file);
+    });
+  }, show: () => { if (!openPath) listDir(cwd); }});
+  async function listDir(path) {
+    const p = proj(), el = files.el;
+    if (!p) { el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">Open a project in Code mode to browse its files.</div>`; return; }
+    try {
+      const d = await api(`/agent/tree?project=${encodeURIComponent(p.root)}&path=${encodeURIComponent(path)}`);
+      cwd = d.path;
+      const parts = d.path === "." ? [] : d.path.split("/");
+      el.querySelector(".rt-files__crumbs").innerHTML = `<button type="button" data-dir=".">${E(p.name)}</button>` +
+        parts.map((x, i) => ` / <button type="button" data-dir="${E(parts.slice(0, i + 1).join("/"))}">${E(x)}</button>`).join("");
+      const up = d.path === "." ? "" : `<button type="button" class="rt-files__item" data-dir="${E(parts.slice(0, -1).join("/") || ".")}" data-name="..">⬆ ..</button>`;
+      el.querySelector(".rt-files__list").innerHTML = up +
+        d.dirs.map((n) => `<button type="button" class="rt-files__item" data-dir="${E((d.path === "." ? "" : d.path + "/") + n)}" data-name="${E(n)}">📁 ${E(n)}</button>`).join("") +
+        d.files.map((f) => `<button type="button" class="rt-files__item" data-file="${E((d.path === "." ? "" : d.path + "/") + f.name)}" data-name="${E(f.name)}">📄 ${E(f.name)}<span>${f.size < 1024 ? f.size + " B" : Math.round(f.size / 1024) + " KB"}</span></button>`).join("");
+      el.querySelector(".rt-files__list").hidden = false;
+      el.querySelector(".rt-files__view").innerHTML = ""; openPath = null;
+      W.StrataSidebar.sub(d.path === "." ? p.root : d.path);
+    } catch (e) { el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">${E(e.message)}</div>`; }
+  }
+  async function openFile(path, line) {
+    const p = proj(), el = files.el;
+    if (!p) return;
+    if (!W.StrataSidebar.isOpen("files")) W.StrataSidebar.show("files");
+    try {
+      const d = await api(`/agent/file?project=${encodeURIComponent(p.root)}&path=${encodeURIComponent(path)}`);
+      openPath = d.path;
+      const ext = (d.path.split(".").pop() || "").toLowerCase(), lang = LANG[ext];
+      let html = E(d.text);
+      if (W.hljs && d.text.length < 300000) {
+        try { html = lang && W.hljs.getLanguage(lang) ? W.hljs.highlight(d.text, {language: lang, ignoreIllegals: true}).value : html; } catch (e) {}
+      }
+      const lines = html.split("\n");
+      const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) : ".";
+      el.querySelector(".rt-files__list").hidden = true;
+      el.querySelector(".rt-files__crumbs").innerHTML = `<button type="button" data-dir="${E(dir)}">⬅ ${E(dir === "." ? p.name : dir)}</button> / <b>${E(d.path.split("/").pop())}</b>`;
+      el.querySelector(".rt-files__view").innerHTML = `<div class="rt-files__meta">${E(d.path)} · ${lines.length} lines${d.cut ? " · only the first 400 KB" : ""} · read-only</div>
+        <pre class="rt-files__code hljs">${lines.map((l, i) => `<span class="rt-files__ln${line && i + 1 === line ? " rt-files__ln--hit" : ""}" data-line="${i + 1}"><i>${i + 1}</i>${l || " "}</span>`).join("\n")}</pre>`;
+      W.StrataSidebar.sub(d.path);
+      if (line) el.querySelector(`[data-line="${line}"]`)?.scrollIntoView({block: "center"});
+    } catch (e) { if (typeof toast === "function") toast("warn", "Could not open the file", e.message); }
+  }
+  // step cards link here: clicking the file name in "Read calc.py" or "Edit x.py" opens it
+  document.addEventListener("click", (e) => {
+    const sum = e.target.closest(".rt-c--tool .rt-c__sum");
+    if (!sum) return;
+    const card = sum.closest(".rt-c--tool"), label = card.querySelector("summary b")?.textContent || "";
+    if (!/^(Read|Edit|Write)$/.test(label)) return;
+    e.preventDefault(); e.stopPropagation();
+    const m = sum.textContent.trim();
+    if (m) openFile(m.replace(/\\/g, "/"));
+  }, true);
+  W.StrataFiles = {openFile};
+
+  // ================================================================== Preview
+  let url = null, seen = new Set(), width = "full";
+  const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{2,5})?(\/.*)?$/i;
+  const prev = W.StrataSidebar.register({id: "preview", icon: "▣", title: "Preview", mount(el) {
+    el.innerHTML = `<div class="rt-pv__bar"><input class="st-input rt-pv__url" placeholder="http://localhost:5173" spellcheck="false">
+        <button type="button" class="rt-f__btn" data-pv-go>Show</button><button type="button" class="rt-f__btn" data-pv-reload title="Reload">⟳</button>
+        <button type="button" class="rt-f__btn" data-pv-width title="Switch between full width and a phone-sized view">📱</button>
+        <button type="button" class="rt-f__btn" data-pv-open title="Open in your browser">↗</button></div>
+      <div class="rt-pv__found"></div>
+      <div class="rt-pv__frame"><div class="rt-sb__empty">Start your app as a background job (for example "npm run dev") and it shows here, or type a local address above. Only addresses on this PC can be shown.</div></div>`;
+    el.addEventListener("click", (e) => {
+      const t = e.target.closest("button"); if (!t) return;
+      if (t.hasAttribute("data-pv-go")) go(el.querySelector(".rt-pv__url").value.trim());
+      else if (t.hasAttribute("data-pv-reload")) { const f = el.querySelector("iframe"); if (f) f.src = f.src; }
+      else if (t.hasAttribute("data-pv-width")) { width = width === "full" ? "phone" : "full"; el.querySelector(".rt-pv__frame").classList.toggle("rt-pv--phone", width === "phone"); }
+      else if (t.hasAttribute("data-pv-open")) { if (url) W.open(url, "_blank", "noopener"); }
+      else if (t.dataset.pvUrl) go(t.dataset.pvUrl);
+    });
+    el.querySelector(".rt-pv__url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(e.target.value.trim()); } });
+  }});
+  function go(u) {
+    if (!u) return;
+    if (!/^https?:/i.test(u)) u = "http://" + u;
+    if (!LOCAL.test(u)) { if (typeof toast === "function") toast("warn", "Local addresses only", "The preview shows apps running on this PC (localhost or 127.0.0.1)."); return; }
+    url = u;
+    const box = prev.el.querySelector(".rt-pv__frame");
+    box.innerHTML = `<iframe title="App preview" src="${E(u)}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" referrerpolicy="no-referrer"></iframe>`;
+    prev.el.querySelector(".rt-pv__url").value = u;
+    W.StrataSidebar.sub(u);
+  }
+  async function scan() {
+    try {
+      const d = await api("/agent/previews");
+      const box = prev.el.querySelector(".rt-pv__found");
+      box.innerHTML = d.previews.length ? `<div class="rt-sb__sec">Running on this PC</div>` + d.previews.map((p) =>
+        `<button type="button" class="rt-sbrow" data-pv-url="${E(p.url)}"><span class="rt-dot rt-dot--on"></span><span class="rt-sbrow__main"><b class="rt-mono">${E(p.url)}</b><span>${E(p.job)} · ${E(p.command)}</span></span></button>`).join("") : "";
+      W.StrataSidebar.badge("preview", d.previews.length);
+      for (const p of d.previews) {
+        if (!seen.has(p.url)) { seen.add(p.url); if (!url) { if (!W.matchMedia("(max-width: 720px)").matches) W.StrataSidebar.show("preview"); go(p.url); } }
+      }
+    } catch (e) {}
+  }
+  setInterval(scan, 4000);
+})(window);

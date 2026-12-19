@@ -1,0 +1,590 @@
+"""terminal_host.py - the persistent terminal behind Strata's chat shell tool.
+
+One long-lived PowerShell session: variables, $env: settings, functions, loaded modules and the current folder carry over
+from command to command, as in Claude Code's terminal. It runs as its own background process, so it survives model switches
+(Strata restarts its tool servers then); it exits after IDLE_EXIT_S with nothing to do.
+
+Every command waits for the person's Run / Deny click in the chat page. Background jobs (long builds, servers, downloads)
+run in their own PowerShell with their output in a log the model can read back.
+
+HTTP on 127.0.0.1:8092 (Host checked against DNS rebinding):
+  for the chat page (Origin must be the Strata page):  GET /pending  POST /decide  GET /terminal?since=N  POST /reset
+  for shell_mcp.py (header X-Shell-Token from host.token):  POST /run  /job/read  /job/stop  /cancel
+  GET /health (no data)
+"""
+import base64
+import json
+import os
+import queue
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.request
+from urllib.parse import urlparse, parse_qs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)            # started with -I (no script folder on the path): load our own modules from here
+sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives here (installed with pip --target)
+import agent                        # noqa: E402  Code mode
+import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
+import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
+PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
+PAGE_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
+HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+TOKEN_FILE = os.path.join(HERE, "host.token" if PORT == 8092 else f"host-{PORT}.token")
+LOG = os.path.join(HERE, "shell-tool.log")
+JOBS_DIR = os.path.join(HERE, "jobs")
+APPROVAL_TIMEOUT_S = 300
+RUN_TIMEOUT_DEFAULT, RUN_TIMEOUT_MAX = 120, 600
+DENY_MEMORY_S = 600
+IDLE_EXIT_S = 6 * 3600
+MAX_OUTPUT = 30000
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+TOKEN = secrets.token_urlsafe(24)
+
+lock = threading.RLock()
+last_used = time.time()
+
+
+def log(line):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
+
+
+def kill_tree(pid):
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+
+
+# ---------------------------------------------------------------- what the Terminal panel shows
+class Transcript:
+    def __init__(self):
+        self.rev = 0
+        self.entries = []          # {"id", "kind": run|job|note, "command", "cwd", "status", "output", "exit", "rev", ...}
+
+    def add(self, **e):
+        with lock:
+            self.rev += 1
+            e.update(rev=self.rev, output=e.get("output", ""), started=time.time())
+            self.entries.append(e)
+            del self.entries[:-60]
+            return e
+
+    def update(self, e, **kw):
+        with lock:
+            self.rev += 1
+            e.update(kw, rev=self.rev)
+
+    def append(self, e, text):
+        with lock:
+            self.rev += 1
+            out = e["output"] + text
+            e["output"] = out if len(out) <= 60000 else "…" + out[-60000:]
+            e["rev"] = self.rev
+
+    def since(self, rev):
+        with lock:
+            return {"rev": self.rev, "entries": [dict(x) for x in self.entries if x["rev"] > rev]}
+
+
+transcript = Transcript()
+
+
+# ---------------------------------------------------------------- the persistent PowerShell
+class Session:
+    def __init__(self, cwd=None):
+        self.p = None
+        self.q = None
+        self.cwd = cwd or os.path.expanduser("~")
+        self.run_lock = threading.Lock()
+        self.started = 0
+        self.start()
+
+    def start(self, cwd=None):
+        self.q = queue.Queue()
+        self.p = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                   "-Command", "-"], cwd=cwd or self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        q, out = self.q, self.p.stdout
+        threading.Thread(target=lambda: [q.put(l) for l in iter(out.readline, b"")] + [q.put(None)], daemon=True).start()
+        self._send("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; "
+                   "$ProgressPreference='SilentlyContinue'; $ConfirmPreference='None'")
+        self.started = time.time()
+        log(f"terminal started (pid {self.p.pid}) in {cwd or self.cwd}")
+
+    def _send(self, line):
+        self.p.stdin.write((line + "\n").encode("utf-8"))
+        self.p.stdin.flush()
+
+    def restart(self, why):
+        try:
+            kill_tree(self.p.pid)
+        except Exception:
+            pass
+        log(f"terminal restarted: {why}")
+        self.start()
+
+    def run(self, command, timeout, entry):
+        with self.run_lock:
+            if self.p.poll() is not None:
+                self.restart("the previous PowerShell had exited")
+            marker = "__STRATA_DONE_" + uuid.uuid4().hex[:10]
+            b64 = base64.b64encode(command.encode("utf-8")).decode()
+            self._send(f"$__c=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); $global:LASTEXITCODE=0; "
+                       f"$__e=$Error.Count; try {{ . ([ScriptBlock]::Create($__c)) *>&1 | ForEach-Object {{ "
+                       f"if ($_ -is [Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'NativeCommandError*') "
+                       f"{{ $_.Exception.Message }} else {{ $_ }} }} | Out-String -Stream -Width 200 }} "
+                       f"catch {{ $_ | Out-String -Stream -Width 200 }}; "
+                       f"$__n=@($Error | Select-Object -First ([Math]::Max(0, $Error.Count - $__e)) | "
+                       f"Where-Object {{ $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }}).Count; "
+                       f"'{marker} ' + $global:LASTEXITCODE + ' ' + $__n + ' ' + (Get-Location).ProviderPath")
+            deadline = time.time() + timeout
+            lines, code, errors = [], 0, 0
+            while True:
+                try:
+                    raw = self.q.get(timeout=max(0.05, deadline - time.time()))
+                except queue.Empty:
+                    raw = "timeout"
+                if raw == "timeout" or raw is None:
+                    why = (f"the command was still running after {timeout} s" if raw == "timeout" else "PowerShell exited")
+                    self.restart(why)
+                    note = (f"\n[{why}, so the terminal was restarted: variables, functions and $env: settings from earlier "
+                            f"commands are gone; the folder is back to {self.cwd}. For long tasks use background: true.]")
+                    transcript.append(entry, note)
+                    return "\n".join(lines) + note, -1, 1, True
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if line.startswith(marker):
+                    parts = line[len(marker):].strip().split(" ", 2)
+                    try:
+                        code, errors = int(parts[0]), int(parts[1])
+                    except (ValueError, IndexError):
+                        pass
+                    if len(parts) > 2 and os.path.isdir(parts[2]):
+                        self.cwd = parts[2]
+                    return "\n".join(lines), code, errors, False
+                lines.append(line)
+                transcript.append(entry, line + "\n")
+
+
+session = None
+
+
+# ---------------------------------------------------------------- background jobs
+jobs = {}
+
+
+def start_job(command, cwd, entry):
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    jid = "job-" + uuid.uuid4().hex[:6]
+    path = os.path.join(JOBS_DIR, jid + ".log")
+    script = ("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + command)
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()
+    f = open(path, "wb")
+    p = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-EncodedCommand", enc], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                         creationflags=NO_WINDOW)
+    job = {"id": jid, "command": command, "cwd": cwd, "proc": p, "log": path, "file": f, "started": time.time(), "entry": entry}
+    jobs[jid] = job
+    transcript.update(entry, status="background", job=jid)
+
+    def watch():
+        pos = 0
+        while True:
+            done = p.poll() is not None
+            try:
+                with open(path, "rb") as r:
+                    r.seek(pos)
+                    chunk = r.read()
+                    pos += len(chunk)
+                if chunk:
+                    transcript.append(entry, chunk.decode("utf-8", "replace").replace("\r\n", "\n"))
+            except OSError:
+                pass
+            if done:
+                break
+            time.sleep(0.5)
+        f.close()
+        transcript.update(entry, status="done" if p.returncode == 0 else "failed", exit=p.returncode)
+        log(f"{jid} ended: exit {p.returncode}")
+    threading.Thread(target=watch, daemon=True).start()
+    log(f"{jid} started in {cwd}")
+    return jid
+
+
+def job_status(jid, lines):
+    job = jobs.get(jid)
+    if not job:
+        return f"error: no background job {jid}. Jobs: {', '.join(jobs) or 'none'}", True
+    try:
+        with open(job["log"], "rb") as r:
+            text = r.read().decode("utf-8", "replace").replace("\r\n", "\n")
+    except OSError:
+        text = ""
+    tail = "\n".join(text.splitlines()[-max(1, min(int(lines or 200), 2000)):])
+    code = job["proc"].poll()
+    state = "still running" if code is None else f"finished, exit code {code}"
+    return f"{tail}\n[{jid}: {state}, {time.time() - job['started']:.0f} s since start]", False
+
+
+# ---------------------------------------------------------------- approvals
+pending = {}        # id -> {"command", "cwd", "description", "background", "created", "event", "decision"}
+denied = {}
+by_call = {}        # the MCP request's call id -> approval id
+
+
+def ask(command, description, background, call_id, sess=None, extra=None):
+    sess = sess or session
+    key = " ".join(command.split()).lower()
+    if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
+        entry = transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
+                               description=description + " (always allowed)", status="running")
+        log(f"always-allowed in {sess.cwd}: {command}")
+        return "allow", entry
+    with lock:
+        for k in [k for k, t in denied.items() if time.time() - t > DENY_MEMORY_S]:
+            denied.pop(k, None)
+        if key in denied:
+            log(f"auto-declined a repeat: {command}")
+            return "repeat", None
+        aid = uuid.uuid4().hex[:12]
+        item = {"command": command, "cwd": sess.cwd, "description": description, "background": background,
+                "created": time.time(), "event": threading.Event(), "decision": None, **(extra or {})}
+        pending[aid] = item
+        if call_id:
+            by_call[call_id] = aid
+    entry = None
+    if (extra or {}).get("kind", "command") == "command":
+        entry = transcript.add(id=aid, kind="job" if background else "run", command=command, cwd=item["cwd"],
+                               description=description, status="waiting")
+    log(f"asked {aid} in {item['cwd']}{' (background)' if background else ''}: {command}")
+    answered = item["event"].wait(APPROVAL_TIMEOUT_S)
+    with lock:
+        pending.pop(aid, None)
+        by_call.pop(call_id, None)
+        decision = item["decision"] if answered else "timeout"
+        if decision == "deny":
+            denied[key] = time.time()
+    if decision != "allow" and entry is not None:
+        transcript.update(entry, status={"deny": "denied", "cancel": "cancelled", "timeout": "not answered"}[decision])
+        log(f"{decision} {aid}")
+    return decision, entry
+
+
+def run_tool(args, call_id, sess=None, extra=None):
+    global last_used
+    sess = sess or session
+    last_used = time.time()
+    command = str(args.get("command") or "").strip()
+    if not command:
+        return "error: no command given", True
+    background = bool(args.get("background"))
+    timeout = max(1, min(int(args.get("timeout_s") or RUN_TIMEOUT_DEFAULT), RUN_TIMEOUT_MAX))
+    decision, entry = ask(command, str(args.get("description") or "")[:300], background, call_id, sess, extra)
+    if decision != "allow":
+        why = {"repeat": "The person already declined this exact command a moment ago, so it was not shown again.",
+               "deny": "The person declined to run this command.",
+               "cancel": "The reply was stopped, so the command did not run.",
+               "timeout": f"Nobody approved the command within {APPROVAL_TIMEOUT_S} s, so it did not run."}[decision]
+        return (f"error: {why} Do not ask to run it again or try a different way to do the same thing; reply to the person "
+                "without it and ask what they would like instead."), True
+    if background:
+        jid = start_job(command, sess.cwd, entry)
+        return (f"Started in the background as {jid} (in {sess.cwd}). Read its output with read_output(job_id=\"{jid}\"); "
+                f"stop it with stop_job."), False
+    transcript.update(entry, status="running")
+    t0 = time.time()
+    text, code, errors, restarted = sess.run(command, timeout, entry)
+    secs = time.time() - t0
+    failed = restarted or code != 0 or errors > 0
+    transcript.update(entry, status="failed" if failed else "done", exit=code, secs=round(secs, 1), cwd_after=sess.cwd)
+    log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
+    if len(text) > MAX_OUTPUT:
+        text = text[:MAX_OUTPUT // 2] + f"\n... [{len(text) - MAX_OUTPUT} characters cut] ...\n" + text[-MAX_OUTPUT // 2:]
+    status = f"exit code {code}" + (f", {errors} PowerShell error(s)" if errors else "") + f", {secs:.1f} s, folder: {sess.cwd}"
+    return (text if text.strip() else "(no output)") + f"\n[{status}]", failed
+
+
+# ---------------------------------------------------------------- HTTP
+class ExclusiveServer(ThreadingHTTPServer):
+    """No port sharing: on Windows SO_REUSEADDR would let a second program bind the same port and take requests."""
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self):
+        import socket
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _host_ok(self):
+        return self.headers.get("Host") in HOSTS
+
+    def _page(self):
+        return self._host_ok() and self.headers.get("Origin") in PAGE_ORIGINS
+
+    def _tool(self):
+        return self._host_ok() and secrets.compare_digest(self.headers.get("X-Shell-Token") or "", TOKEN)
+
+    def _reply(self, code, body=None):
+        data = json.dumps(body if body is not None else {}).encode()
+        self.send_response(code)
+        origin = self.headers.get("Origin")
+        if origin in PAGE_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        try:
+            cap = (36 << 20) if self.path.startswith(("/integrations/skill/install", "/chats/put")) and self._page() else (1 << 20)   # skill zips
+            return json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
+        except ValueError:
+            return None
+
+    def do_OPTIONS(self):
+        self._reply(204 if self._page() else 403)
+
+    def _agent(self, method, u, body=None):
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        try:
+            code, out = agent.handle(method, u.path, parse_qs(u.query), body or {})
+        except Exception as e:      # noqa: BLE001 - one bad request must not take the terminal down
+            log(f"agent error on {u.path}: {e!r}")
+            code, out = 500, {"error": str(e)}
+        return self._reply(code, out)
+
+    def _frontier(self, method, u, body=None):
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        q = parse_qs(u.query)
+        try:
+            code, out = frontier.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {}, agent.pdir)
+        except Exception as e:      # noqa: BLE001
+            log(f"frontier error on {u.path}: {e!r}")
+            code, out = 500, {"error": str(e)}
+        return self._reply(code, out)
+
+    def _integrations(self, method, u, body=None):
+        """The Integrations panel (connectors and skills): integrations.py."""
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        q = parse_qs(u.query)
+        try:
+            import importlib
+            import integrations
+            m = os.path.getmtime(integrations.__file__)
+            if getattr(integrations, "_loaded_mtime", m) != m:      # edited on disk: use the new copy
+                integrations = importlib.reload(integrations)
+            integrations._loaded_mtime = m
+            code, out = integrations.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {})
+        except Exception as e:      # noqa: BLE001
+            log(f"integrations error on {u.path}: {e!r}")
+            code, out = 500, {"error": str(e)}
+        return self._reply(code, out)
+
+    def _module(self, name, method, u, body=None):
+        """Page-only endpoints served by a module in this folder (remote, chats), reloaded when its file changes."""
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        q = parse_qs(u.query)
+        try:
+            import importlib
+            mod = importlib.import_module(name)
+            m = os.path.getmtime(mod.__file__)
+            if getattr(mod, "_loaded_mtime", m) != m:
+                mod = importlib.reload(mod)
+            mod._loaded_mtime = m
+            code, out = mod.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {})
+        except Exception as e:      # noqa: BLE001
+            log(f"{name} error on {u.path}: {e!r}")
+            code, out = 500, {"error": str(e)}
+        return self._reply(code, out)
+
+    def _notify(self, method, u, body=None):
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        q = parse_qs(u.query)
+        try:
+            code, out = notify.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {})
+        except Exception as e:      # noqa: BLE001
+            log(f"notify error on {u.path}: {e!r}")
+            code, out = 500, {"error": str(e)}
+        return self._reply(code, out)
+
+    def _turbo(self, method):
+        """The page's Turbo button: relayed to the model switcher, which runs <Alter>\\turbo\\turbo.py."""
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        req = urllib.request.Request("http://127.0.0.1:8090/api/turbo", method=method, data=b"{}" if method == "POST" else None,
+                                     headers={"Content-Type": "application/json", "X-Strata-Switcher": "1"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return self._reply(200, json.loads(r.read()))
+        except Exception as e:      # noqa: BLE001
+            return self._reply(502, {"ok": False, "problems": [f"the model switcher did not answer: {e}"], "fixed": []})
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/turbo/status":
+            return self._turbo("GET")
+        if u.path.startswith("/agent/"):
+            return self._agent("GET", u)
+        if u.path.startswith("/frontier/"):
+            return self._frontier("GET", u)
+        if u.path.startswith("/integrations/"):
+            return self._integrations("GET", u)
+        if u.path.startswith("/remote/"):
+            return self._module("remote", "GET", u)
+        if u.path.startswith("/notify/"):
+            return self._notify("GET", u)
+        if u.path.startswith("/chats/"):
+            return self._module("chats", "GET", u)
+        if u.path == "/health" and self._host_ok():
+            return self._reply(200, {"ok": True, "pid": os.getpid()})
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        if u.path == "/pending":
+            with lock:
+                items = [{"id": k, "command": v["command"], "cwd": v["cwd"], "description": v["description"],
+                          "background": v["background"], "age_s": round(time.time() - v["created"]),
+                          "kind": v.get("kind", "command"), "diff": v.get("diff"), "path": v.get("path"),
+                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice")}
+                         for k, v in pending.items() if v["decision"] is None]
+            return self._reply(200, {"pending": items, "timeout_s": APPROVAL_TIMEOUT_S})
+        if u.path == "/terminal":
+            since = int((parse_qs(u.query).get("since") or ["0"])[0] or 0)
+            d = transcript.since(since)
+            d.update(cwd=session.cwd, started=session.started,
+                     jobs=[{"id": j["id"], "running": j["proc"].poll() is None} for j in jobs.values()])
+            return self._reply(200, d)
+        return self._reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            return self._reply(403, {"error": "not allowed"})
+        body = self._body()
+        if body is None:
+            return self._reply(400, {"error": "bad json"})
+        if u.path.startswith("/agent/"):
+            return self._agent("POST", u, body)
+        if u.path.startswith("/frontier/"):
+            return self._frontier("POST", u, body)
+        if u.path.startswith("/integrations/"):
+            return self._integrations("POST", u, body)
+        if u.path.startswith("/remote/"):
+            return self._module("remote", "POST", u, body)
+        if u.path.startswith("/notify/"):
+            return self._notify("POST", u, body)
+        if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
+            if not self._page():
+                return self._reply(403, {"error": "not allowed"})
+            log("page report: " + json.dumps(body)[:2000])
+            return self._reply(200, {"ok": True})
+        if u.path.startswith("/chats/"):
+            return self._module("chats", "POST", u, body)
+        if u.path == "/turbo/repair":
+            return self._turbo("POST")
+        if u.path in ("/decide", "/reset"):
+            if not self._page():
+                return self._reply(403, {"error": "not allowed"})
+            if u.path == "/reset":
+                session.restart("the person clicked Restart in the Terminal panel")
+                transcript.add(id=uuid.uuid4().hex[:12], kind="note", command="", cwd=session.cwd, status="note",
+                               output="Terminal restarted: earlier variables and settings are gone.")
+                return self._reply(200, {"ok": True})
+            decision = body.get("decision")
+            if decision not in ("allow", "deny"):
+                return self._reply(400, {"error": "decision must be allow or deny"})
+            with lock:
+                item = pending.get(body.get("id"))
+                if not item or item["decision"] is not None:
+                    return self._reply(404, {"error": "no such request"})
+                item["decision"] = decision
+                item["event"].set()
+            log(f"{decision} {body.get('id')} by a click in the chat page ({self.headers.get('Origin')})")
+            return self._reply(200, {"ok": True})
+        if not self._tool():
+            return self._reply(403, {"error": "not allowed"})
+        global last_used
+        last_used = time.time()
+        if u.path == "/run":
+            text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
+            return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/job/read":
+            text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))
+            return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/job/stop":
+            job = jobs.get(str(body.get("job_id") or ""))
+            if not job:
+                return self._reply(200, {"text": "error: no such background job", "isError": True})
+            if job["proc"].poll() is None:
+                job["stopped"] = True
+                kill_tree(job["proc"].pid)
+                log(f"{job['id']} stopped by the model")
+            return self._reply(200, {"text": f"{job['id']} stopped.", "isError": False})
+        if u.path == "/cancel":
+            with lock:
+                aid = by_call.get(body.get("call_id"))
+                if aid in pending and pending[aid]["decision"] is None:
+                    pending[aid]["decision"] = "cancel"
+                    pending[aid]["event"].set()
+            return self._reply(200, {"ok": True})
+        return self._reply(404, {"error": "not found"})
+
+
+def idle_watch():
+    while True:
+        time.sleep(60)
+        busy = pending or any(j["proc"].poll() is None for j in jobs.values()) or session.run_lock.locked()
+        if not busy and time.time() - last_used > IDLE_EXIT_S:
+            log("idle for a long time: exiting")
+            try:
+                kill_tree(session.p.pid)
+            except Exception:
+                pass
+            try:
+                os.remove(TOKEN_FILE)
+            except OSError:
+                pass
+            os._exit(0)
+
+
+def main():
+    global session
+    try:
+        server = ExclusiveServer(("127.0.0.1", PORT), Handler)
+    except OSError as e:
+        log(f"terminal host not started, port {PORT} busy: {e}")
+        return 1
+    session = Session()
+    agent.init(sys.modules[__name__])
+    frontier.init(log)
+    with open(TOKEN_FILE, "w", encoding="utf-8") as f:
+        f.write(TOKEN)
+    threading.Thread(target=idle_watch, daemon=True).start()
+    threading.Thread(target=notify.watch, args=(lambda: pending, agent, log), daemon=True).start()
+    log(f"terminal host listening on 127.0.0.1:{PORT} (pid {os.getpid()})")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

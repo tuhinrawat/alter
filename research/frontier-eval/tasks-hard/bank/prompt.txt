@@ -1,0 +1,6 @@
+This small ledger package has bugs that users reported. Find and fix them without changing the public API (ledger.Ledger, money.parse_amount, money.format_amount, report.statement):
+1. "Splitting a bill gives the wrong total": Ledger.split(from_acct, to_accts, amount) should move exactly `amount` in total, spreading the cents as evenly as possible, with the leftover cents going to the earliest accounts in the list.
+2. "A failed transfer still took my money": if a transfer fails (unknown account, not enough funds, or an invalid amount), no balance may change at all, including in split.
+3. "Statements show the wrong amounts": amounts like 0.1 + 0.2 must come out exactly; negative amounts in statements should look like -1.50, not -2.-50 or similar.
+4. Amounts must be positive with at most 2 decimals; parse_amount("1.005") and parse_amount("-1") must raise ValueError.
+Keep all money exact (no floats internally).

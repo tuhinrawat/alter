@@ -1,0 +1,1 @@
+Fix slugify(text) in text.py. It must: lowercase; turn accented Latin letters into their plain form (é->e, ü->u, ñ->n); replace any run of characters that are not a-z or 0-9 with a single hyphen; strip hyphens from both ends; return an empty string for text with no letters or digits. Example: '  Héllo, Wörld!! ' -> 'hello-world'.

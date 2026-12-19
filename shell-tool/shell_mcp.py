@@ -1,0 +1,170 @@
+"""shell_mcp.py - the MCP server Strata starts for its web chat's terminal tools (stdio, JSON-RPC 2.0, standard library only).
+
+It is a thin client: the terminal itself (one persistent PowerShell, background jobs, the Run / Deny approvals) lives in
+terminal_host.py, a separate background process on 127.0.0.1:8092 that this server starts when it is not running. Strata
+restarts this server on every model switch; the host and its terminal keep going.
+
+Tools: run_command (every command needs the person's Run click in the chat), read_output and stop_job (for background jobs).
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
+BASE = f"http://127.0.0.1:{PORT}"
+TOKEN_FILE = os.path.join(HERE, "host.token" if PORT == 8092 else f"host-{PORT}.token")
+HOST_SCRIPT = os.path.join(HERE, "terminal_host.py")
+out_lock = threading.Lock()
+
+
+def send(msg):
+    with out_lock:
+        sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def healthy():
+    try:
+        with urllib.request.urlopen(BASE + "/health", timeout=2) as r:
+            return json.loads(r.read()).get("ok") is True
+    except (OSError, ValueError):
+        return False
+
+
+start_lock = threading.Lock()
+
+
+def ensure_host():
+    with start_lock:
+        if healthy():
+            return True
+        if PORT == 8092:
+            # Ask the model switcher to start it: Strata ends everything its tool servers start at a model switch,
+            # and the terminal should outlive that. Only if the switcher is not there, start it here.
+            try:
+                req = urllib.request.Request("http://127.0.0.1:8090/api/terminal", data=b"{}", method="POST",
+                                             headers={"Content-Type": "application/json", "X-Strata-Switcher": "1"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    if json.loads(r.read()).get("ok") and healthy():
+                        return True
+            except (OSError, ValueError):
+                pass
+        exe = sys.executable
+        w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(w):
+            exe = w
+        flags = 0x00000008 | 0x00000200 | 0x08000000     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        env = {**os.environ, "SHELL_TOOL_PORT": str(PORT)}
+        for extra in (0x01000000, 0):                      # CREATE_BREAKAWAY_FROM_JOB: outlive Strata's job object if allowed
+            try:
+                subprocess.Popen([exe, "-I", HOST_SCRIPT], cwd=HERE, env=env, creationflags=flags | extra,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+                break
+            except OSError:
+                continue
+        for _ in range(60):
+            time.sleep(0.25)
+            if healthy():
+                return True
+        return False
+
+
+def call(path, body, timeout):
+    if not ensure_host():
+        return {"text": "error: the terminal could not be started (see shell-tool\\shell-tool.log in the Alter folder)", "isError": True}
+    try:
+        token = open(TOKEN_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        token = ""
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Shell-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return {"text": f"error: the terminal answered HTTP {e.code}", "isError": True}
+    except (OSError, ValueError) as e:
+        return {"text": f"error: the terminal could not be reached: {e}", "isError": True}
+
+
+TOOLS = [
+    {"name": "run_command",
+     "description": ("Run a PowerShell command in the user's persistent Windows terminal and return its output. It is one "
+                     "long-lived session, like a terminal window: the folder, variables, functions, $env: settings and loaded "
+                     "modules carry over between commands. The user must approve every command in the chat before it runs, so "
+                     "say in `description` what it does and why. Commands get no keyboard input; use non-interactive flags. "
+                     "For anything that takes long or keeps running (builds, servers, downloads, watchers) set background: true "
+                     "and check it later with read_output. Prefer read-only commands; never delete, overwrite or install "
+                     "anything unless the user asked for it."),
+     "inputSchema": {"type": "object", "properties": {
+         "command": {"type": "string", "description": "The PowerShell command or script to run."},
+         "description": {"type": "string", "description": "One short sentence for the user: what this does and why."},
+         "timeout_s": {"type": "integer", "description": "Seconds before a foreground command is stopped (default 120, max 600). "
+                                                         "A command that runs over restarts the terminal."},
+         "background": {"type": "boolean", "description": "Run as a background job in its own PowerShell (starting in the "
+                                                          "current folder) and return a job id at once."}},
+         "required": ["command", "description"]}},
+    {"name": "read_output",
+     "description": "Read the latest output of a background job started with run_command(background: true), and whether it is still running.",
+     "inputSchema": {"type": "object", "properties": {
+         "job_id": {"type": "string"}, "lines": {"type": "integer", "description": "How many of the last lines (default 200)."}},
+         "required": ["job_id"]}},
+    {"name": "stop_job",
+     "description": "Stop a background job (and everything it started).",
+     "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+]
+
+
+def handle(msg):
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        threading.Thread(target=ensure_host, daemon=True).start()       # warm the terminal up while Strata loads
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": (msg.get("params") or {}).get("protocolVersion", "2025-06-18"),
+              "capabilities": {"tools": {}}, "serverInfo": {"name": "strata-terminal", "version": "2.0.0"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
+    elif method == "tools/call":
+        p = msg.get("params") or {}
+        name, args = p.get("name"), p.get("arguments") or {}
+
+        def work():
+            if name == "run_command":
+                r = call("/run", {"arguments": args, "call_id": str(mid)}, timeout=1000)
+            elif name == "read_output":
+                r = call("/job/read", args, timeout=30)
+            elif name == "stop_job":
+                r = call("/job/stop", args, timeout=30)
+            else:
+                r = {"text": f"error: unknown tool {name}", "isError": True}
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": r.get("text", "")}],
+                                                           "isError": bool(r.get("isError"))}})
+        threading.Thread(target=work, daemon=True).start()
+    elif method == "notifications/cancelled":
+        rid = (msg.get("params") or {}).get("requestId")
+        threading.Thread(target=call, args=("/cancel", {"call_id": str(rid)}, 10), daemon=True).start()
+    elif method == "ping":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif mid is not None and not str(method).startswith("notifications/"):
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}})
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    for line in sys.stdin:
+        line = line.strip()
+        if line:
+            try:
+                handle(json.loads(line))
+            except ValueError:
+                continue
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1 @@
+Implement merge_intervals(intervals) in merge.py: take a list of [start, end] pairs (any order), merge the ones that overlap or touch (end == next start), and return them sorted as a new list of [start, end] lists without changing the input. An empty list gives []. Raise ValueError for any pair whose start is greater than its end.

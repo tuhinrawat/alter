@@ -1,0 +1,334 @@
+// richtext-live.js - the page side of the local formatting add-on (<Alter>\ui-patch). Loaded after app.js and richtext.js.
+//  1. a short system note telling the model what this page can draw (Chat settings has no switch for it: store key
+//     strata.richtext.formatHint = false turns it off)
+//  2. smooth streaming: an answer's parts that did not change since the last frame are kept, not rebuilt
+//  3. code: colours (highlight.js), line numbers, a wrap switch, long blocks folded
+//  4. ```mermaid blocks drawn as diagrams (Mermaid, strict mode, shown as an <img>, so a diagram cannot run anything)
+//  5. extras: copy a reply as rich text (tables and equations paste into Word), footnote jumps, a contents list
+// Libraries are local files served by Strata itself (web/rt-hljs.min.js, web/rt-mermaid.min.js), loaded only when needed.
+"use strict";
+(function (W) {
+  const opt = (k, d) => (typeof store !== "undefined" ? store.get("richtext." + k, d) : d);
+  const E = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const loaded = new Map();
+  function loadScript(url) {
+    if (!loaded.has(url)) loaded.set(url, new Promise((res, rej) => {
+      const s = document.createElement("script"); s.src = url; s.onload = res;
+      s.onerror = () => { loaded.delete(url); s.remove(); rej(new Error("could not load " + url)); };
+      document.head.append(s);
+    }));
+    return loaded.get(url);
+  }
+  const isDark = () => document.documentElement.dataset.theme === "dark";
+
+  // ------------------------------------------------------------------ 1. the system note
+  const NOTE = "Formatting: this chat shows GitHub Markdown. Use headings and short paragraphs, tables for comparisons, " +
+    "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
+    "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
+    "task lists with - [ ], and footnotes [^1]. Do not write HTML tags. " +
+    "For charts write a ```chart block of JSON: {\"type\": \"line|area|bar|hbar|pie|donut|scatter|candlestick\", \"title\": \"...\", " +
+    "\"x\": [labels], \"series\": [{\"name\": \"...\", \"data\": [numbers]}], \"unit\": \"$\" or \"%\"}; for candlestick each data item is " +
+    "[open, high, low, close], add \"volume\": [numbers] and \"ma\": [20, 50] for moving averages. Only plot real numbers you have. " +
+    "For key figures such as a stock quote write a ```stats block: [{\"label\": \"Price\", \"value\": \"$182.40\", \"change\": \"+1.2%\"}]. " +
+    "Write gains and losses with a sign (+2.1%, -0.8%) so they show green and red.";
+  if (typeof apiMessages === "function") {
+    const orig = apiMessages;
+    W.apiMessages = function () {
+      const out = orig.apply(this, arguments);
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "")});
+      // In a long chat the note at the top is far away, and a model sticks to what it said earlier ("I have no terminal",
+      // written before the terminal was added). Say what is available now next to the latest question. Only the request
+      // carries it; the chat on screen and the saved chat keep the person's own words.
+      if (hasShell()) {
+        let i = out.length - 1;
+        while (i >= 0 && out[i].role !== "user") i--;
+        if (i >= 0) {
+          const note = "\n\n[Note from the chat app, not written by the user: right now you have a persistent PowerShell terminal on " +
+            "this Windows PC through the run_command tool (the user approves each command), plus read_output and stop_job for " +
+            "background jobs" + (webTools() ? ", and web search and page reading" : "") + ". If earlier replies in this chat said you " +
+            "had no terminal or only web tools, that was before the terminal was added; it is available now, so use it when it helps.]";
+          const u = out[i];
+          if (typeof u.content === "string") out[i] = {...u, content: u.content + note};
+          else if (Array.isArray(u.content)) out[i] = {...u, content: [...u.content, {type: "text", text: note}]};
+        }
+      }
+      return out;
+    };
+  }
+  // the shell tool (<Alter>\shell-tool): say so, or the model tends to claim it has no terminal
+  const SHELL_NOTE = " You have a persistent PowerShell terminal on the user's Windows PC (run_command; the folder, variables and settings " +
+    "carry over between commands; long tasks can run with background: true and be checked with read_output). The user sees each command " +
+    "and approves or denies it before it runs, so use it when a command answers the question better than guessing, explain why in " +
+    "its description, prefer read-only commands, and never claim you have no terminal access.";
+  function webTools() {
+    return typeof mcpInfo !== "undefined" && (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => /search|fetch/.test(t.tool)));
+  }
+  function hasShell() {
+    return typeof mcpInfo !== "undefined" && typeof settings !== "undefined" && settings.mcp !== false &&
+      (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => t.tool === "run_command"));
+  }
+  // The page reads the tool list once when it opens; a tab opened before a tool was added never offered it. Look again
+  // every 15 s and when the tab comes back to the front (not while a reply is being written).
+  if (typeof loadMcp === "function") {
+    const again = () => { if (!(typeof busy !== "undefined" && busy)) loadMcp(); };
+    setInterval(again, 15000);
+    W.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) again(); });
+  }
+
+  // ------------------------------------------------------------------ 2. smooth streaming
+  const HTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  const keyOf = new WeakMap();
+  function morph(box, html) {
+    const t = document.createElement("template");
+    HTML.set.call(t, html);
+    const fresh = [...t.content.childNodes], old = [...box.childNodes];
+    let i = 0;
+    for (; i < fresh.length; i++) {
+      const n = fresh[i], k = n.nodeType === 1 ? n.outerHTML : n.textContent, o = old[i];
+      if (o && keyOf.get(o) === k) continue;                    // unchanged: keep the node (selection, drawn math, previews stay)
+      keyOf.set(n, k);
+      if (o) box.replaceChild(n, o); else box.appendChild(n);
+    }
+    for (; i < old.length; i++) old[i].remove();
+  }
+  if (typeof updateAssistant === "function") {
+    const orig = updateAssistant;
+    W.updateAssistant = function (el, m, streaming) {
+      const bubble = el && el.querySelector(".st-bubble");
+      const plain = !bubble || m.error || (!m.text && streaming && !(m.tools && m.tools.length));
+      if (!plain) Object.defineProperty(bubble, "innerHTML", {configurable: true, get() { return HTML.get.call(this); }, set(h) { morph(this, h); }});
+      try { return orig.apply(this, arguments); }
+      finally {
+        if (bubble) delete bubble.innerHTML;
+        if (!plain) { try { enhance(el, bubble, m, streaming); } catch (e) { console.warn("richtext:", e); } }
+      }
+    };
+  }
+
+  // ------------------------------------------------------------------ 3. code
+  const FOLD_LINES = 40;
+  const ALIAS = {py: "python", js: "javascript", ts: "typescript", sh: "bash", zsh: "bash", ps1: "powershell", ps: "powershell",
+                 pwsh: "powershell", cmd: "dos", bat: "dos", yml: "yaml", md: "markdown", html: "xml", svg: "xml", rs: "rust",
+                 "c++": "cpp", cs: "csharp", kt: "kotlin", tex: "latex", patch: "diff", docker: "dockerfile", console: "bash", text: "plaintext", txt: "plaintext"};
+  let hljsWanted = false;
+  function colour(box, done) {
+    const code = box.querySelector("pre > code");
+    if (!code || code.dataset.rtHl) return;
+    if (!W.hljs) {
+      if (!hljsWanted) { hljsWanted = true; loadScript("web/rt-hljs.min.js").then(() => recolourAll()).catch((e) => console.warn("richtext:", e)); }
+      return;
+    }
+    let lang = (box.dataset.rtLang || "").trim();
+    lang = ALIAS[lang] || lang;
+    const text = code.textContent;
+    if (text.length > 200000) return;
+    let r = null;
+    try {
+      if (lang && W.hljs.getLanguage(lang)) r = W.hljs.highlight(text, {language: lang, ignoreIllegals: true});
+      else if (!lang && done && text.length < 20000) r = W.hljs.highlightAuto(text);
+    } catch (e) { r = null; }
+    if (!r) return;
+    HTML.set.call(code, r.value);                              // highlight.js escapes the code itself
+    code.classList.add("hljs");
+    code.dataset.rtHl = "1";
+  }
+  function codeTools(box, done) {
+    if (box.dataset.rtTools) return;
+    const pre = box.querySelector(":scope > pre");
+    if (!pre) return;
+    const lines = pre.textContent.replace(/\n$/, "").split("\n").length;
+    if (lines >= 4 && !box.querySelector(":scope > .rt-ln")) {
+      const ln = document.createElement("div");
+      ln.className = "rt-ln"; ln.setAttribute("aria-hidden", "true");
+      ln.textContent = Array.from({length: lines}, (_, i) => i + 1).join("\n");
+      box.insertBefore(ln, pre);
+      box.classList.add("rt-has-ln");
+    }
+    if (!done) return;                                         // buttons and folding once the block is complete
+    box.dataset.rtTools = "1";
+    const btns = box.querySelector(".st-code__btns");
+    if (btns && lines > 1) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "st-btn st-btn--icon rt-wrapbtn"; b.dataset.rtWrap = "";
+      b.setAttribute("aria-pressed", "false"); b.title = "Wrap long lines"; b.setAttribute("aria-label", "Wrap long lines");
+      b.textContent = "↩";
+      btns.prepend(b);
+    }
+    if (lines > FOLD_LINES) {
+      box.classList.add("rt-folded");
+      const f = document.createElement("button");
+      f.type = "button"; f.className = "rt-fold"; f.dataset.rtFold = String(lines);
+      f.textContent = `Show all ${lines} lines`;
+      box.append(f);
+    }
+  }
+
+  // ------------------------------------------------------------------ 4. mermaid
+  const diagrams = new Map();          // theme + source -> Promise<{ok, src|error}>
+  let mermaidSeq = 0, mermaidQueue = Promise.resolve();
+  function mermaidSvg(source) {
+    const theme = isDark() ? "dark" : "default", key = theme + "\u0000" + source;
+    if (diagrams.has(key)) return diagrams.get(key);
+    if (diagrams.size > 100) diagrams.delete(diagrams.keys().next().value);
+    const job = mermaidQueue.then(() => loadScript("web/rt-mermaid.min.js")).then(async () => {
+      const M = W.mermaid;
+      M.initialize({startOnLoad: false, securityLevel: "strict", theme, htmlLabels: false, flowchart: {htmlLabels: false},
+                    fontFamily: "'Segoe UI', system-ui, sans-serif", suppressErrorRendering: true});
+      const id = "rt-mermaid-" + (++mermaidSeq);
+      try {
+        await M.parse(source);
+        const {svg} = await M.render(id, source);
+        return {ok: true, src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)};
+      } catch (e) {
+        return {ok: false, error: String((e && e.message) || e).split("\n")[0].slice(0, 200)};
+      } finally {
+        for (const x of [id, "d" + id, "i" + id]) { const n = document.getElementById(x); if (n) n.remove(); }
+      }
+    }).catch((e) => ({ok: false, error: "Mermaid could not load: " + e.message}));
+    mermaidQueue = job.then(() => undefined);
+    diagrams.set(key, job);
+    return job;
+  }
+  function diagram(box) {
+    if (box.dataset.rtDiagram) return;
+    box.dataset.rtDiagram = "pending";
+    const source = box.querySelector(":scope > pre").textContent;
+    const view = document.createElement("div");
+    view.className = "rt-diagram"; view.textContent = "Drawing the diagram…";
+    box.querySelector(".st-code__head").after(view);
+    box.dataset.rtView = "diagram";
+    mermaidSvg(source).then((r) => {
+      if (!box.isConnected) return;
+      if (!r.ok) {
+        delete box.dataset.rtView;
+        view.className = "rt-diagram rt-diagram--error"; view.textContent = "This diagram has an error, so the code is shown: " + r.error;
+        return;
+      }
+      box.dataset.rtDiagram = "1";
+      view.textContent = "";
+      const img = document.createElement("img");
+      img.alt = "Diagram"; img.src = r.src; img.decoding = "async";
+      view.append(img);
+      const btns = box.querySelector(".st-code__btns");
+      if (btns && !btns.querySelector("[data-rt-view]")) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "st-btn rt-viewbtn"; b.dataset.rtView = ""; b.textContent = "Code";
+        btns.prepend(b);
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ 5. extras
+  function contents(el, bubble, streaming) {
+    const old = el.querySelector(":scope > .rt-toc");
+    if (streaming) { if (old) old.remove(); return; }
+    const hs = [...bubble.querySelectorAll(":scope > h2.rt-h, :scope > h3.rt-h")];
+    if (hs.length < 4 || bubble.textContent.length < 2500) { if (old) old.remove(); return; }
+    const d = old || document.createElement("details");
+    d.className = "rt-toc";
+    HTML.set.call(d, `<summary>Contents · ${hs.length} sections</summary><ol>${hs.map((h, i) =>
+      `<li class="rt-toc--${h.tagName.toLowerCase()}"><button type="button" data-rt-goto="${i}">${E(h.textContent)}</button></li>`).join("")}</ol>`);
+    if (!old) el.insertBefore(d, bubble);
+  }
+  function richButton(el, m, streaming) {
+    const meta = el.querySelector(".st-msg__meta");
+    let b = meta && meta.querySelector("[data-rt-richcopy]");
+    if (meta && !b) {
+      b = document.createElement("button");
+      b.type = "button"; b.className = "st-btn rt-richbtn"; b.dataset.rtRichcopy = "";
+      b.title = "Copy with formatting: tables, equations and lists paste into Word, Docs or email";
+      b.textContent = "Copy formatted";
+      const plain = meta.querySelector("[data-msg-copy]");
+      if (plain) plain.after(b); else meta.append(b);
+    }
+    if (b) b.hidden = streaming || !m.text;
+  }
+  function richHtml(bubble) {
+    const c = bubble.cloneNode(true);
+    c.querySelectorAll(".st-code__btns, .rt-table__bar, .rt-ln, .rt-fold, .rt-fnback, .tool-call, .st-code__preview, .rt-diagram--error").forEach((n) => n.remove());
+    c.querySelectorAll(".st-code[data-rt-view='diagram'] > pre").forEach((n) => n.remove());
+    c.querySelectorAll(".katex").forEach((k) => { const mm = k.querySelector("math"); if (mm) k.replaceWith(mm); });   // Word reads MathML as equations
+    c.querySelectorAll("table").forEach((t) => { t.setAttribute("border", "1"); t.style.borderCollapse = "collapse"; });
+    c.querySelectorAll("th, td").forEach((x) => { x.style.padding = "4px 8px"; x.style.border = "1px solid #999"; });
+    c.querySelectorAll("th").forEach((x) => { x.style.background = "#eee"; });
+    c.querySelectorAll("pre").forEach((p) => { p.style.fontFamily = "Consolas, monospace"; p.style.background = "#f6f8fa"; p.style.padding = "8px"; });
+    c.querySelectorAll(".st-code__head").forEach((h) => { h.style.fontSize = "smaller"; h.style.color = "#666"; });
+    c.querySelectorAll(".rt-callout").forEach((x) => { x.style.borderLeft = "4px solid #888"; x.style.padding = "4px 10px"; x.style.background = "#f4f4f4"; });
+    c.querySelectorAll("[data-rt-fn]").forEach((x) => x.replaceWith(document.createTextNode(x.textContent)));
+    return `<div style="font-family: 'Segoe UI', Calibri, sans-serif">${HTML.get.call(c)}</div>`;
+  }
+
+  function enhance(el, bubble, m, streaming) {
+    for (const box of bubble.querySelectorAll(".st-code")) {
+      const done = box.dataset.rtDone === "1";                // the closing fence has arrived
+      if ((box.dataset.rtLang || "") === "mermaid") { if (done) diagram(box); continue; }
+      if (W.StrataRichCharts && W.StrataRichCharts.handles(box.dataset.rtLang || "")) { if (done) W.StrataRichCharts.render(box); continue; }
+      colour(box, done);
+      codeTools(box, done);
+    }
+    contents(el, bubble, streaming);
+    richButton(el, m, streaming);
+  }
+  function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message
+  // after highlight.js arrives: colour the blocks already on screen in place (a reply that is streaming keeps its element)
+  function recolourAll() {
+    for (const box of document.querySelectorAll(".st-bubble .st-code")) {
+      if ((box.dataset.rtLang || "") === "mermaid") continue;
+      colour(box, box.dataset.rtDone === "1");
+    }
+  }
+  // after a theme switch: draw the diagrams again in the new colours, in place
+  function rediagramAll() {
+    for (const box of document.querySelectorAll(".st-code[data-rt-diagram]")) {
+      box.querySelectorAll(":scope > .rt-diagram, [data-rt-view]").forEach((n) => { if (n !== box) n.remove(); });
+      delete box.dataset.rtDiagram; delete box.dataset.rtView;
+      diagram(box);
+    }
+  }
+
+  // ------------------------------------------------------------------ clicks
+  const chat = document.getElementById("chat");
+  if (chat) chat.addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-rt-wrap], [data-rt-fold], [data-rt-view], [data-rt-richcopy], [data-rt-fn], [data-rt-fn-back], [data-rt-goto]");
+    if (!t || t.classList.contains("st-code")) return;
+    const msg = t.closest(".st-msg");
+    if (t.hasAttribute("data-rt-wrap")) {
+      const box = t.closest(".st-code"), on = !box.classList.contains("rt-wrap");
+      box.classList.toggle("rt-wrap", on); t.setAttribute("aria-pressed", String(on));
+    } else if (t.hasAttribute("data-rt-fold")) {
+      const box = t.closest(".st-code"), open = box.classList.toggle("rt-folded");
+      t.textContent = open ? `Show all ${t.dataset.rtFold} lines` : "Show less";
+      if (open) box.scrollIntoView({block: "nearest"});
+    } else if (t.hasAttribute("data-rt-view")) {
+      const box = t.closest(".st-code"), toCode = box.dataset.rtView === "diagram";
+      if (toCode) delete box.dataset.rtView; else box.dataset.rtView = "diagram";
+      t.textContent = toCode ? "Diagram" : "Code";
+    } else if (t.hasAttribute("data-rt-richcopy")) {
+      const bubble = msg.querySelector(".st-bubble");
+      const html = richHtml(bubble), plain = bubble.innerText;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({"text/html": new Blob([html], {type: "text/html"}), "text/plain": new Blob([plain], {type: "text/plain"})})]);
+        const was = t.textContent; t.textContent = "Copied"; setTimeout(() => { t.textContent = was; }, 1200);
+      } catch (err) { if (typeof toast === "function") toast("warn", "Could not copy", String(err.message || err)); }
+    } else if (t.hasAttribute("data-rt-fn")) {
+      const d = msg.querySelector(`[data-rt-fn-def="${t.dataset.rtFn}"]`);
+      if (d) { d.scrollIntoView({block: "center", behavior: "smooth"}); flash(d); }
+    } else if (t.hasAttribute("data-rt-fn-back")) {
+      const r = msg.querySelector(`[data-rt-fn="${t.dataset.rtFnBack}"]`);
+      if (r) { r.scrollIntoView({block: "center", behavior: "smooth"}); flash(r); }
+    } else if (t.hasAttribute("data-rt-goto")) {
+      const hs = msg.querySelectorAll(".st-bubble > h2.rt-h, .st-bubble > h3.rt-h");
+      const h = hs[+t.dataset.rtGoto];
+      if (h) { if (typeof stickToBottom !== "undefined") stickToBottom = false; h.scrollIntoView({block: "start", behavior: "smooth"}); flash(h); }
+    }
+  });
+  function flash(n) { n.classList.remove("rt-flash"); void n.offsetWidth; n.classList.add("rt-flash"); }
+
+  // a theme switch redraws diagrams in the new colours
+  new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
+    .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+
+  W.StrataRichLive = {morph, enhance, richHtml, mermaidSvg, NOTE};
+  redrawAll();
+})(window);

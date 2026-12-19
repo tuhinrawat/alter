@@ -1,0 +1,698 @@
+"""frontier.py - Strata's link to frontier models: OpenRouter, the Claude API, or the Claude Code CLI (your Claude plan).
+
+Local Qwen does the work; a frontier model is asked only at chosen points (M3 on: final check, rescue, plan). Every call
+goes through call(), which:
+  1. refuses unless the level allows it, the project is opted in, and the budgets (session / day / month) have room;
+  2. removes secrets (API keys, tokens, private keys, passwords) and never sends excluded files;
+  3. saves exactly what was sent (<Alter>\\projects-data\\frontier\\sent\\<id>.json) and the cost (ledger.jsonl);
+  4. asks the provider (OpenRouter with no-data-collection routing; Claude through the official SDK) and returns the answer.
+Keys live in Windows Credential Manager (frontier_keys.py).
+"""
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+import frontier_keys as K
+
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+import alter_paths as AP  # noqa: E402  where Alter and Strata live (alter.json)
+DIR = os.path.join(AP.PROJECTS_DATA, "frontier")
+SENT = os.path.join(DIR, "sent")
+SETTINGS_FILE = os.path.join(DIR, "settings.json")
+LEDGER = os.path.join(DIR, "ledger.jsonl")
+lock = threading.RLock()
+log = print                                  # replaced by terminal_host's log in init()
+
+DEFAULTS = {
+    "level": "light",                        # off | on_demand | light | full
+    "provider": "openrouter",                # openrouter | anthropic | claude_cli
+    "budgets": {"session": 1.0, "day": 5.0, "month": 20.0},
+    "models": {
+        "openrouter": {"judge": "anthropic/claude-opus-5.5", "checker": "anthropic/claude-haiku-5.5"},
+        "anthropic": {"judge": "claude-opus-5-5", "checker": "claude-haiku-5-5"},
+        "claude_cli": {"judge": "opus", "checker": "haiku"},
+    },
+    "openrouter_no_data_collection": True,   # provider.data_collection = "deny"
+    "openrouter_zdr": False,                 # provider.zdr = true (stricter, fewer providers)
+    "chat_checks": True,                     # Chat-mode fact checks (M8): answers with checkable facts
+}
+DEFAULT_EXCLUDES = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "*.kdbx",
+                    "secrets/*", "**/secrets/*", "credentials*.json", "*.sqlite", "*.db"]
+
+# Claude API prices per million tokens (input, output) - from the claude-api skill's table cached 2026-11-03; shown as
+# estimates in the panel. Haiku 5.5 costs $0.50 / $2.50 above 100K prompt tokens.
+ANTHROPIC_PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50),
+                    "claude-fable-5-2": (8.0, 40.0), "claude-opus-5": (5.0, 25.0), "claude-sonnet-5": (2.0, 10.0)}
+FALLBACK_OK = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5")
+
+
+def init(logger=None):
+    global log
+    if logger:
+        log = logger
+    os.makedirs(SENT, exist_ok=True)
+
+
+# ---------------------------------------------------------------- settings
+def settings():
+    try:
+        s = json.load(open(SETTINGS_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        s = {}
+    out = json.loads(json.dumps(DEFAULTS))
+    for k, v in s.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            for k2, v2 in v.items():
+                if isinstance(v2, dict) and isinstance(out[k].get(k2), dict):
+                    out[k][k2].update(v2)
+                else:
+                    out[k][k2] = v2
+        else:
+            out[k] = v
+    return out
+
+
+def save_settings(new):
+    cur = settings()
+    if new.get("level") in ("off", "on_demand", "light", "full"):
+        cur["level"] = new["level"]
+    if new.get("provider") in ("openrouter", "anthropic", "claude_cli"):
+        cur["provider"] = new["provider"]
+    for k in ("session", "day", "month"):
+        v = (new.get("budgets") or {}).get(k)
+        if isinstance(v, (int, float)) and 0 <= v <= 10000:
+            cur["budgets"][k] = round(float(v), 2)
+    for prov, tiers in (new.get("models") or {}).items():
+        if prov in cur["models"] and isinstance(tiers, dict):
+            for t in ("judge", "checker"):
+                if isinstance(tiers.get(t), str) and re.fullmatch(r"[\w./:-]{1,120}", tiers[t]):
+                    cur["models"][prov][t] = tiers[t]
+    if new.get("routing") in ("learn", "fixed"):
+        cur["routing"] = new["routing"]
+    for k in ("openrouter_no_data_collection", "openrouter_zdr", "chat_checks"):
+        if isinstance(new.get(k), bool):
+            cur[k] = new[k]
+    os.makedirs(DIR, exist_ok=True)
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(cur, f, indent=1)
+    return cur
+
+
+def project_file(pdir):
+    return os.path.join(pdir, "frontier.json")
+
+
+def project_settings(pdir):
+    try:
+        p = json.load(open(project_file(pdir), encoding="utf-8"))
+    except (OSError, ValueError):
+        p = {}
+    return {"allowed": bool(p.get("allowed", False)), "exclude": p.get("exclude") or list(DEFAULT_EXCLUDES)}
+
+
+def save_project(pdir, allowed=None, exclude=None):
+    p = project_settings(pdir)
+    if isinstance(allowed, bool):
+        p["allowed"] = allowed
+    if isinstance(exclude, list):
+        p["exclude"] = [str(x).strip() for x in exclude if str(x).strip()][:100]
+    with open(project_file(pdir), "w", encoding="utf-8") as f:
+        json.dump(p, f, indent=1)
+    return p
+
+
+def excluded(path, patterns):
+    p = path.replace("\\", "/")
+    name = p.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(name, g) for g in patterns)
+
+
+# ---------------------------------------------------------------- money
+def ledger(since=0.0):
+    out = []
+    try:
+        with open(LEDGER, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("time", 0) >= since:
+                    out.append(e)
+    except OSError:
+        pass
+    return out
+
+
+def spend(session=None):
+    now = time.localtime()
+    day0 = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+    month0 = time.mktime((now.tm_year, now.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+    rows = ledger(month0)
+    return {"month": round(sum(e.get("cost", 0) for e in rows), 4),
+            "day": round(sum(e.get("cost", 0) for e in rows if e["time"] >= day0), 4),
+            "session": round(sum(e.get("cost", 0) for e in rows if session and e.get("session") == session), 4),
+            "calls_month": len(rows)}
+
+
+def budget_left(session=None):
+    b, s = settings()["budgets"], spend(session)
+    return {k: round(b[k] - s[k], 4) for k in ("session", "day", "month")}
+
+
+# ---------------------------------------------------------------- secrets out
+SECRET_PATTERNS = [
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----")),
+    ("API key", re.compile(r"\b(?:sk|pk|rk)-(?:ant-|or-|proj-|live-|test-)?[A-Za-z0-9_\-]{20,}")),
+    ("AWS key", re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}")),
+    ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    ("Google key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+    ("connection string", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@]{3,}@[^\s]+", re.I)),
+]
+ASSIGN = re.compile(r"""(?im)^(\s*[\w.-]*(?:password|passwd|secret|api[_-]?key|token|private[_-]?key|access[_-]?key)[\w.-]*\s*[:=]\s*)(["']?)([^\s"'#]{6,})\2""")
+
+
+def scrub(text):
+    """(clean text, [kinds removed])"""
+    removed = []
+    for kind, rx in SECRET_PATTERNS:
+        def sub(m, kind=kind):
+            removed.append(kind)
+            return f"[removed: {kind}]"
+        text = rx.sub(sub, text)
+
+    def asub(m):
+        if m.group(3).startswith("[removed"):
+            return m.group(0)
+        removed.append("secret value")
+        return f"{m.group(1)}{m.group(2)}[removed: secret value]{m.group(2)}"
+    text = ASSIGN.sub(asub, text)
+    return text, removed
+
+
+# ---------------------------------------------------------------- providers
+_or_models = {"time": 0, "data": []}
+
+
+def openrouter_models():
+    """[{id, name, in, out (USD per million tokens), context}] - the public list, cached for an hour."""
+    if time.time() - _or_models["time"] < 3600 and _or_models["data"]:
+        return _or_models["data"]
+    with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
+        data = json.loads(r.read())["data"]
+    out = []
+    for m in data:
+        p = m.get("pricing") or {}
+        try:
+            pin, pout = float(p.get("prompt") or 0) * 1e6, float(p.get("completion") or 0) * 1e6
+        except ValueError:
+            continue
+        if pin < 0 or pout < 0 or m["id"].endswith(":batch"):
+            continue
+        out.append({"id": m["id"], "name": m.get("name", m["id"]), "in": round(pin, 4), "out": round(pout, 4),
+                    "context": m.get("context_length"),
+                    "json": "structured_outputs" in (m.get("supported_parameters") or []) or "response_format" in (m.get("supported_parameters") or [])})
+    out.sort(key=lambda x: x["id"])
+    _or_models.update(time=time.time(), data=out)
+    return out
+
+
+def price(provider, model):
+    if provider == "openrouter":
+        for m in openrouter_models():
+            if m["id"] == model:
+                return m["in"], m["out"]
+        return None
+    if provider == "anthropic":
+        return ANTHROPIC_PRICES.get(model)
+    return (0.0, 0.0)                                         # Claude CLI: counts against your Claude plan, not dollars
+
+
+def call_openrouter(model, system, user, max_tokens, json_mode):
+    key = K.get_key("openrouter")
+    if not key:
+        raise RuntimeError("no OpenRouter key saved; add it in the Frontier panel")
+    s = settings()
+    body = {"model": model, "max_tokens": max_tokens,
+            "messages": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]}
+    prov = {}
+    if s["openrouter_no_data_collection"]:
+        prov["data_collection"] = "deny"
+    if s["openrouter_zdr"]:
+        prov["zdr"] = True
+    if prov:
+        body["provider"] = prov
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                          "X-Title": "Strata"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            d = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        msg = e.read()[:500].decode("utf-8", "replace")
+        hint = {401: "the key was refused", 402: "your OpenRouter credit is used up", 429: "rate limited, try later",
+                404: "no provider for this model matches your privacy settings (try turning off the stricter one)"}.get(e.code, "")
+        raise RuntimeError(f"OpenRouter answered HTTP {e.code}{': ' + hint if hint else ''} - {msg}")
+    if d.get("error"):
+        raise RuntimeError(f"OpenRouter: {d['error'].get('message', d['error'])}")
+    ch = (d.get("choices") or [{}])[0]
+    u = d.get("usage") or {}
+    return {"text": (ch.get("message") or {}).get("content") or "", "in": u.get("prompt_tokens", 0),
+            "out": u.get("completion_tokens", 0), "cost": float(u.get("cost") or 0), "served_by": d.get("provider") or "",
+            "finish": ch.get("finish_reason")}
+
+
+_anthropic_client = {"key": None, "client": None}
+
+
+def anthropic_client():
+    key = K.get_key("anthropic")
+    if not key:
+        raise RuntimeError("no Claude API key saved; add it in the Frontier panel")
+    if _anthropic_client["key"] != key:
+        import anthropic                                      # the official SDK, installed in shell-tool\pylib
+        _anthropic_client.update(key=key, client=anthropic.Anthropic(api_key=key, max_retries=2, timeout=600))
+    return _anthropic_client["client"]
+
+
+def call_anthropic(model, system, user, max_tokens, json_mode, tier):
+    import anthropic
+    client = anthropic_client()
+    kw = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": user}],
+          "output_config": {"effort": "high" if tier == "judge" else "low"}}
+    if system:
+        kw["system"] = system
+    if model in FALLBACK_OK:                                  # on a policy decline the API re-runs on a fallback model
+        kw["betas"] = ["server-side-fallback-2026-07-01"]
+        kw["fallbacks"] = "default"
+    try:
+        with client.beta.messages.stream(**kw) as stream:
+            msg = stream.get_final_message()
+    except anthropic.AuthenticationError:
+        raise RuntimeError("the Claude API refused the key")
+    except anthropic.PermissionDeniedError:
+        raise RuntimeError("this Claude API key may not use that model")
+    except anthropic.NotFoundError:
+        raise RuntimeError(f"the Claude API does not know the model {model}")
+    except anthropic.RateLimitError:
+        raise RuntimeError("the Claude API is rate limiting this key; try again later")
+    except anthropic.APIStatusError as e:
+        raise RuntimeError(f"Claude API error {e.status_code}: {e.message}")
+    except anthropic.APIConnectionError:
+        raise RuntimeError("could not reach the Claude API (network)")
+    if msg.stop_reason == "refusal":
+        raise RuntimeError("Claude declined this request")
+    text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    u = msg.usage
+    tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
+    pin, pout = ANTHROPIC_PRICES.get(model, (0, 0))
+    if model == "claude-haiku-5-5" and tin > 100_000:
+        pin, pout = 0.50, 2.50
+    return {"text": text, "in": tin, "out": u.output_tokens or 0, "cost": round(tin * pin / 1e6 + (u.output_tokens or 0) * pout / 1e6, 6),
+            "served_by": "anthropic", "finish": msg.stop_reason}
+
+
+def claude_cli():
+    for c in (shutil.which("claude"), os.path.expanduser(r"~\.local\bin\claude.exe")):
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def call_claude_cli(model, system, user, max_tokens, json_mode):
+    exe = claude_cli()
+    if not exe:
+        raise RuntimeError("the Claude Code CLI (claude) is not installed")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+    prompt = (system + "\n\n" if system else "") + user
+    p = subprocess.run([exe, "-p", "--tools", "", "--no-session-persistence", "--output-format", "json", "--model", model,
+                        "--setting-sources", "project,local"], input=prompt, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=900, env=env,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        d = json.loads(p.stdout)
+    except ValueError:
+        raise RuntimeError((p.stdout or p.stderr or "no answer").strip()[-400:])
+    if d.get("is_error"):
+        raise RuntimeError(str(d.get("result") or "the CLI reported an error")[:400])
+    u = d.get("usage") or {}
+    return {"text": d.get("result") or "", "in": u.get("input_tokens", 0), "out": u.get("output_tokens", 0),
+            "cost": 0.0, "served_by": "claude plan", "finish": "end"}
+
+
+# ---------------------------------------------------------------- the one way out
+class Refused(Exception):
+    """A call that the settings, the project or the budget do not allow (nothing was sent)."""
+
+
+def call(purpose, user, system="", tier="judge", project=None, pdir=None, session=None, max_tokens=2000,
+         json_mode=False, on_demand=False, model=None):
+    """Ask the frontier model. Returns {id, text, cost, in, out, model, provider, removed}. Raises Refused or RuntimeError."""
+    s = settings()
+    level = s["level"]
+    if level == "off":
+        raise Refused("the frontier model is turned off (Frontier panel)")
+    if level == "on_demand" and not on_demand:
+        raise Refused("the frontier model only runs when you click (level: on demand)")
+    if pdir is not None and not project_settings(pdir)["allowed"]:
+        raise Refused("this project is not allowed to send code to a frontier model (Frontier panel)")
+    provider = s["provider"]
+    model = model or s["models"][provider][tier]
+    pr = price(provider, model)
+    if pr is None:
+        raise Refused(f"no price known for {model}; pick another model")
+    clean, removed = scrub(user)
+    sys_clean, removed2 = scrub(system or "")
+    removed += removed2
+    est = len(clean + sys_clean) / 3.5 * pr[0] / 1e6 + max_tokens * pr[1] / 1e6
+    left = budget_left(session)
+    for k in ("session", "day", "month"):
+        if k == "session" and not session:
+            continue
+        if est > left[k]:
+            raise Refused(f"this call (about ${est:.3f}) would go over the {k} budget (${left[k]:.2f} left)")
+    cid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    sent = {"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model, "project": project,
+            "session": session, "system": sys_clean, "user": clean, "removed": removed, "estimate": round(est, 5)}
+    with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(sent, f, indent=1)
+    log(f"frontier {purpose} via {provider}/{model}: {len(clean)} chars, {len(removed)} secret(s) removed, est ${est:.4f}")
+    t0 = time.time()
+    try:
+        if provider == "openrouter":
+            r = call_openrouter(model, sys_clean, clean, max_tokens, json_mode)
+        elif provider == "anthropic":
+            r = call_anthropic(model, sys_clean, clean, max_tokens, json_mode, tier)
+        else:
+            r = call_claude_cli(model, sys_clean, clean, max_tokens, json_mode)
+    except Exception as e:      # noqa: BLE001
+        _write_ledger({"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model,
+                       "project": project, "session": session, "cost": 0, "in": 0, "out": 0, "ok": False, "error": str(e)[:300]})
+        raise RuntimeError(str(e))
+    row = {"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model, "project": project,
+           "session": session, "cost": round(r["cost"], 6), "in": r["in"], "out": r["out"], "ok": True,
+           "secs": round(time.time() - t0, 1), "served_by": r.get("served_by", ""), "removed": len(removed)}
+    _write_ledger(row)
+    sent["answer"] = r["text"][:50000]
+    with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(sent, f, indent=1)
+    return {**row, "text": r["text"], "removed_kinds": removed}
+
+
+def _write_ledger(row):
+    with lock:
+        with open(LEDGER, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+
+
+# ---------------------------------------------------------------- the Frontier panel's API (page only; terminal_host checks the Origin)
+def status(pdir=None):
+    s = settings()
+    cli = claude_cli()
+    return {"settings": s, "keys": {"openrouter": K.describe("openrouter"), "anthropic": K.describe("anthropic")},
+            "claude_cli": {"installed": bool(cli)}, "spend": spend(), "left": budget_left(),
+            "project": project_settings(pdir) if pdir else None, "prices": ANTHROPIC_PRICES}
+
+
+def handle(method, path, one, body, pdir_of):
+    if path == "/frontier/status" and method == "GET":
+        root = one("project")
+        return 200, status(pdir_of(root) if root and os.path.isdir(root) else None)
+    if path == "/frontier/settings" and method == "POST":
+        return 200, {"settings": save_settings(body)}
+    if path == "/frontier/key" and method == "POST":
+        prov = body.get("provider")
+        if prov not in ("openrouter", "anthropic"):
+            return 400, {"error": "unknown provider"}
+        if body.get("delete"):
+            K.delete_key(prov)
+            log(f"frontier key removed: {prov}")
+            return 200, {"key": K.describe(prov)}
+        key = str(body.get("key") or "").strip()
+        if not re.fullmatch(r"[\x21-\x7e]{20,300}", key):
+            return 400, {"error": "that does not look like an API key"}
+        K.set_key(prov, key)
+        log(f"frontier key saved: {prov} (ends {key[-4:]})")
+        return 200, {"key": K.describe(prov)}
+    if path == "/frontier/models" and method == "GET":
+        prov = one("provider") or "openrouter"
+        if prov == "openrouter":
+            try:
+                return 200, {"models": openrouter_models()}
+            except OSError as e:
+                return 502, {"error": f"could not load OpenRouter's model list: {e}"}
+        if prov == "anthropic":
+            return 200, {"models": [{"id": k, "name": k, "in": v[0], "out": v[1]} for k, v in ANTHROPIC_PRICES.items()],
+                         "note": "Claude API prices as of 2026-11; check anthropic.com/pricing"}
+        return 200, {"models": [{"id": m, "name": m, "in": 0, "out": 0} for m in ("opus", "sonnet", "haiku")],
+                     "note": "Uses your Claude plan through the Claude Code CLI; no per-token charge here"}
+    if path == "/frontier/factcheck" and method == "POST":
+        fid = str(body.get("id") or "")
+        if not re.fullmatch(r"[\w-]{4,80}", fid):
+            return 400, {"error": "bad id"}
+        st = settings()
+        click = bool(body.get("on_demand"))
+        if not click and (not st.get("chat_checks") or st["level"] not in ("light", "full")):
+            return 200, {"status": "off"}
+        if click and st["level"] == "off":
+            return 200, {"status": "off", "reason": "the frontier model is turned off"}
+        if (fact_get(fid) or {}).get("status") in ("checking", "done"):
+            return 200, fact_get(fid)
+        threading.Thread(target=factcheck, args=(fid, str(body.get("question") or ""), str(body.get("answer") or ""),
+                                                 body.get("sources") or [], click), daemon=True).start()
+        return 200, {"status": "checking"}
+    if path == "/frontier/factcheck" and method == "GET":
+        return 200, fact_get(one("id")) or {"status": "none"}
+    if path == "/frontier/pool" and method == "GET":
+        st = settings()
+        stats = judge_stats()
+        rows = [{"model": m, "difficulty": d, **v, "value": round(value(v), 3), "avg_cost": round(v["cost"] / v["checks"], 5) if v["checks"] else 0}
+                for (m, d), v in sorted(stats.items())]
+        return 200, {"pool": pool(st), "routing": st.get("routing", "learn"), "stats": rows,
+                     "next": {d: choose_judge(d, explore=False)[0] for d in ("easy", "medium", "hard")}}
+    if path == "/frontier/pool" and method == "POST":
+        st = save_pool(settings()["provider"], body.get("pool") or [], body.get("routing"))
+        return 200, {"pool": pool(st), "routing": st.get("routing", "learn")}
+    if path == "/frontier/project" and method == "POST":
+        root = str(body.get("project") or "")
+        if not os.path.isdir(root):
+            return 400, {"error": "no such project"}
+        return 200, {"project": save_project(pdir_of(root), body.get("allowed"), body.get("exclude"))}
+    if path == "/frontier/log" and method == "GET":
+        rows = ledger(time.time() - 30 * 86400)[-200:][::-1]
+        return 200, {"calls": rows}
+    if path == "/frontier/sent" and method == "GET":
+        cid = one("id")
+        if not re.fullmatch(r"[\w-]{6,60}", cid or ""):
+            return 400, {"error": "bad id"}
+        try:
+            return 200, json.load(open(os.path.join(SENT, cid + ".json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            return 404, {"error": "not found"}
+    if path == "/frontier/test" and method == "POST":
+        try:
+            r = call("connection test", "Reply with exactly: OK", tier="checker", max_tokens=16, on_demand=True)
+            return 200, {"ok": True, "text": r["text"][:100], "cost": r["cost"], "model": r["model"], "provider": r["provider"],
+                         "secs": r.get("secs")}
+        except Refused as e:
+            return 200, {"ok": False, "error": str(e)}
+        except RuntimeError as e:
+            return 200, {"ok": False, "error": str(e)}
+    return 404, {"error": "not found"}
+
+
+# ---------------------------------------------------------------- judge pool: several judges, chosen per task difficulty
+JUDGING = os.path.join(DIR, "judging.jsonl")      # one line per check (model, difficulty, verdict, issues, cost) + outcome lines
+DEFAULT_POOLS = {
+    "openrouter": [{"model": "anthropic/claude-sonnet-5.5", "for": ["easy", "medium"]},
+                   {"model": "anthropic/claude-opus-5.5", "for": ["medium", "hard"]},
+                   {"model": "anthropic/claude-fable-5.2", "for": ["hard"]}],
+    "anthropic": [{"model": "claude-sonnet-5-5", "for": ["easy", "medium"]},
+                  {"model": "claude-opus-5-5", "for": ["medium", "hard"]},
+                  {"model": "claude-fable-5-2", "for": ["hard"]}],
+    "claude_cli": [{"model": "sonnet", "for": ["easy", "medium"]}, {"model": "opus", "for": ["medium", "hard"]}],
+}
+EXPLORE = 0.12                                    # how often to try a judge that has little data yet
+
+
+def pool(s=None):
+    s = s or settings()
+    p = (s.get("judge_pools") or {}).get(s["provider"])
+    return p if p else DEFAULT_POOLS[s["provider"]]
+
+
+def save_pool(provider, items, routing=None):
+    cur = settings()
+    clean = []
+    for it in items[:8]:
+        m = str(it.get("model") or "")
+        f = [x for x in (it.get("for") or []) if x in ("easy", "medium", "hard")]
+        if re.fullmatch(r"[\w./:-]{1,120}", m) and f:
+            clean.append({"model": m, "for": f})
+    cur.setdefault("judge_pools", {})[provider] = clean
+    if routing in ("learn", "fixed"):
+        cur["routing"] = routing
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as fh:
+        json.dump(cur, fh, indent=1)
+    return cur
+
+
+def judge_stats(days=90):
+    """Per model and difficulty: checks, issues it found that were fixed or applied (good), issues disputed and kept (bad),
+    passes, average cost - from judging.jsonl."""
+    since = time.time() - days * 86400
+    checks, outcomes = {}, []
+    try:
+        with open(JUDGING, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("time", 0) < since:
+                    continue
+                if r.get("type") == "outcome":
+                    outcomes.append(r)
+                else:
+                    checks[r["fe"] + ":" + str(r.get("round", 1))] = r
+    except OSError:
+        pass
+    by_fe = {}
+    for c in checks.values():
+        by_fe.setdefault(c["fe"], []).append(c)
+    stats = {}
+    for c in checks.values():
+        k = (c["model"], c.get("difficulty") or "medium")
+        st = stats.setdefault(k, {"checks": 0, "good": 0, "bad": 0, "passes": 0, "cost": 0.0})
+        st["checks"] += 1
+        st["cost"] += c.get("cost", 0)
+        st["passes"] += 1 if c.get("verdict") == "pass" else 0
+    for o in outcomes:
+        cs = sorted(by_fe.get(o["fe"], []), key=lambda c: c.get("round", 1))
+        if not cs:
+            continue
+        c = next((x for x in cs if x.get("round", 1) == o.get("round", 1)), cs[0])
+        st = stats.get((c["model"], c.get("difficulty") or "medium"))
+        if st:
+            st["good" if o.get("good") else "bad"] += 1
+    return stats
+
+
+def value(st):
+    """Value per call: issues that turned out real count 1, wrong ones -0.7, passes 0.25; minus cost (1 dollar = 3 points)."""
+    n = st["checks"]
+    v = (st["good"] - 0.7 * st["bad"] + 0.25 * st["passes"] + 0.5) / (n + 1)     # small prior: half a point
+    return v - 3 * (st["cost"] / n if n else 0)
+
+
+def choose_judge(difficulty="medium", purpose="final check", explore=True):
+    """(model, why). Plans and hard tasks lean on the strongest allowed model; otherwise the best value so far."""
+    s = settings()
+    cands = [p["model"] for p in pool(s) if difficulty in p["for"]] or [p["model"] for p in pool(s)] or [s["models"][s["provider"]]["judge"]]
+    if s.get("routing", "learn") == "fixed" or len(cands) == 1:
+        return cands[0], "fixed choice" if len(cands) > 1 else "only judge for this difficulty"
+    stats = judge_stats()
+    rows = {m: stats.get((m, difficulty), {"checks": 0, "good": 0, "bad": 0, "passes": 0, "cost": 0.0}) for m in cands}
+    import random
+    thin = [m for m in cands if rows[m]["checks"] < 5]
+    if thin and explore and random.random() < EXPLORE:
+        m = random.choice(thin)
+        return m, f"trying {m.split('/')[-1]} (only {rows[m]['checks']} {difficulty} check(s) so far)"
+    if all(rows[m]["checks"] == 0 for m in cands):            # no data yet: cheapest for easy, strongest for hard
+        ordered = sorted(cands, key=lambda m: sum(price(s["provider"], m) or (0, 0)))
+        m = ordered[0] if difficulty == "easy" else ordered[-1] if difficulty == "hard" or purpose == "plan" else ordered[len(ordered) // 2]
+        return m, f"no results yet; {'cheapest' if m == ordered[0] else 'strongest' if m == ordered[-1] else 'middle'} judge for {difficulty} tasks"
+    best = max(cands, key=lambda m: value(rows[m]))
+    r = rows[best]
+    return best, f"best value for {difficulty} tasks so far ({r['checks']} checks: {r['good']} real issues, {r['bad']} wrong)"
+
+
+def record_judging(**kw):
+    with lock:
+        with open(JUDGING, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"time": time.time(), **kw}) + "\n")
+
+
+# ---------------------------------------------------------------- M8: fact-checking Chat mode answers
+FACTS = os.path.join(DIR, "factchecks")
+FACT_SYSTEM = (
+    "You fact-check an answer written by a smaller local model. You get the user's question, the answer, and the SOURCES "
+    "the model read (web search results and pages). Pick out the answer's checkable factual claims - numbers, prices, "
+    "percentages, dates, names, quantities, medical, legal or financial statements - at most 12, the important ones first. "
+    "For each, decide: 'supported' (a source says it), 'contradicted' (a source says otherwise), 'unsupported' (no source "
+    "covers it; you may say if it matches general knowledge), or 'outdated' (time-sensitive and the sources are older or "
+    "disagree). For prices, rates and anything that changes, judge ONLY by the sources - do not use your own memory. Note "
+    "when sources disagree with each other. Answer with JSON only:\n"
+    '{"claims": [{"claim": "short quote or paraphrase", "verdict": "supported|contradicted|unsupported|outdated", '
+    '"correction": "the right value, if contradicted or outdated", "source": "which source (title or URL)", '
+    '"note": "optional, e.g. sources disagree"}], "summary": "one sentence"}')
+_fact_lock = threading.Lock()
+
+
+def fact_path(fid):
+    return os.path.join(FACTS, re.sub(r"[^\w-]", "_", fid)[:80] + ".json")
+
+
+def fact_get(fid):
+    try:
+        return json.load(open(fact_path(fid), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def fact_put(fid, d):
+    os.makedirs(FACTS, exist_ok=True)
+    with _fact_lock:
+        with open(fact_path(fid), "w", encoding="utf-8") as f:
+            json.dump(d, f)
+
+
+def factcheck(fid, question, answer, sources, on_demand=False):
+    """Runs in a thread; the page polls fact_get(fid)."""
+    fact_put(fid, {"id": fid, "status": "checking", "time": time.time()})
+    srcs = []
+    total = 0
+    for k, s in enumerate(sources[:8], 1):
+        t = str(s.get("text") or "")[:8000]
+        if total + len(t) > 40000:
+            break
+        srcs.append(f"[Source {k}] {s.get('title') or s.get('name') or ''}\n{t}")
+        total += len(t)
+    user = (f"QUESTION:\n{question[:4000]}\n\nANSWER:\n{answer[:12000]}\n\nSOURCES ({len(srcs)}):\n" +
+            ("\n\n".join(srcs) if srcs else "(none: the model answered from its own knowledge)") +
+            f"\n\nToday is {time.strftime('%Y-%m-%d')}.")
+    st = settings()
+    try:
+        model, why = choose_judge("medium", "fact check")
+        r = call("fact check", user, system=FACT_SYSTEM, tier="judge", session=None, max_tokens=2500, json_mode=True,
+                 on_demand=on_demand, model=model)
+        m = re.search(r"\{[\s\S]*\}", r["text"])
+        d = json.loads(m.group(0) if m else r["text"])
+        claims = []
+        for c in (d.get("claims") or [])[:12]:
+            if not isinstance(c, dict):
+                continue
+            v = c.get("verdict") if c.get("verdict") in ("supported", "contradicted", "unsupported", "outdated") else "unsupported"
+            claims.append({"claim": str(c.get("claim") or "")[:300], "verdict": v, "correction": str(c.get("correction") or "")[:300],
+                           "source": str(c.get("source") or "")[:200], "note": str(c.get("note") or "")[:300]})
+        fact_put(fid, {"id": fid, "status": "done", "time": time.time(), "claims": claims, "summary": str(d.get("summary") or "")[:400],
+                       "model": model, "why": why, "provider": st["provider"], "cost": r["cost"], "sent": r["id"],
+                       "sources": len(srcs)})
+    except Refused as e:
+        fact_put(fid, {"id": fid, "status": "not_run", "time": time.time(), "reason": str(e)})
+    except Exception as e:      # noqa: BLE001
+        fact_put(fid, {"id": fid, "status": "error", "time": time.time(), "reason": str(e)[:300]})

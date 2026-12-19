@@ -1,0 +1,217 @@
+// richtext-sidebar.js - the right sidebar of Strata's page (local add-on): an icon strip at the right edge and one panel at a
+// time beside the conversation. Panels: Tasks (sessions, helpers, background jobs, GPU queue), Terminal, Changes (git),
+// Plan (task list, mode, file changes), System (GPU, memory, context). Other scripts add panels with StrataSidebar.register.
+// Approvals never live here: they stay above the message box so they cannot be missed.
+"use strict";
+(function (W) {
+  const BASE = window.StrataHostBase;
+  const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const main = document.querySelector("main");
+  if (!main) return;
+  const ls = {get: (k, d) => { try { const v = localStorage.getItem("strata.sidebar." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+              set: (k, v) => { try { localStorage.setItem("strata.sidebar." + k, JSON.stringify(v)); } catch (e) {} }};
+  const mode = () => (W.StrataCode ? W.StrataCode.mode() : "chat");
+
+  const side = document.createElement("aside");
+  side.className = "rt-sb"; side.hidden = true; side.setAttribute("aria-label", "Side panel");
+  side.innerHTML = `<div class="rt-sb__grip" title="Drag to resize" aria-hidden="true"></div>
+    <div class="rt-sb__head"><span class="rt-sb__title"></span><span class="rt-sb__sub"></span>
+      <button type="button" class="rt-sb__x" aria-label="Close the side panel">✕</button></div>
+    <div class="rt-sb__body"></div>`;
+  const strip = document.createElement("nav");
+  strip.className = "rt-sbstrip"; strip.setAttribute("aria-label", "Side panels");
+  main.append(side, strip);
+  const body = side.querySelector(".rt-sb__body");
+  const panels = new Map();       // id -> {id, icon, title, el, show, hide, button}
+  let current = null;
+
+  function register(p) {
+    const el = document.createElement("div");
+    el.className = "rt-sb__pane"; el.hidden = true; el.dataset.pane = p.id;
+    body.append(el);
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "rt-sbstrip__btn"; b.dataset.pane = p.id;
+    b.title = p.title; b.setAttribute("aria-label", p.title);
+    b.innerHTML = `<span aria-hidden="true">${p.icon}</span><span class="rt-sbstrip__badge" hidden></span>`;
+    strip.append(b);
+    const entry = {...p, el, button: b};
+    panels.set(p.id, entry);
+    if (p.mount) p.mount(el);
+    return entry;
+  }
+  function show(id) {
+    const p = panels.get(id);
+    if (!p) return;
+    if (current && current !== p) { current.el.hidden = true; current.button.removeAttribute("aria-pressed"); if (current.hide) current.hide(); }
+    current = p;
+    p.el.hidden = false; side.hidden = false; p.button.setAttribute("aria-pressed", "true");
+    side.querySelector(".rt-sb__title").textContent = p.title;
+    side.querySelector(".rt-sb__sub").textContent = "";
+    ls.set("open." + mode(), id);
+    if (p.show) p.show();
+  }
+  function hide() {
+    if (current) { current.el.hidden = true; current.button.removeAttribute("aria-pressed"); if (current.hide) current.hide(); }
+    current = null; side.hidden = true; ls.set("open." + mode(), null);
+  }
+  const isOpen = (id) => !!current && current.id === id && !side.hidden;
+  function badge(id, n) {
+    const p = panels.get(id); if (!p) return;
+    const b = p.button.querySelector(".rt-sbstrip__badge");
+    b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
+  }
+  const sub = (t) => { side.querySelector(".rt-sb__sub").textContent = t || ""; };
+  strip.addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b) (isOpen(b.dataset.pane) ? hide() : show(b.dataset.pane)); });
+  side.querySelector(".rt-sb__x").addEventListener("click", hide);
+
+  // width: drag the left edge
+  side.style.width = ls.get("width", 380) + "px";
+  const grip = side.querySelector(".rt-sb__grip");
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    const startX = e.clientX, startW = side.offsetWidth;
+    const move = (ev) => { const w = Math.max(280, Math.min(760, startW + (startX - ev.clientX))); side.style.width = w + "px"; };
+    const up = () => { grip.removeEventListener("pointermove", move); ls.set("width", side.offsetWidth); };
+    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up, {once: true});
+  });
+
+  W.StrataSidebar = {register, show, hide, isOpen, badge, sub};
+
+  // ================================================================== Tasks
+  const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+  let lastOverview = null;
+  const tasks = register({id: "tasks", icon: "☰", title: "Tasks", mount(el) {
+    el.innerHTML = `<div class="rt-sb__sec">Sessions</div><div data-t="sessions"></div>
+      <div class="rt-sb__sec">Helpers</div><div data-t="helpers"></div>
+      <div class="rt-sb__sec">Background jobs</div><div data-t="jobs"></div>
+      <div class="rt-sb__sec">GPU</div><div data-t="gpu"></div>`;
+    el.addEventListener("click", (e) => {
+      const s = e.target.closest("[data-open-session]");
+      if (s && W.StrataCode && W.StrataCode.openSession) W.StrataCode.openSession(s.dataset.root, s.dataset.openSession);
+      const j = e.target.closest("[data-open-terminal]");
+      if (j) show("terminal");
+    });
+  }});
+  function drawTasks(d) {
+    const el = tasks.el;
+    el.querySelector('[data-t="sessions"]').innerHTML = d.sessions.length ? d.sessions.map((x) => `
+      <button type="button" class="rt-sbrow" data-open-session="${E(x.id)}" data-root="${E(x.root)}">
+        <span class="rt-dot ${x.running ? "rt-dot--on" : ""}"></span>
+        <span class="rt-sbrow__main"><b>${E(x.title)}</b><span>${E(x.project)} · ${x.running ? E(x.phase || "working") : "finished " + ago(x.finished)}</span></span>
+        <span class="rt-sbrow__side">${x.steps} steps</span></button>`).join("") : `<div class="rt-sb__empty">No Code mode sessions yet.</div>`;
+    el.querySelector('[data-t="helpers"]').innerHTML = d.helpers.length ? d.helpers.map((x) => `
+      <div class="rt-sbrow"><span class="rt-dot ${x.running ? "rt-dot--on" : ""}"></span>
+        <span class="rt-sbrow__main"><b>${E({explore: "Explore", plan: "Plan", worker: "Worker"}[x.kind] || x.kind)} · ${E(x.title)}</b>
+        <span>${x.running ? E(x.phase || "working") : "finished " + ago(x.finished)}${x.branch ? " · ⎇ " + E(x.branch) : ""}</span></span>
+        <span class="rt-sbrow__side">${x.steps} steps</span></div>`).join("") : `<div class="rt-sb__empty">None right now.</div>`;
+    el.querySelector('[data-t="jobs"]').innerHTML = d.jobs.length ? d.jobs.map((j) => `
+      <button type="button" class="rt-sbrow" data-open-terminal="${E(j.id)}"><span class="rt-dot ${j.running ? "rt-dot--on" : ""}"></span>
+        <span class="rt-sbrow__main"><b class="rt-mono">${E(j.command)}</b><span>${E(j.id)} · ${j.running ? "running" : j.stopped ? "stopped" : "exit " + j.exit} · started ${ago(j.started)}</span></span></button>`).join("")
+      : `<div class="rt-sb__empty">No background jobs.</div>`;
+    const running = d.sessions.filter((x) => x.running).length + d.helpers.filter((x) => x.running).length + d.jobs.filter((j) => j.running).length;
+    badge("tasks", running);
+    if (isOpen("tasks")) sub(running ? `${running} running` : "");
+  }
+  function drawGpu() {
+    const m = typeof lastMetrics !== "undefined" ? lastMetrics : null;
+    const el = tasks.el.querySelector('[data-t="gpu"]');
+    if (!m || !m.live) { el.innerHTML = `<div class="rt-sb__empty">No model loaded.</div>`; return; }
+    const lv = m.live, st = {generating: "answering", prefill: "reading a prompt", reading: "reading a prompt", idle: "idle"}[lv.state] || lv.state || "idle";
+    el.innerHTML = `<div class="rt-sbrow"><span class="rt-dot ${lv.state && lv.state !== "idle" ? "rt-dot--on" : ""}"></span>
+      <span class="rt-sbrow__main"><b>${E((m.engine && m.engine.model) || "model")}</b><span>${E(st)}${lv.queued ? ` · ${lv.queued} waiting` : ""}${lv.tok_s ? ` · ${Math.round(lv.tok_s)} tok/s` : ""}</span></span></div>`;
+  }
+  async function pollTasks() {
+    try {
+      const r = await fetch(BASE + "/agent/overview", {cache: "no-store"});
+      if (r.ok) { lastOverview = await r.json(); drawTasks(lastOverview); }
+    } catch (e) {}
+    drawGpu();
+    const busyNow = lastOverview && (lastOverview.sessions.some((x) => x.running) || lastOverview.jobs.some((j) => j.running));
+    setTimeout(pollTasks, isOpen("tasks") || busyNow ? 1500 : 5000);
+  }
+
+  // ================================================================== Terminal (the panel richtext-terminal.js built)
+  const term = register({id: "terminal", icon: "⌨", title: "Terminal", mount(el) {
+    const p = document.querySelector(".rt-term");
+    if (p) { el.append(p); p.hidden = false; p.classList.add("rt-term--docked"); }
+    const tb = document.querySelector(".rt-term__toggle");
+    if (tb) tb.hidden = true;                                  // the strip opens it now
+  }, show() { const b = term.el.querySelector(".rt-term__body"); if (b) b.scrollTop = b.scrollHeight; }});
+  W.addEventListener("strata:terminal-open", () => { if (!isOpen("terminal")) show("terminal"); });
+  setInterval(() => { const n = document.querySelectorAll(".rt-term__chip--running").length; badge("terminal", n); }, 1000);
+
+  // ================================================================== Changes (Code mode's Git panel)
+  const changes = register({id: "changes", icon: "⎇", title: "Changes", mount(el) {
+    el.innerHTML = `<div class="rt-sb__empty" data-c="none">Open a project in Code mode to see its changes.</div>`;
+    const g = document.querySelector(".rt-git");
+    if (g) { el.append(g); g.hidden = false; g.classList.add("rt-git--docked"); }
+  }, show() {
+    const has = W.StrataCode && W.StrataCode.project();
+    changes.el.querySelector('[data-c="none"]').hidden = !!has;
+    const g = changes.el.querySelector(".rt-git"); if (g) g.hidden = !has;
+    if (has && W.StrataCode.gitLoad) W.StrataCode.gitLoad();
+  }});
+  W.addEventListener("strata:git-open", () => show("changes"));
+
+  // ================================================================== Plan (task list, mode, file changes of the open session)
+  const plan = register({id: "plan", icon: "☑", title: "Plan", mount(el) {
+    el.innerHTML = `<div data-p="body"><div class="rt-sb__empty">Open a Code mode session to see its plan and progress.</div></div>`;
+  }, show: () => drawPlan()});
+  function drawPlan() {
+    const c = W.StrataCode;
+    const st = c && c.state ? c.state() : null;
+    const box = plan.el.querySelector('[data-p="body"]');
+    if (!st || !st.session) { box.innerHTML = `<div class="rt-sb__empty">Open a Code mode session to see its plan and progress.</div>`; badge("plan", 0); return; }
+    const mark = {done: "☑", in_progress: "▶", pending: "☐"};
+    const todos = st.todos || [];
+    const ch = (st.changes || []);
+    const fp = st.plan;
+    const fpHtml = fp ? `<div class="rt-sb__sec">Frontier plan</div><div class="rt-sb__empty" style="color:var(--st-ink)">${E(fp.summary)}</div>
+      <ol class="rt-sb__ol">${(fp.steps || []).map((x) => `<li>${E(x)}</li>`).join("")}</ol>
+      ${(fp.tests || []).length ? `<div class="rt-sb__sec">Acceptance tests · ${E(fp.status || "")}</div>` + fp.tests.map((t) => `<div class="rt-sbrow"><span class="rt-dot ${t.status === "passed" ? "rt-dot--on" : t.status === "failed" ? "rt-dot--bad" : ""}"></span><span class="rt-sbrow__main"><b class="rt-mono">${E(t.path)}</b><span>${E(t.status)} · ${E(t.covers)}</span></span></div>`).join("") : ""}` : "";
+    box.innerHTML = fpHtml + `<div class="rt-sb__sec">Mode</div><div class="rt-sbrow"><span class="rt-sbrow__main"><b>${E({ask: "Ask every time", accept: "Accept edits", plan: "Plan (read-only)"}[st.mode] || st.mode)}</b></span></div>
+      <div class="rt-sb__sec">Tasks ${todos.length ? `· ${todos.filter((t) => t.status === "done").length}/${todos.length}` : ""}</div>
+      ${todos.length ? todos.map((t) => `<div class="rt-todo rt-todo--${E(t.status)}">${mark[t.status] || "☐"} ${E(t.text)}</div>`).join("") : `<div class="rt-sb__empty">Qwen keeps a task list here for multi-step work.</div>`}
+      <div class="rt-sb__sec">Files changed in this session</div>
+      ${ch.length ? ch.map((x) => `<div class="rt-sbrow"><span class="rt-sbrow__main"><b class="rt-mono">${E(x.path)}</b><span>${x.created ? "created" : "edited"}${x.undone ? " · undone" : ""}</span></span></div>`).join("")
+                  : `<div class="rt-sb__empty">No changes yet.</div>`}`;
+    badge("plan", todos.filter((t) => t.status !== "done").length);
+  }
+  setInterval(() => { if (isOpen("plan")) drawPlan(); else { const st = W.StrataCode && W.StrataCode.state && W.StrataCode.state(); badge("plan", st && st.todos ? st.todos.filter((t) => t.status !== "done").length : 0); } }, 1500);
+
+  // ================================================================== System (from Strata's own metrics)
+  const sys = register({id: "system", icon: "▤", title: "System", mount(el) { el.innerHTML = `<div data-s="body"></div>`; }, show: () => drawSystem()});
+  const gb = (b) => (b / 1073741824).toFixed(1);
+  function meter(label, used, total, unit, warn) {
+    const pct = total ? Math.min(100, (100 * used) / total) : 0;
+    return `<div class="rt-meter"><div class="rt-meter__top"><span>${E(label)}</span><span>${E(unit)}</span></div>
+      <div class="rt-meter__bar"><div style="width:${pct.toFixed(1)}%" class="${pct >= warn ? "rt-meter--warn" : ""}"></div></div></div>`;
+  }
+  function drawSystem() {
+    const m = typeof lastMetrics !== "undefined" ? lastMetrics : null;
+    const box = sys.el.querySelector('[data-s="body"]');
+    if (!m || !m.hardware) { box.innerHTML = `<div class="rt-sb__empty">Waiting for Strata's measurements…</div>`; return; }
+    const h = m.hardware, e = m.engine || {}, lv = m.live || {};
+    const ctx = e.max_context || 0, used = (lv.prompt_total || 0) + (lv.generated || 0);
+    let html = "";
+    if (h.gpu_mem_total) html += meter("GPU memory", h.gpu_mem_used, h.gpu_mem_total, `${gb(h.gpu_mem_used)} / ${gb(h.gpu_mem_total)} GB`, 92);
+    if (h.ram_total) html += meter("RAM", h.ram_used, h.ram_total, `${gb(h.ram_used)} / ${gb(h.ram_total)} GB`, 90);
+    if (h.gpu_temp != null) html += meter("GPU temperature", h.gpu_temp, 90, `${Math.round(h.gpu_temp)} °C`, 89);
+    if (h.gpu_util != null) html += meter("GPU busy", h.gpu_util, 100, `${Math.round(h.gpu_util)} %`, 101);
+    if (ctx && used) html += meter("Context of this request", used, ctx, `${Math.round(used / 1000)}K / ${Math.round(ctx / 1024)}K`, 85);
+    html += `<div class="rt-sb__sec">Model</div><div class="rt-sbrow"><span class="rt-sbrow__main"><b>${E(e.model || "–")}</b>
+      <span>${ctx ? Math.round(ctx / 1024) + "K context · " : ""}${E(lv.state || "idle")}${lv.tok_s ? " · " + Math.round(lv.tok_s) + " tok/s" : ""}</span></span></div>`;
+    box.innerHTML = html;
+    const vramPct = h.gpu_mem_total ? (100 * h.gpu_mem_used) / h.gpu_mem_total : 0;
+    badge("system", vramPct >= 97 || (h.gpu_temp || 0) >= 85 ? "!" : 0);
+    if (isOpen("system")) sub(vramPct >= 97 ? "GPU memory nearly full" : "");
+  }
+  setInterval(() => { drawSystem(); }, 2000);
+
+  // ================================================================== start: the panel last open in this mode
+  const phone = () => W.matchMedia("(max-width: 720px)").matches;      // on a phone a panel covers the chat: open only on a tap
+  W.addEventListener("strata:mode", () => { const id = ls.get("open." + mode(), null); if (id && !phone()) show(id); else hide(); });
+  const first = ls.get("open." + mode(), null);
+  if (first && panels.has(first) && !phone()) show(first);
+  pollTasks();
+})(window);

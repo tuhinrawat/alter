@@ -1,0 +1,2158 @@
+"""agent.py - Code mode for Strata's chat: a coding agent that works inside one project folder.
+
+The page picks a project (a folder, or a git clone into <Alter>\\projects) and talks to this agent instead of the chat
+endpoint. The agent runs the loop itself (up to MAX_STEPS tool rounds per message): it asks Strata's model, runs the tools
+it calls, feeds the results back. Reading, listing and searching run at once; every command, edit and new file waits for
+the person's Run / Apply click (the approval queue of terminal_host). Each project has its own persistent terminal.
+
+Sessions are kept per project in <Alter>\\projects-data\\<id>\\sessions\\*.json (never inside the project itself), with
+the copies of edited files (for Undo, Phase 2) beside them.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+import agent_tools as T
+
+H = None                                    # the terminal_host module (approvals, terminals, log)
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+import alter_paths as AP  # noqa: E402  where Alter and Strata live (alter.json)
+DATA = AP.PROJECTS_DATA
+PROJECTS = AP.PROJECTS
+STRATA = "http://127.0.0.1:8080"
+MAX_STEPS = 50
+MAX_RESULT = 20000
+lock = threading.RLock()
+sessions = {}                               # id -> Session
+terminals = {}                              # project root -> terminal_host.Session
+
+
+def init(host):
+    global H
+    H = host
+    os.makedirs(DATA, exist_ok=True)
+
+
+def pid(root):
+    return hashlib.sha1(os.path.realpath(root).lower().encode()).hexdigest()[:12]
+
+
+def pdir(root):
+    d = os.path.join(DATA, pid(root))
+    os.makedirs(os.path.join(d, "sessions"), exist_ok=True)
+    return d
+
+
+def terminal(root):
+    with lock:
+        t = terminals.get(root)
+        if t is None:
+            t = terminals[root] = H.Session(cwd=root)
+        return t
+
+
+# ---------------------------------------------------------------- recent projects
+def recent():
+    try:
+        return json.load(open(os.path.join(DATA, "recent.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def remember(root):
+    items = [r for r in recent() if r.get("root", "").lower() != root.lower()]
+    items.insert(0, {"root": root, "name": os.path.basename(root.rstrip("\\/")) or root, "last": time.time()})
+    with open(os.path.join(DATA, "recent.json"), "w", encoding="utf-8") as f:
+        json.dump(items[:20], f, indent=1)
+
+
+def project_info(root):
+    name, _ = T.instructions(root)
+    return {"root": root, "name": os.path.basename(root.rstrip("\\/")) or root, "git": T.git_info(root),
+            "instructions": name, "sessions": list_sessions(root)}
+
+
+# ---------------------------------------------------------------- sessions
+class Session:
+    def __init__(self, root, sid=None, title="New session"):
+        self.id = sid or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        self.root, self.title, self.created = root, title, time.time()
+        self.home = root              # where the session is stored: the project (a worker's root is its worktree)
+        self.messages = []            # what the model sees (OpenAI format, without the system prompt)
+        self.entries = []             # what the page shows
+        self.todos = []
+        self.rev = 0
+        self.running = False
+        self.stop = False
+        self.response = None
+        self.mode = "ask"             # ask | accept (edits apply without asking) | plan (read-only)
+        self.changes = []             # every file change, for Undo: {id, path, full, created, backup, after, time, undone}
+        self.reads = {}               # full path -> mtime when the model last read it (edit guardrail)
+        self.inbox = []               # messages sent while it works (steering)
+        self.notes = []               # things the model should hear with the next message (e.g. an Undo)
+        self.last_change = None
+        self.parent = None            # sub-agents: the session that delegated, the kind, and whose tab approves
+        self.kind = None
+        self.owner = None
+        self.branch = None
+        self.plan = None              # M5: the frontier plan and its acceptance tests
+        self.plan_next = False        # M5: "Plan first" for the next message
+        self.phase = ""               # what it is doing now, for the sidebar: waiting for the GPU, answering, running a tool...
+        self.finished = 0
+
+    def path(self):
+        return os.path.join(pdir(self.home), "sessions", self.id + ".json")
+
+    def save(self):
+        with lock:
+            data = {"id": self.id, "root": self.root, "title": self.title, "created": self.created,
+                    "messages": self.messages, "entries": self.entries, "todos": self.todos, "mode": self.mode,
+                    "changes": self.changes, "reads": self.reads, "notes": self.notes,
+                    "parent": self.parent, "kind": self.kind, "owner": self.owner, "branch": self.branch, "home": self.home,
+                    "plan": self.plan, "plan_next": self.plan_next}
+        tmp = self.path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, self.path())
+
+    @classmethod
+    def load(cls, root, sid):
+        d = json.load(open(os.path.join(pdir(root), "sessions", sid + ".json"), encoding="utf-8"))
+        s = cls(d["root"], d["id"], d.get("title", "Session"))
+        s.created, s.messages, s.entries, s.todos = d.get("created", 0), d.get("messages", []), d.get("entries", []), d.get("todos", [])
+        s.rev = max([e.get("rev", 0) for e in s.entries] + [0])
+        s.mode, s.changes, s.reads, s.notes = d.get("mode", "ask"), d.get("changes", []), d.get("reads", {}), d.get("notes", [])
+        s.parent, s.kind, s.owner, s.branch = d.get("parent"), d.get("kind"), d.get("owner"), d.get("branch")
+        s.home = d.get("home") or root
+        s.plan, s.plan_next = d.get("plan"), bool(d.get("plan_next"))
+        for e in s.entries:                          # a run cut off by a restart is not running any more
+            if e.get("status") in ("running", "waiting", "streaming"):
+                e["status"] = "stopped"
+        return s
+
+    # display entries
+    def add(self, **e):
+        with lock:
+            self.rev += 1
+            e.update(id=e.get("id") or uuid.uuid4().hex[:10], rev=self.rev, time=time.time())
+            self.entries.append(e)
+            return e
+
+    def upd(self, e, **kw):
+        with lock:
+            self.rev += 1
+            e.update(kw, rev=self.rev)
+
+
+def get_session(sid, root=None):
+    with lock:
+        s = sessions.get(sid)
+    if s:
+        return s
+    roots = [root] if root else [r["root"] for r in recent()]
+    for r in roots:
+        if r and os.path.isfile(os.path.join(pdir(r), "sessions", sid + ".json")):
+            s = Session.load(r, sid)
+            with lock:
+                sessions[sid] = s
+            return s
+    return None
+
+
+def allow_file(root):
+    return os.path.join(pdir(root), "always-allow.json")
+
+
+def allowed(root):
+    try:
+        return json.load(open(allow_file(root), encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def norm(cmd):
+    return " ".join(str(cmd).split())
+
+
+def add_allowed(root, cmd):
+    items = allowed(root)
+    if norm(cmd) not in items:
+        items.append(norm(cmd))
+        with open(allow_file(root), "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=1)
+
+
+def list_sessions(root):
+    out = []
+    d = os.path.join(pdir(root), "sessions")
+    for name in sorted(os.listdir(d), reverse=True)[:50]:
+        if not name.endswith(".json") or "~" in name:
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                head = json.load(f)
+            out.append({"id": head["id"], "title": head.get("title", "Session"), "created": head.get("created", 0)})
+        except (OSError, ValueError, KeyError):
+            continue
+    return out
+
+
+# ---------------------------------------------------------------- HTTP (page only; terminal_host checks the Origin)
+def handle(method, path, q, body):
+    one = lambda k: (q.get(k) or [""])[0]                       # noqa: E731
+    if path == "/agent/projects" and method == "GET":
+        return 200, {"recent": [r for r in recent() if os.path.isdir(r["root"])], "projects_dir": PROJECTS}
+    if path == "/agent/browse" and method == "GET":
+        p = one("path") or os.path.expanduser("~")
+        if not os.path.isdir(p):
+            return 400, {"error": f"{p} is not a folder"}
+        p = os.path.realpath(p)
+        try:
+            dirs = sorted(d for d in os.listdir(p) if os.path.isdir(os.path.join(p, d)) and not d.startswith("$"))[:300]
+        except OSError as e:
+            return 400, {"error": str(e)}
+        parent = os.path.dirname(p) if os.path.dirname(p) != p else None
+        return 200, {"path": p, "parent": parent, "dirs": dirs, "is_git": os.path.isdir(os.path.join(p, ".git"))}
+    if path == "/agent/open" and method == "POST":
+        root = os.path.realpath(str(body.get("path") or ""))
+        if not os.path.isdir(root):
+            return 400, {"error": f"{body.get('path')} is not a folder"}
+        if len(root) <= 3:
+            return 400, {"error": "pick a project folder, not a whole drive"}
+        remember(root)
+        return 200, project_info(root)
+    if path == "/agent/clone" and method == "POST":
+        return clone(str(body.get("url") or "").strip(), str(body.get("name") or "").strip())
+    if path == "/agent/session/new" and method == "POST":
+        root = os.path.realpath(str(body.get("project") or ""))
+        if not os.path.isdir(root):
+            return 400, {"error": "open a project first"}
+        s = Session(root)
+        with lock:
+            sessions[s.id] = s
+        s.save()
+        return 200, {"id": s.id, "title": s.title}
+    if path == "/agent/session" and method == "GET":
+        s = get_session(one("id"), one("project") or None)
+        if not s:
+            return 404, {"error": "no such session"}
+        since = int(one("since") or 0)
+        with lock:
+            changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
+            return 200, {"id": s.id, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running,
+                         "entries": changed, "todos": s.todos, "mode": s.mode, "plan": s.plan, "plan_next": s.plan_next,
+                         "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
+    if path == "/agent/send" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        text = str(body.get("message") or "").strip()
+        if not s:
+            return 404, {"error": "no such session"}
+        if not text:
+            return 400, {"error": "empty message"}
+        with lock:
+            if s.running:                               # steering: read before its next step
+                e = s.add(kind="user", text=text, queued=True)
+                s.inbox.append((e["id"], text))
+                return 200, {"ok": True, "queued": True}
+            s.running, s.stop = True, False
+        threading.Thread(target=run, args=(s, text), daemon=True).start()
+        return 200, {"ok": True}
+    if path == "/agent/mode" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        m = body.get("mode")
+        if not s or m not in ("ask", "accept", "plan"):
+            return 400, {"error": "unknown session or mode"}
+        s.mode = m
+        s.add(kind="note", text={"ask": "Mode: Ask before every edit and command.", "accept": "Mode: Accept edits (commands still ask).",
+                                 "plan": "Mode: Plan (read-only)."}[m])
+        s.save()
+        return 200, {"ok": True}
+    if path == "/agent/undo" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        if not s:
+            return 404, {"error": "no such session"}
+        if s.running:
+            return 409, {"error": "wait until it stops working (or press Stop), then undo"}
+        done, problems = undo(s, body.get("change") or None, bool(body.get("force")))
+        return 200, {"undone": done, "problems": problems}
+    if path == "/agent/allow" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        aid = str(body.get("id") or "")
+        with H.lock:
+            item = H.pending.get(aid)
+        if not s or not item or item.get("session") != s.id or item.get("kind", "command") != "command":
+            return 400, {"error": "no such command waiting"}
+        add_allowed(s.root, item["command"])
+        with H.lock:
+            if item["decision"] is None:
+                item["decision"] = "allow"
+                item["event"].set()
+        H.log(f"always allow in {s.root}: {item['command']} (by a click in the chat page)")
+        return 200, {"ok": True}
+    if path == "/agent/allowlist" and method == "GET":
+        root = one("project")
+        return 200, {"allowed": allowed(root) if root and os.path.isdir(root) else []}
+    if path == "/agent/allowlist" and method == "POST":
+        root = os.path.realpath(str(body.get("project") or ""))
+        items = [norm(x) for x in body.get("allowed") or [] if str(x).strip()]
+        with open(allow_file(root), "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=1)
+        return 200, {"allowed": items}
+    if path == "/agent/overview" and method == "GET":
+        now = time.time()
+        with lock:
+            snap = list(sessions.values())
+        def steps(x):
+            return sum(1 for e in x.entries if e.get("kind") == "tool")
+        tops = [{"id": x.id, "title": x.title, "root": x.root, "project": os.path.basename(x.root.rstrip("\\/")),
+                 "running": x.running, "phase": x.phase, "steps": steps(x), "mode": x.mode, "finished": x.finished}
+                for x in snap if not x.parent and (x.running or now - (x.finished or 0) < 6 * 3600) and x.messages]
+        known = {t["id"] for t in tops}
+        for r in recent()[:6]:                          # sessions saved on disk (e.g. before a restart), last 24 hours
+            d = os.path.join(pdir(r["root"]), "sessions")
+            if not os.path.isdir(d):
+                continue
+            for name in os.listdir(d):
+                f = os.path.join(d, name)
+                sid = name[:-5]
+                if not name.endswith(".json") or "~" in name or sid in known or now - os.path.getmtime(f) > 86400:
+                    continue
+                try:
+                    with open(f, encoding="utf-8") as fh:
+                        dd = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if not dd.get("messages"):
+                    continue
+                tops.append({"id": sid, "title": dd.get("title", "Session"), "root": dd.get("root", r["root"]),
+                             "project": os.path.basename(dd.get("root", r["root"]).rstrip("\\/")), "running": False, "phase": "",
+                             "steps": sum(1 for e in dd.get("entries", []) if e.get("kind") == "tool"), "mode": dd.get("mode", "ask"),
+                             "finished": os.path.getmtime(f)})
+                known.add(sid)
+        kids = [{"id": x.id, "parent": x.parent, "title": x.title, "kind": x.kind, "running": x.running, "phase": x.phase,
+                 "branch": x.branch, "steps": steps(x), "finished": x.finished}
+                for x in snap if x.parent and (x.running or now - (x.finished or 0) < 6 * 3600)]
+        jobs = [{"id": j["id"], "command": j["command"][:200], "cwd": j["cwd"], "running": j["proc"].poll() is None,
+                 "exit": j["proc"].poll(), "stopped": bool(j.get("stopped")), "started": j["started"]} for j in list(H.jobs.values())[-20:]]
+        with H.lock:
+            waiting = sum(1 for v in H.pending.values() if v["decision"] is None)
+        return 200, {"sessions": sorted(tops, key=lambda x: (not x["running"], -(x["finished"] or now))),
+                     "helpers": kids, "jobs": jobs[::-1], "approvals_waiting": waiting}
+    if path == "/agent/running" and method == "GET":
+        with lock:
+            items = [{"id": x.id, "title": x.title, "root": x.root, "running": x.running, "rev": x.rev}
+                     for x in sessions.values() if not x.parent]
+        return 200, {"sessions": items}
+    if path == "/agent/review" and method == "POST":
+        return review(get_session(str(body.get("session") or "")), str(body.get("what") or "diff"), str(body.get("name") or ""))
+    if path == "/agent/worktrees" or path.startswith("/agent/worktree/"):
+        return worktree_api(method, path, one, body)
+    if path.startswith("/agent/git/"):
+        return git_api(method, path, one, body)
+    if path == "/agent/previews" and method == "GET":        # M7 Preview: local addresses that running jobs print
+        found = []
+        rx = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d{2,5})(?:/[^\s\x1b'\"<>]*)?", re.I)
+        for j in list(H.jobs.values())[-20:]:
+            if j["proc"].poll() is not None:
+                continue
+            try:
+                with open(j["log"], "rb") as f:
+                    text = f.read()[-200000:].decode("utf-8", "replace")
+            except OSError:
+                continue
+            for u in dict.fromkeys(m.group(0).rstrip(".,);") for m in rx.finditer(text)):
+                found.append({"job": j["id"], "command": j["command"][:160], "url": u.replace("0.0.0.0", "127.0.0.1")})
+        return 200, {"previews": found[:20]}
+    if path == "/agent/tree" and method == "GET":            # M7 Files panel: one folder's entries, inside the project
+        root = one("project")
+        if not root or not os.path.isdir(root):
+            return 400, {"error": "no such project"}
+        try:
+            base = T.resolve(root, one("path") or ".")
+        except T.ToolError as e:
+            return 400, {"error": str(e)}
+        if not os.path.isdir(base):
+            return 400, {"error": "not a folder"}
+        dirs, files = [], []
+        for n in sorted(os.listdir(base), key=str.lower):
+            full = os.path.join(base, n)
+            if os.path.isdir(full):
+                if n not in T.SKIP_DIRS:
+                    dirs.append(n)
+            else:
+                try:
+                    files.append({"name": n, "size": os.path.getsize(full)})
+                except OSError:
+                    pass
+        return 200, {"path": T.rel(root, base), "dirs": dirs[:500], "files": files[:2000]}
+    if path == "/agent/file" and method == "GET":            # M7 Files panel: read-only file text, inside the project
+        root = one("project")
+        if not root or not os.path.isdir(root):
+            return 400, {"error": "no such project"}
+        try:
+            full = T.resolve(root, one("path"))
+            if not os.path.isfile(full):
+                return 404, {"error": "not a file"}
+            text, cut = T.read_text(full)
+        except T.ToolError as e:
+            return 400, {"error": str(e)}
+        except OSError as e:
+            return 400, {"error": str(e)}
+        return 200, {"path": T.rel(root, full), "text": text, "cut": cut, "size": os.path.getsize(full)}
+    if path == "/agent/lessons" and method == "GET":
+        root = one("project")
+        if not root or not os.path.isdir(root):
+            return 400, {"error": "no such project"}
+        name, text = T.instructions(root)
+        return 200, {"lessons": lessons(root), "instructions": {"file": name, "preview": text[:3000]}, "allowed": allowed(root)}
+    if path == "/agent/lessons" and method == "POST":         # edit, activate, deactivate or delete lessons
+        root = os.path.realpath(str(body.get("project") or ""))
+        if not os.path.isdir(root):
+            return 400, {"error": "no such project"}
+        items = lessons(root)
+        lid, act = body.get("id"), body.get("action")
+        if act == "add" and str(body.get("text") or "").strip():
+            items.insert(0, {"id": uuid.uuid4().hex[:8], "text": str(body["text"]).strip()[:300], "count": 1, "active": True,
+                             "created": time.time(), "last": time.time(), "sources": ["you"]})
+        for l in items:
+            if l["id"] == lid:
+                if act == "activate":
+                    l["active"] = True
+                elif act == "deactivate":
+                    l["active"] = False
+                elif act == "edit" and str(body.get("text") or "").strip():
+                    l["text"] = str(body["text"]).strip()[:300]
+        if act == "delete":
+            items = [l for l in items if l["id"] != lid]
+        save_lessons(root, items)
+        return 200, {"lessons": items}
+    if path == "/agent/metrics" and method == "GET":
+        return 200, metrics(int(one("days") or 30))
+    if path == "/agent/plan-next" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        if not s:
+            return 404, {"error": "no such session"}
+        s.plan_next = bool(body.get("on"))
+        with lock:
+            s.rev += 1
+        s.save()
+        return 200, {"plan_next": s.plan_next}
+    if path == "/agent/frontier/decide" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        if not s:
+            return 404, {"error": "no such session"}
+        fe = next((e for e in s.entries if e.get("id") == body.get("fe") and e.get("kind") == "frontier"), None)
+        if not fe:
+            return 404, {"error": "no such check"}
+        iid, choice = body.get("issue"), body.get("choice")
+        pool = (fe.get("disputed") or []) + (fe.get("issues") or [])
+        iss = next((i for i in pool if i["id"] == iid), None)
+        if not iss or choice not in ("apply", "keep"):
+            return 400, {"error": "unknown issue or choice"}
+        iss["state"] = "applied" if choice == "apply" else "kept"
+        F.record_judging(type="outcome", fe=fe["id"], round=iss.get("round", 1), good=choice == "apply",
+                         why="you applied the fix" if choice == "apply" else "you kept it as is")
+        if choice == "apply":
+            threading.Thread(target=learn, args=(s, iss, f"your decision {fe['id']}", True), daemon=True).start()
+        open_left = [i for i in pool if i.get("state") in ("disputed", "open") and i["severity"] != "style"]
+        s.upd(fe, status="decide" if open_left else "done", now="Waiting for your decision" if open_left else "Decided")
+        if choice == "apply":
+            text = (f"Apply the reviewer's fix for issue #{iss['id']} ({iss.get('file', '')}): {iss['problem']} "
+                    f"Fix: {iss['fix']} Then run the tests again.")
+            if s.running:
+                e = s.add(kind="user", text=text, queued=True)
+                s.inbox.append((e["id"], text))
+            else:
+                s.running, s.stop = True, False
+                threading.Thread(target=run, args=(s, text), daemon=True).start()
+        s.save()
+        return 200, {"ok": True}
+    if path == "/agent/frontier/check" and method == "POST":       # on demand: check everything this session changed
+        s = get_session(str(body.get("session") or ""))
+        if not s:
+            return 404, {"error": "no such session"}
+        if s.running:
+            return 409, {"error": "wait until it finishes"}
+        fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Checking on request", round=0)
+
+        def work():
+            v = final_check(s, fe, 1, 0, 0, on_demand=True)
+            if v and v["verdict"] == "needs_changes":
+                s.upd(fe, status="decide", now="Issues found: apply the fixes you want")
+            s.save()
+        threading.Thread(target=work, daemon=True).start()
+        return 200, {"ok": True}
+    if path == "/agent/stop" and method == "POST":
+        s = get_session(str(body.get("session") or ""))
+        if s:
+            stop(s)
+        return 200, {"ok": True}
+    return 404, {"error": "not found"}
+
+
+def clone(url, name):
+    if not re.fullmatch(r"(https://[\w.-]+/[\w./~-]+?|git@[\w.-]+:[\w./~-]+?)(\.git)?/?", url):
+        return 400, {"error": "give an https:// or git@ repository address"}
+    name = re.sub(r"[^\w.-]", "-", name or url.rstrip("/").split("/")[-1].removesuffix(".git"))[:80] or "project"
+    dest = os.path.join(PROJECTS, name)
+    if os.path.exists(dest):
+        return 409, {"error": f"{dest} already exists; open it instead"}
+    os.makedirs(PROJECTS, exist_ok=True)
+    H.log(f"cloning {url} into {dest}")
+    try:
+        p = subprocess.run(["git", "clone", "--", url, dest], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=900, creationflags=H.NO_WINDOW,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except FileNotFoundError:
+        return 500, {"error": "git is not installed"}
+    except subprocess.TimeoutExpired:
+        return 500, {"error": "the clone took longer than 15 minutes"}
+    if p.returncode != 0:
+        return 400, {"error": (p.stderr or p.stdout).strip()[-600:]}
+    remember(dest)
+    return 200, project_info(dest)
+
+
+def stop(s):
+    s.stop = True
+    with lock:
+        kids = [k for k in sessions.values() if k.parent == s.id and k.running]
+    for k in kids:
+        stop(k)
+    with H.lock:
+        for v in H.pending.values():
+            if v.get("session") == s.id and v["decision"] is None:
+                v["decision"] = "cancel"
+                v["event"].set()
+    r = s.response
+    if r is not None:
+        try:
+            r.close()
+        except Exception:      # noqa: BLE001
+            pass
+
+
+# ---------------------------------------------------------------- the model's tools
+def fn(name, desc, props, req):
+    return {"type": "function", "function": {"name": name, "description": desc,
+            "parameters": {"type": "object", "properties": props, "required": req}}}
+
+
+S = {"type": "string"}
+TOOLS = [
+    fn("list_files", "List files in the project (recursively; .git, node_modules and build folders are skipped).",
+       {"path": {**S, "description": "Folder inside the project (default: the project root)"},
+        "pattern": {**S, "description": "Optional glob, e.g. *.py or src/**/*.ts"}}, []),
+    fn("read_file", "Read a text file of the project, with line numbers. Long files: read on with offset.",
+       {"path": S, "offset": {"type": "integer", "description": "First line (1-based)"},
+        "limit": {"type": "integer", "description": "How many lines (max 2000)"}}, ["path"]),
+    fn("search_files", "Search file contents with a regular expression (ripgrep). Returns path:line:text.",
+       {"pattern": S, "path": {**S, "description": "Folder to search (default: whole project)"},
+        "glob": {**S, "description": "Only files matching this glob, e.g. *.py"}}, ["pattern"]),
+    fn("edit_file", "Change a file by replacing an exact piece of text. old_text must match the file exactly (as read, "
+       "without the line numbers) and occur once unless replace_all. The user approves the diff before it is written.",
+       {"path": S, "old_text": S, "new_text": S, "replace_all": {"type": "boolean"}}, ["path", "old_text", "new_text"]),
+    fn("write_file", "Create a new file, or replace a whole file (prefer edit_file for changes). The user approves it first.",
+       {"path": S, "content": S}, ["path", "content"]),
+    fn("run_command", "Run a PowerShell command in this project's persistent terminal (starts in the project root; the "
+       "folder, variables and settings carry over). The user approves each command. Use it for builds, tests, git, "
+       "package managers. Long or never-ending tasks (servers, watchers): background: true, then read_output.",
+       {"command": S, "description": {**S, "description": "One short sentence for the user: what and why"},
+        "timeout_s": {"type": "integer", "description": "Default 120, max 600"}, "background": {"type": "boolean"}},
+       ["command", "description"]),
+    fn("read_output", "Read the latest output of a background job and whether it still runs.",
+       {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
+    fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
+    fn("delegate", "Hand a self-contained task to a helper agent with a fresh context; you get back only its final report. "
+       "kind=explore: read-only search and reading (find where things are, how something works) - keeps long searches out of "
+       "your context. kind=plan: read-only, designs an approach. kind=worker: makes changes and tests them in its own git "
+       "worktree (a separate copy of the repo on its own branch), so its edits never touch the user's files until the user "
+       "merges them. Helpers run one after another. Give each a complete brief: goal, relevant files, what to report.",
+       {"task": {**S, "description": "The complete brief for the helper"},
+        "kind": {"type": "string", "enum": ["explore", "plan", "worker"]},
+        "title": {**S, "description": "A few words naming the task"}}, ["task", "kind"]),
+    fn("update_todos", "Keep a short task list for multi-step work, shown to the user. Send the whole list each time.",
+       {"todos": {"type": "array", "items": {"type": "object", "properties": {
+           "text": S, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["text", "status"]}}},
+       ["todos"]),
+]
+
+
+READ_ONLY = {"list_files", "read_file", "search_files", "update_todos"}
+
+
+def tools_for(s):
+    if s.kind in ("explore", "plan"):
+        return [t for t in TOOLS if t["function"]["name"] in READ_ONLY - {"update_todos"}]
+    if s.kind == "worker":                            # a helper does not delegate further
+        return [t for t in TOOLS if t["function"]["name"] not in ("delegate", "update_todos")]
+    return [t for t in TOOLS if s.mode != "plan" or t["function"]["name"] in READ_ONLY | {"delegate"}]
+
+
+def system_prompt(s):
+    name, text = T.instructions(s.root)
+    git = T.git_info(s.root)
+    g = f"Git: branch {git['branch']}, {git['changed']} changed file(s)." if git else "Not a git repository."
+    p = (f"You are Strata Code, a coding agent working in the project folder {s.root} on the user's Windows PC. "
+         f"Today is {time.strftime('%Y-%m-%d')}. {g}\n\n"
+         "How to work:\n"
+         "- Understand before changing: use list_files, search_files and read_file. Read a file before editing it.\n"
+         "- Make focused changes with edit_file, quoting the exact text to replace. Use write_file only for new files.\n"
+         "- Verify your work: run the tests, the build or the program with run_command and read the result. Fix what fails.\n"
+         "- For multi-step tasks keep a task list with update_todos.\n"
+         "- The terminal is PowerShell, persistent, and starts in the project root. Commands get no keyboard input: use "
+         "non-interactive flags. Servers and watchers go in the background (background: true).\n"
+         "- Every command and every file change is shown to the user, who approves or denies it. If something is denied, do "
+         "not retry it or work around it; say what you wanted to do and ask.\n"
+         "- Stay inside the project folder. Never delete files, rewrite git history, push, or install anything globally "
+         "unless the user asked for it.\n"
+         "- Be brief while working; at the end, say what you changed and how you checked it. Write GitHub Markdown "
+         "(code blocks with a language, tables where they help).")
+    role = {"explore": "You are an EXPLORE helper: read-only. Find and read what the brief asks about, then answer with a concise "
+                       "report: the facts, with file paths and line numbers. Do not change anything.",
+            "plan": "You are a PLAN helper: read-only. Study the code and answer with a concrete plan (files, changes, tests, risks).",
+            "worker": f"You are a WORKER helper in your own git worktree at {s.root}" + (f" on branch {s.branch}" if s.branch else "") +
+                      ". It started from the last commit, so the user's uncommitted changes are not in it. Make the change in the "
+                      "brief, test it, and finish with a report: what you changed (files), how you tested it, anything left open."
+            }.get(s.kind)
+    if role:
+        p += "\n\n" + role + " Your final message is all the agent who delegated to you will see."
+    if s.mode == "plan" and not s.kind:
+        p += ("\n\nPLAN MODE (read-only): you cannot change files or run commands now. Explore the code, then answer with a "
+              "clear plan: the goal, the files to change and how, the risks, and how you will test it. The user approves the "
+              "plan and switches to a working mode before anything changes.")
+    elif s.mode == "accept" and s.kind != "explore":
+        p += "\n\nThe user lets your file edits apply without asking; commands still need approval. Keep edits careful."
+    if text:
+        p += f"\n\nProject instructions from {name}:\n{text}"
+    p += lessons_prompt(s.home)                     # M6: rules learned from earlier frontier corrections
+    return p
+
+
+def short(v, n=MAX_RESULT):
+    v = str(v)
+    return v if len(v) <= n else v[:n // 2] + f"\n... [{len(v) - n} characters cut] ...\n" + v[-n // 2:]
+
+
+def record_change(s, ch):
+    """Apply a prepared change and remember how to undo it."""
+    cid = uuid.uuid4().hex[:10]
+    backup = None
+    if not ch["created"]:
+        d = os.path.join(pdir(s.home), "checkpoints", s.id)
+        os.makedirs(d, exist_ok=True)
+        backup = os.path.join(d, cid + ".orig")
+        with open(backup, "w", encoding="utf-8", newline="") as f:
+            f.write(ch["old"])
+    msg = T.apply_change(ch)
+    s.reads[ch["full"]] = os.path.getmtime(ch["full"])
+    with lock:
+        s.changes.append({"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
+                          "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False})
+    s.last_change = cid
+    return msg
+
+
+def undo(s, cid=None, force=False):
+    """Undo one change (cid) or every change of the session, newest first. Returns (done, problems)."""
+    todo = [c for c in reversed(s.changes) if not c["undone"] and (cid is None or c["id"] == cid)]
+    if cid and not todo:
+        return [], ["that change is already undone"]
+    done, problems = [], []
+    for c in todo:
+        try:
+            cur = open(c["full"], "rb").read().decode("utf-8", "replace") if os.path.exists(c["full"]) else None
+        except OSError:
+            cur = None
+        if cur is not None and hashlib.sha1(cur.encode("utf-8")).hexdigest() != c["after"] and not force:
+            problems.append(f"{c['path']} changed after Qwen's edit; undo it anyway to lose those later changes")
+            continue
+        if c["created"]:
+            if os.path.exists(c["full"]):
+                os.remove(c["full"])
+        else:
+            with open(c["backup"], encoding="utf-8", newline="") as f:
+                old = f.read()
+            with open(c["full"], "w", encoding="utf-8", newline="") as f:
+                f.write(old)
+        c["undone"] = True
+        done.append(c["path"])
+    if done:
+        s.notes.append("The user undid your change(s) to: " + ", ".join(done) + ". Those files are back as they were before.")
+        s.add(kind="note", text="Undone: " + ", ".join(done))
+        for c in s.changes:                         # the undone files need reading again before another edit
+            if c["path"] in done:
+                s.reads.pop(c["full"], None)
+        s.save()
+    return done, problems
+
+
+def do_tool(s, name, args, call_id):
+    """Run one tool call; returns (text for the model, ok)."""
+    a = args if isinstance(args, dict) else {}
+    s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
+               "delegate": "working with a helper", "read_file": "reading", "search_files": "searching",
+               "list_files": "listing files"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
+                                                                  if (a.get('path') or a.get('command') or a.get('title')) else "")
+    root = s.root
+    try:
+        if name == "list_files":
+            return T.list_files(root, args.get("path") or ".", args.get("pattern")), True
+        if name == "read_file":
+            out = T.read_file(root, args.get("path"), args.get("offset") or 1, args.get("limit"))
+            full = T.resolve(root, args.get("path"))
+            s.reads[full] = os.path.getmtime(full)
+            return out, True
+        if name == "search_files":
+            return T.search(root, str(args.get("pattern") or ""), args.get("path") or ".", args.get("glob")), True
+        if name in ("edit_file", "write_file"):
+            if s.mode == "plan":
+                return "error: plan mode is read-only. Finish the plan; the user switches modes to carry it out.", False
+            full = T.resolve(root, args.get("path"))
+            if os.path.isfile(full):          # guardrail: change only what you have read, as it is now
+                seen = s.reads.get(full)
+                if seen is None:
+                    return f"error: read {args.get('path')} with read_file before changing it.", False
+                if os.path.getmtime(full) > seen + 0.5:
+                    return (f"error: {args.get('path')} changed since you read it (the user may have edited it). "
+                            "Read it again, then retry with the current text."), False
+            ch = (T.prepare_edit(root, args.get("path"), str(args.get("old_text") or ""), str(args.get("new_text") or ""),
+                                 bool(args.get("replace_all")))
+                  if name == "edit_file" else T.prepare_write(root, args.get("path"), str(args.get("content") or "")))
+            if not ch["diff"]:
+                return f"No change: {ch['path']} already has this content.", True
+            label = ("Create " if ch["created"] else "Edit ") + ch["path"]
+            adv = None
+            big = ch["diff"].count("\n") > 200
+            if RISKY_PATH_RX.search(ch["path"]) or big:          # M4: sensitive file or a very large change
+                adv = risk_advice(s, "file change" + (" (large)" if big else ""), ch["diff"], current_task(s))
+            force_ask = bool(adv and adv["advice"] == "stop")
+            if s.mode != "accept" or force_ask:
+                s.phase = "waiting for you: " + label
+            if s.mode == "accept" and not force_ask:
+                return record_change(s, ch), True
+            decision, _ = H.ask(f"{label}  (+{ch['diff'].count(chr(10) + '+')} -{ch['diff'].count(chr(10) + '-')})", label,
+                                False, None, terminal(root),
+                                {"kind": "write" if ch["created"] else "edit", "diff": ch["diff"][:60000], "path": ch["path"],
+                                 "session": s.owner or s.id, "agent": s.kind, **({"advice": adv} if adv else {})})
+            if decision != "allow":
+                return {"deny": "The user declined this change. Do not retry it; ask what they would like instead.",
+                        "repeat": "The user already declined this exact change. Ask what they would like instead.",
+                        "cancel": "Stopped by the user.", "timeout": "Nobody approved the change in time, so it was not made."
+                        }.get(decision, "Not applied."), False
+            return record_change(s, ch), True
+        if name == "run_command":
+            if s.mode == "plan":
+                return "error: plan mode is read-only and runs no commands. Finish the plan first.", False
+            extra = {"session": s.owner or s.id, "kind": "command", "agent": s.kind}
+            cmd = str(args.get("command") or "")
+            if RISKY_CMD_RX.search(cmd):                       # M4: a risky command never runs without asking
+                adv = risk_advice(s, "command", cmd, current_task(s))
+                if adv:
+                    extra["advice"] = adv
+            elif norm(cmd) in allowed(root):
+                extra["preapproved"] = True
+            text, err = H.run_tool(args, None, terminal(root), extra)
+            return text, not err
+        if name == "read_output":
+            text, err = H.job_status(str(args.get("job_id") or ""), args.get("lines"))
+            return text, not err
+        if name == "stop_job":
+            j = H.jobs.get(str(args.get("job_id") or ""))
+            if not j:
+                return "No such background job.", False
+            if j["proc"].poll() is None:
+                j["stopped"] = True
+                H.kill_tree(j["proc"].pid)
+            return f"{j['id']} stopped.", True
+        if name == "delegate":
+            return delegate(s, args)
+        if name == "update_todos":
+            items = [{"text": str(t.get("text", ""))[:200], "status": t.get("status", "pending")}
+                     for t in (args.get("todos") or [])[:30] if isinstance(t, dict)]
+            with lock:
+                s.todos = items
+                s.rev += 1
+            return f"Task list updated ({sum(t['status'] == 'done' for t in items)} of {len(items)} done).", True
+        return f"Unknown tool {name}.", False
+    except T.ToolError as e:
+        return f"error: {e}", False
+    except Exception as e:      # noqa: BLE001
+        H.log(f"agent tool {name} failed: {e!r}")
+        return f"error: {e}", False
+
+
+# ---------------------------------------------------------------- the loop
+def model_info():
+    try:
+        with urllib.request.urlopen(STRATA + "/health", timeout=5) as r:
+            h = json.loads(r.read())
+        return h.get("model"), int(h.get("max_context") or 131072)
+    except (OSError, ValueError):
+        return None, 131072
+
+
+def stream(s, msgs, model, entry):
+    """One model turn, streamed into `entry`. Returns (text, tool_calls, finish)."""
+    body = {"model": model, "messages": msgs, "tools": tools_for(s), "stream": True, "max_tokens": 16384,
+            "reasoning_effort": "medium"}
+    req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    text, reasoning, calls, finish = "", "", {}, None
+    last_push = 0
+    s.phase = "waiting for the GPU"
+    s.response = urllib.request.urlopen(req, timeout=900)
+    first = True
+    try:
+        for raw in s.response:
+            if first:
+                s.phase, first = "answering", False
+            if s.stop:
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:") or line == "data: [DONE]":
+                continue
+            try:
+                d = json.loads(line[5:])
+            except ValueError:
+                continue
+            ch = (d.get("choices") or [{}])[0]
+            dl = ch.get("delta") or {}
+            text += dl.get("content") or ""
+            reasoning += dl.get("reasoning_content") or dl.get("reasoning") or ""
+            for tc in dl.get("tool_calls") or []:
+                c = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": ""})
+                c["id"] = tc.get("id") or c["id"]
+                f = tc.get("function") or {}
+                c["name"] += f.get("name") or ""
+                c["args"] += f.get("arguments") or ""
+            finish = ch.get("finish_reason") or finish
+            if time.time() - last_push > 0.15:
+                s.upd(entry, text=text, reasoning=reasoning)
+                last_push = time.time()
+    finally:
+        try:
+            s.response.close()
+        except Exception:      # noqa: BLE001
+            pass
+        s.response = None
+    s.upd(entry, text=text, reasoning=reasoning)
+    return text, [calls[k] for k in sorted(calls)], finish
+
+
+def compact(s, model, ctx, task):
+    """Replace the history with a summary so the session can go on (a model call without tools)."""
+    parts, budget = [], int(ctx * 3.2 * 0.55)
+    for m in s.messages:
+        c = m.get("content") or ""
+        if m["role"] == "tool":
+            c = c[:1500] + (" ..." if len(c) > 1500 else "")
+        calls = "; ".join(f"{t['function']['name']}({t['function']['arguments'][:300]})" for t in m.get("tool_calls") or [])
+        parts.append(f"[{m['role']}] {c}" + (f"\n  calls: {calls}" if calls else ""))
+    text = "\n".join(parts)
+    if len(text) > budget:
+        text = text[:budget // 3] + "\n... [middle left out] ...\n" + text[-budget * 2 // 3:]
+    body = {"model": model, "stream": False, "max_tokens": 3000, "reasoning_effort": "low", "messages": [
+        {"role": "system", "content": "You write handover notes for a coding agent that will continue this work with no other memory."},
+        {"role": "user", "content": "Summarise this coding session so the work can continue. Include: the user's goal and "
+         "requests, files read and what matters in them, every change made (file and what), commands run and their results, "
+         "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text}]}
+    req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=900) as r:
+        summary = json.loads(r.read())["choices"][0]["message"].get("content") or ""
+    if not summary.strip():
+        raise RuntimeError("the summary came back empty")
+    s.messages = [{"role": "user", "content": "[Summary of this session so far; earlier messages were summarised to free "
+                   f"context]\n{summary}\n\n[The latest request, still in progress]\n{task}"}]
+    s.reads = {}                                  # read files again before editing them
+    s.add(kind="note", text="Summarised the earlier part of this session to free context; continuing.")
+    s.save()
+
+
+def run(s, user_text):
+    try:
+        if user_text and not s.messages and s.title == "New session":
+            s.title = user_text[:60] + ("…" if len(user_text) > 60 else "")
+        note = ""
+        if user_text is None:                          # started for messages that arrived as the last run ended
+            user_text = ""
+        if s.notes and user_text:
+            note = "\n\n[Note from the app: " + " ".join(s.notes) + "]"
+            s.notes = []
+        if user_text:
+            s.messages.append({"role": "user", "content": user_text + note})
+            s.add(kind="user", text=user_text)
+        task = user_text
+        model, ctx = model_info()
+        if not model:
+            s.add(kind="error", text="Strata is not running a model. Load one in the switcher (http://127.0.0.1:8090) and try again.")
+            return
+        start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
+        fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
+                   round=0) if check_ready(s) else None
+        check_round, previous = 0, None
+        tri = triage(s, user_text or task or "")
+        s.last_tri = tri
+        rs = {"seen": start_entry, "sigs": {}, "test_fail": 0, "calls": {}, "bad_json": 0, "idle": 0, "rescues": 0,
+              "tri": tri, "start_change": start_change}
+        if fe:
+            fe_log(s, fe, "Strata", f"Triage: {tri['difficulty']}, {tri['risk']} risk. Final check after Qwen finishes, if it is worth it")
+        if user_text and not s.kind:                    # M5: plan and acceptance tests first, for hard tasks or on request
+            want, why = plan_wanted(s, tri)
+            decide_log(s, "plan", want, why)
+            if want:
+                with lock:
+                    s.plan = None
+                try:
+                    frontier_plan(s, user_text, start_entry)
+                finally:
+                    s.plan_next = False
+        while True:
+            errors_before = sum(1 for e in s.entries if e.get("kind") == "error")
+            for step in range(MAX_STEPS):
+                if s.stop:
+                    break
+                with lock:                                  # messages sent while it works: read them before the next step
+                    queued, s.inbox = s.inbox, []
+                for qid, qtext in queued:
+                    s.messages.append({"role": "user", "content": qtext})
+                    task = qtext
+                    for e in s.entries:
+                        if e.get("id") == qid:
+                            s.upd(e, queued=False)
+                size = sum(len(json.dumps(m)) for m in s.messages) / 3.2
+                if size > ctx * 0.7:
+                    s.add(kind="note", text="This session is getting long: summarising the earlier part…")
+                    try:
+                        compact(s, model, ctx, task)
+                    except Exception as e:      # noqa: BLE001
+                        s.add(kind="error", text=f"Could not summarise ({e}). Start a new session to go on.")
+                        break
+                    if sum(len(json.dumps(m)) for m in s.messages) / 3.2 > ctx * 0.8:
+                        s.add(kind="error", text="Still too long after summarising. Start a new session.")
+                        break
+                entry = s.add(kind="assistant", text="", reasoning="", status="streaming")
+                msgs = [{"role": "system", "content": system_prompt(s)}] + s.messages
+                try:
+                    text, calls, finish = stream(s, msgs, model, entry)
+                except urllib.error.HTTPError as e:
+                    s.upd(entry, status="done")
+                    s.add(kind="error", text=f"Strata answered HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+                    break
+                except OSError as e:
+                    s.upd(entry, status="done")
+                    if not s.stop:
+                        s.add(kind="error", text=f"Lost the connection to Strata: {e}")
+                    break
+                s.upd(entry, status="done")
+                msg = {"role": "assistant", "content": text}
+                if calls:
+                    msg["tool_calls"] = [{"id": c["id"] or f"call_{uuid.uuid4().hex[:12]}", "type": "function",
+                                          "function": {"name": c["name"], "arguments": c["args"] or "{}"}} for c in calls]
+                s.messages.append(msg)
+                if not calls and s.inbox and not s.stop:      # a message came in while it answered: carry on with it
+                    continue
+                if s.stop or not calls:
+                    if finish == "length":
+                        s.add(kind="error", text="The reply hit the length limit. Ask it to continue.")
+                    break
+                for tc in msg["tool_calls"]:
+                    if s.stop:
+                        s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": "Stopped by the user."})
+                        continue
+                    name = tc["function"]["name"]
+                    try:
+                        args = json.loads(tc["function"]["arguments"] or "{}")
+                        if not isinstance(args, dict):
+                            raise ValueError("arguments must be an object")
+                    except ValueError as e:
+                        result, ok = f"error: the arguments were not valid JSON ({e}); send the call again", False
+                        args = {}
+                        te = s.add(kind="tool", name=name, args=tc["function"]["arguments"][:2000], status="error", result=result)
+                    else:
+                        te = s.add(kind="tool", name=name, args=args, status="running")
+                        s.last_change = None
+                        result, ok = do_tool(s, name, args, tc["id"])
+                        s.upd(te, status="done" if ok else "error", result=short(result, 6000),
+                              **({"change": s.last_change} if s.last_change else {}))
+                    s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
+                track_acceptance(s, [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"])
+                maybe_rescue(s, rs, start_entry)
+                s.save()
+            else:
+                s.add(kind="error", text=f"Stopped after {MAX_STEPS} steps. Say 'continue' to go on.")
+            # ---- the frontier final check and, if it finds real problems, a correction round (at most 2)
+            if not fe or s.stop or sum(1 for e in s.entries if e.get("kind") == "error") > errors_before:
+                if fe and fe.get("status") == "waiting":
+                    s.upd(fe, status="skipped", now="Not checked: the task did not finish normally")
+                break
+            if previous:                                # what Qwen said about the last round's issues
+                last = next((e.get("text", "") for e in reversed(s.entries) if e.get("kind") == "assistant" and e.get("text")), "")
+                for m in re.finditer(r"DISAGREE\s*#?(\d+)\s*[:\-]\s*(.+)", last, re.I):
+                    for iss in previous:
+                        if iss["id"] == int(m.group(1)):
+                            iss["state"], iss["reason"] = "disputed", m.group(2).strip()[:400]
+                for iss in previous:
+                    if iss["state"] == "open":
+                        iss["state"] = "worked_on"
+            if check_round == 0:                        # M4: is a check worth paying for?
+                facts = run_facts(s, start_change, start_entry)
+                if facts["files"]:
+                    worth, why = check_worth_it(s, facts, tri)
+                    decide_log(s, "final check", worth, why, **{k: facts[k] for k in ("files", "changed_lines", "tests_passed")})
+                    if not worth:
+                        s.upd(fe, status="skipped", now=f"Skipped: {why}")
+                        fe_log(s, fe, "Strata", f"Skipped the final check: {why}")
+                        break
+                    fe_log(s, fe, "Strata", f"Checking: {why}")
+            v = final_check(s, fe, check_round + 1, start_change, start_entry, previous)
+            if not v:
+                break
+            if previous:                                # M6: fixed corrections teach the project a lesson
+                again = {(i.get("file"), i.get("problem", "")[:60]) for i in v["issues"]}
+                for i in previous:
+                    if i["state"] == "worked_on":           # the judge found something Qwen agreed was wrong: good call
+                        F.record_judging(type="outcome", fe=fe["id"], round=i.get("round", 1), good=True, why="fixed by Qwen")
+                    if i["state"] == "worked_on" and (i.get("file"), i.get("problem", "")[:60]) not in again:
+                        l = learn(s, i, f"final check {fe['id']}")
+                        if l:
+                            fe_log(s, fe, "Strata", ("Saved as lesson: " if l["active"] else "Lesson candidate: ") + l["text"][:120])
+                            with lock:
+                                fe.setdefault("lessons", []).append({"id": l["id"], "text": l["text"], "active": l["active"]})
+                disputed = [i for i in previous if i["state"] == "disputed"]
+                if disputed:
+                    with lock:
+                        fe["disputed"] = disputed
+            real = [i for i in v["issues"] if i["severity"] != "style"]
+            if v["verdict"] == "pass" or not real:
+                if fe.get("disputed"):
+                    s.upd(fe, status="decide", now=f"Check passed; {len(fe['disputed'])} point(s) Qwen disagreed with need your decision")
+                break
+            if check_round >= 2:
+                s.upd(fe, status="decide", now=f"{len(real)} issue(s) still open after 2 rounds: your call")
+                break
+            check_round += 1
+            previous = real
+            ask = (f"[Review from the frontier model, round {check_round}. Fix these issues, run the tests again, then reply "
+                   "briefly. If you disagree with an issue, do not change it; write a line: DISAGREE #<id>: <reason>.]\n" +
+                   "\n".join(f"#{i['id']} [{i['severity']}] {i['file']}{':' + str(i['line']) if i.get('line') else ''} - "
+                             f"{i['problem']} Fix: {i['fix']}" for i in real))
+            s.messages.append({"role": "user", "content": ask})
+            s.add(kind="handoff", fe=fe["id"], round=check_round, issues=[{"id": i["id"], "severity": i["severity"],
+                  "text": i["problem"], "file": i["file"]} for i in real])
+            s.upd(fe, status="fixing", now=f"Qwen is fixing {len(real)} issue(s), round {check_round} of 2")
+            fe_log(s, fe, "Strata", f"Handed {len(real)} issue(s) to Qwen (round {check_round} of 2)")
+        if s.stop:
+            s.add(kind="note", text="Stopped.")
+    except Exception as e:      # noqa: BLE001
+        H.log(f"agent run failed: {e!r}")
+        s.add(kind="error", text=f"Something went wrong: {e}")
+    finally:
+        try:
+            if not s.kind:
+                se = locals().get("start_entry")
+                if se is not None and user_text:
+                    ents = s.entries[se:]
+                    calls = [r for r in F.ledger(time.time() - 86400) if r.get("session") == s.id and r.get("time", 0) >= (ents[0].get("time", 0) if ents else 0)]
+                    fes = [e for e in ents if e.get("kind") == "frontier"]
+                    facts = run_facts(s, locals().get("start_change", 0), se)
+                    record_run(s, {"time": time.time(), "session": s.id, "project": s.home, "triage": locals().get("tri"),
+                                   "steps": sum(1 for e in ents if e.get("kind") == "tool"), "files": facts["files"],
+                                   "changed_lines": facts["changed_lines"], "tests_passed": facts["tests_passed"],
+                                   "frontier_calls": len(calls), "frontier_cost": round(sum(c.get("cost", 0) for c in calls), 5),
+                                   "checks": [{"purpose": e.get("purpose"), "status": e.get("status"), "rounds": len(e.get("rounds") or []),
+                                               "first_verdict": (e.get("rounds") or [{}])[0].get("verdict"),
+                                               "issues": len([i for r in (e.get("rounds") or []) for i in r.get("issues", []) if i.get("severity") != "style"])}
+                                              for e in fes],
+                                   "errors": sum(1 for e in ents if e.get("kind") == "error"), "stopped": s.stop,
+                                   "secs": round(time.time() - (ents[0].get("time", time.time()) if ents else time.time()), 1)})
+        except Exception as e:      # noqa: BLE001
+            H.log(f"run record failed: {e!r}")
+        with lock:
+            again = bool(s.inbox) and not s.stop       # sent just as it finished: go on with it
+            s.running = again
+            s.phase = "" if not again else s.phase
+            s.finished = time.time()
+            s.rev += 1
+        if again:
+            threading.Thread(target=run, args=(s, None), daemon=True).start()
+        try:
+            s.save()
+        except OSError:
+            pass
+
+
+
+# ---------------------------------------------------------------- git (the page's Git panel; the person clicks every action)
+def git(root, *args, timeout=60):
+    p = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, creationflags=H.NO_WINDOW, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def git_api(method, path, one, body):
+    root = os.path.realpath(str(body.get("project") or one("project") or ""))
+    if not os.path.isdir(os.path.join(root, ".git")):
+        return 400, {"error": "this project is not a git repository"}
+    if path == "/agent/git/status":
+        code, out = git(root, "status", "--porcelain=v1", "-b", "-uall")
+        lines = out.splitlines()
+        branch = lines[0][3:].split("...")[0] if lines and lines[0].startswith("## ") else ""
+        files = [{"code": l[:2], "path": l[3:].strip('"')} for l in lines[1:] if len(l) > 3][:500]
+        _, log_out = git(root, "log", "--oneline", "-8")
+        _, branches = git(root, "branch", "--format=%(refname:short)")
+        return 200, {"branch": branch, "files": files, "log": log_out.strip().splitlines(), "branches": branches.split()}
+    if path == "/agent/git/diff":
+        f = one("path")
+        T.resolve(root, f)                                   # stays inside the project
+        code, out = git(root, "diff", "HEAD", "--", f)
+        if not out.strip():                                  # new, untracked file: show it as added
+            try:
+                text, _ = T.read_text(os.path.join(root, f))
+                out = T.diff_text(f, "", text)
+            except (T.ToolError, OSError) as e:
+                out = f"(cannot show: {e})"
+        return 200, {"diff": out[:200000]}
+    if method != "POST":
+        return 404, {"error": "not found"}
+    if path == "/agent/git/commit":
+        msg = str(body.get("message") or "").strip()
+        if not msg:
+            return 400, {"error": "write a commit message"}
+        git(root, "add", "-A")
+        code, out = git(root, "commit", "-m", msg)
+        if code != 0:
+            return 400, {"error": out.strip()[-800:]}
+        H.log(f"git commit in {root}: {msg}")
+        return 200, {"ok": True, "output": out.strip()[-800:]}
+    if path == "/agent/git/branch":
+        name = str(body.get("name") or "").strip()
+        if not re.fullmatch(r"[\w./-]{1,100}", name) or name.startswith("-") or ".." in name:
+            return 400, {"error": "use letters, digits, - _ . / for the branch name"}
+        code, out = git(root, "switch", "-c", name)
+        if code != 0:
+            return 400, {"error": out.strip()[-800:]}
+        return 200, {"ok": True}
+    if path == "/agent/git/discard":
+        f = str(body.get("path") or "")
+        T.resolve(root, f)
+        code, out = git(root, "ls-files", "--error-unmatch", "--", f)
+        if code != 0:
+            return 400, {"error": "this file is new (not in git yet); delete it yourself if you do not want it"}
+        code, out = git(root, "restore", "--staged", "--worktree", "--", f)
+        if code != 0:
+            return 400, {"error": out.strip()[-800:]}
+        H.log(f"git discard in {root}: {f}")
+        return 200, {"ok": True}
+    return 404, {"error": "not found"}
+
+
+
+# ---------------------------------------------------------------- helpers (sub-agents) and their worktrees
+CHILD_STEPS = 30
+
+
+def slug(text):
+    return (re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:28] or "task") + "-" + uuid.uuid4().hex[:4]
+
+
+def worktree_dir(root):
+    return os.path.join(pdir(root), "worktrees")
+
+
+def make_worktree(root, title):
+    """A new worktree on its own branch from HEAD, outside the project. None if the project is not a git repo."""
+    if not os.path.isdir(os.path.join(root, ".git")):
+        return None, None
+    name = slug(title)
+    path = os.path.join(worktree_dir(root), name)
+    os.makedirs(worktree_dir(root), exist_ok=True)
+    code, out = git(root, "worktree", "add", "-b", f"strata/{name}", path, "HEAD", timeout=120)
+    if code != 0:
+        raise RuntimeError("could not create a worktree: " + out.strip()[-300:])
+    H.log(f"worktree {path} on strata/{name}")
+    return path, f"strata/{name}"
+
+
+def delegate(parent, args):
+    task = str(args.get("task") or "").strip()
+    kind = args.get("kind") if args.get("kind") in ("explore", "plan", "worker") else "explore"
+    title = str(args.get("title") or task[:50]).strip()
+    if not task:
+        return "error: give the helper a task (a complete brief).", False
+    if parent.kind:
+        return "error: helpers cannot delegate further.", False
+    if kind == "worker" and parent.mode == "plan":
+        return "error: plan mode is read-only; only explore and plan helpers can run now.", False
+    root, branch, note = parent.root, None, ""
+    if kind == "worker":
+        try:
+            path, branch = make_worktree(parent.root, title)
+        except RuntimeError as e:
+            return f"error: {e}", False
+        if path:
+            root = path
+        else:
+            note = " (not a git repo, so it works in the project folder itself)"
+    with lock:
+        n = sum(1 for k in sessions.values() if k.parent == parent.id) + 1
+    child = Session(root, sid=f"{parent.id}~{n}", title=title)
+    child.parent, child.kind, child.owner, child.branch = parent.id, kind, parent.owner or parent.id, branch
+    child.home = parent.home
+    child.mode = "plan" if kind in ("explore", "plan") else ("accept" if parent.mode == "accept" else "ask")
+    with lock:
+        sessions[child.id] = child
+    card = parent.add(kind="agent", child=child.id, agent=kind, title=title, status="running", branch=branch, root=root)
+    final = run_child(child, parent, task)
+    status = "done" if not final.startswith("error:") else "error"
+    report = final
+    if branch:
+        code, stat = git(root, "status", "--short")
+        report += (f"\n\n[Worker worktree: {root}, branch {branch}. Uncommitted changes there:\n{stat.strip() or '(none)'}\n"
+                   "The user reviews and merges it from the Git panel; do not try to merge it yourself.]")
+    parent.upd(card, status=status, result=short(final, 6000))
+    return f"Report from the {kind} helper '{title}'{note}:\n{report}", status == "done"
+
+
+def run_child(child, parent, task):
+    """A helper's own loop: fresh context, its own tools; returns its final message."""
+    child.running = True
+    child.messages = [{"role": "user", "content": task}]
+    child.add(kind="user", text=task)
+    final = ""
+    try:
+        model, ctx = model_info()
+        if not model:
+            return "error: Strata is not running a model."
+        for step in range(CHILD_STEPS):
+            if child.stop or parent.stop:
+                return "error: stopped by the user."
+            if sum(len(json.dumps(m)) for m in child.messages) / 3.2 > ctx * 0.7:
+                return final or "error: the helper ran out of context before finishing."
+            entry = child.add(kind="assistant", text="", reasoning="", status="streaming")
+            text, calls, finish = stream(child, [{"role": "system", "content": system_prompt(child)}] + child.messages, model, entry)
+            child.upd(entry, status="done")
+            final = text or final
+            msg = {"role": "assistant", "content": text}
+            if calls:
+                msg["tool_calls"] = [{"id": c["id"] or f"call_{uuid.uuid4().hex[:12]}", "type": "function",
+                                      "function": {"name": c["name"], "arguments": c["args"] or "{}"}} for c in calls]
+            child.messages.append(msg)
+            if not calls:
+                return final or "(the helper finished without a report)"
+            for tc in msg["tool_calls"]:
+                name = tc["function"]["name"]
+                try:
+                    a = json.loads(tc["function"]["arguments"] or "{}")
+                except ValueError:
+                    a = None
+                if not isinstance(a, dict):
+                    result, ok = "error: the arguments were not valid JSON; send the call again", False
+                    te = child.add(kind="tool", name=name, args=tc["function"]["arguments"][:2000], status="error", result=result)
+                else:
+                    te = child.add(kind="tool", name=name, args=a, status="running")
+                    child.last_change = None
+                    result, ok = do_tool(child, name, a, tc["id"])
+                    child.upd(te, status="done" if ok else "error", result=short(result, 6000),
+                              **({"change": child.last_change} if child.last_change else {}))
+                child.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
+            child.save()
+        return (final + "\n\n" if final else "") + f"[The helper stopped after {CHILD_STEPS} steps.]"
+    except Exception as e:      # noqa: BLE001
+        H.log(f"helper {child.id} failed: {e!r}")
+        return f"error: the helper failed: {e}"
+    finally:
+        child.running = False
+        child.phase = ""
+        child.finished = time.time()
+        with lock:
+            child.rev += 1
+        try:
+            child.save()
+        except OSError:
+            pass
+
+
+def worktrees(root):
+    out = []
+    d = worktree_dir(root)
+    if not os.path.isdir(d):
+        return out
+    code, porcelain = git(root, "worktree", "list", "--porcelain")
+    known = {}
+    cur = {}
+    for line in porcelain.splitlines() + [""]:
+        if not line.strip():
+            if cur.get("worktree"):
+                known[os.path.normcase(os.path.realpath(cur["worktree"]))] = cur.get("branch", "").replace("refs/heads/", "")
+            cur = {}
+        elif " " in line:
+            k, v = line.split(" ", 1)
+            cur[k] = v
+    for name in sorted(os.listdir(d)):
+        path = os.path.join(d, name)
+        branch = known.get(os.path.normcase(os.path.realpath(path)))
+        if not branch:
+            continue
+        _, st = git(path, "status", "--short")
+        _, ahead = git(root, "rev-list", "--count", f"HEAD..{branch}")
+        out.append({"name": name, "path": path, "branch": branch, "changed": len(st.splitlines()),
+                    "commits": int(ahead.strip() or 0) if ahead.strip().isdigit() else 0})
+    return out
+
+
+def close_worktree(root, path):
+    """End the helper's terminal in the worktree (Windows will not delete a folder a process is working in), then remove it."""
+    import shutil
+    key = next((k for k in terminals if os.path.normcase(os.path.realpath(k)) == os.path.normcase(os.path.realpath(path))), None)
+    if key:
+        t = terminals.pop(key)
+        try:
+            H.kill_tree(t.p.pid)
+        except Exception:      # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    git(root, "worktree", "remove", "--force", path)
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+    git(root, "worktree", "prune")
+
+
+def worktree_api(method, path, one, body):
+    root = os.path.realpath(str(body.get("project") or one("project") or ""))
+    if path == "/agent/worktrees":
+        return 200, {"worktrees": worktrees(root)}
+    name = str(body.get("name") or one("name") or "")
+    wt = next((w for w in worktrees(root) if w["name"] == name), None)
+    if not wt:
+        return 404, {"error": "no such worktree"}
+    if path == "/agent/worktree/diff":
+        git(wt["path"], "add", "-A")
+        _, base = git(root, "merge-base", "HEAD", wt["branch"])
+        _, d = git(wt["path"], "diff", "--cached", base.strip() or "HEAD")
+        return 200, {"diff": d[:200000] or "(no changes)"}
+    if method != "POST":
+        return 404, {"error": "not found"}
+    if path == "/agent/worktree/merge":
+        git(wt["path"], "add", "-A")
+        _, st = git(wt["path"], "status", "--short")
+        if st.strip():
+            code, out = git(wt["path"], "commit", "-m", f"Strata worker: {wt['name']}")
+            if code != 0:
+                return 400, {"error": "could not commit the worker's changes: " + out.strip()[-500:]}
+        code, out = git(root, "merge", "--no-ff", "--no-edit", wt["branch"], timeout=120)
+        if code != 0:
+            git(root, "merge", "--abort")
+            return 400, {"error": "the merge had conflicts and was undone; your files are unchanged. " + out.strip()[-500:]}
+        close_worktree(root, wt["path"])
+        git(root, "branch", "-d", wt["branch"])
+        H.log(f"merged {wt['branch']} into {root}")
+        return 200, {"ok": True, "output": out.strip()[-500:]}
+    if path == "/agent/worktree/remove":
+        close_worktree(root, wt["path"])
+        git(root, "branch", "-D", wt["branch"])
+        H.log(f"discarded worktree {wt['path']}")
+        return 200, {"ok": True}
+    return 404, {"error": "not found"}
+
+
+
+# ---------------------------------------------------------------- a second opinion from Claude (only when the person clicks)
+def claude_exe():
+    import shutil
+    for c in (shutil.which("claude"), os.path.expanduser(r"~\.local\bin\claude.exe")):
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def review(s, what, name):
+    if not s:
+        return 404, {"error": "no such session"}
+    exe = claude_exe()
+    if not exe:
+        return 400, {"error": "the Claude Code CLI (claude) is not installed"}
+    asks = [m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str)]
+    goal = "\n---\n".join(a[:2000] for a in asks[-4:]) or "(no request recorded)"
+    if what == "plan":
+        texts = [e["text"] for e in s.entries if e.get("kind") == "assistant" and e.get("text")]
+        if not texts:
+            return 400, {"error": "there is no plan in this session yet"}
+        subject, label = texts[-1][:30000], "the plan below"
+    elif what == "commit":
+        if not os.path.isdir(os.path.join(s.root, ".git")):
+            return 400, {"error": "reviewing a commit needs a git repository"}
+        _, head = git(s.root, "log", "-1", "--format=%h %s")
+        code, d = git(s.root, "diff", "HEAD^1", "HEAD")             # what the last commit brought in (first parent)
+        if code != 0:
+            return 400, {"error": "there is no earlier commit to compare with"}
+        subject, label = d[:60000], f"the last commit ({head.strip()}) below"
+    elif what == "worktree":
+        code, out = worktree_api("GET", "/agent/worktree/diff", lambda k: "", {"project": s.root, "name": name})
+        subject, label = (out.get("diff") or "")[:60000], f"the changes on the worker branch ({name})"
+    else:
+        if not os.path.isdir(os.path.join(s.root, ".git")):
+            return 400, {"error": "reviewing changes needs a git repository (it reviews the git diff)"}
+        _, d = git(s.root, "diff", "HEAD")
+        _, new = git(s.root, "ls-files", "--others", "--exclude-standard")
+        for f in new.splitlines()[:10]:
+            try:
+                text, _ = T.read_text(os.path.join(s.root, f))
+                d += "\n" + T.diff_text(f, "", text[:8000])
+            except (T.ToolError, OSError):
+                continue
+        subject, label = d[:60000], "the uncommitted changes (git diff) below"
+    if not subject.strip():
+        return 400, {"error": "there is nothing to review"}
+    prompt = (f"You are reviewing work done by a smaller local coding model (Qwen) in the project {s.root}.\n"
+              f"What the user asked for:\n{goal}\n\nReview {label}. Point out bugs, wrong assumptions, missing tests or edge "
+              "cases, and risky changes. Be specific (file, line, fix) and brief. End with one line: VERDICT: good to go / "
+              f"needs changes / wrong approach.\n\n{subject}")
+    entry = s.add(kind="review", status="running", what=what, text="")
+
+    def work():
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}   # your own Claude login, not Strata
+        try:
+            # --setting-sources skips ~/.claude/settings.json: its env block points the CLI at Strata (claude-local setup)
+            p = subprocess.run([exe, "-p", "--tools", "", "--no-session-persistence", "--output-format", "text",
+                                "--setting-sources", "project,local"],
+                               input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=600, cwd=s.root, env=env, creationflags=H.NO_WINDOW)
+            out = (p.stdout or "").strip() or (p.stderr or "").strip()
+            s.upd(entry, status="done" if p.returncode == 0 and p.stdout.strip() else "error", text=out[:20000])
+        except subprocess.TimeoutExpired:
+            s.upd(entry, status="error", text="Claude did not answer within 10 minutes.")
+        except Exception as e:      # noqa: BLE001
+            s.upd(entry, status="error", text=f"Could not run Claude: {e}")
+        H.log(f"Claude review ({what}) for {s.id}: {entry['status']}")
+        s.save()
+    threading.Thread(target=work, daemon=True).start()
+    H.log(f"Claude review ({what}) asked for {s.id}, {len(prompt)} characters")
+    return 200, {"ok": True}
+
+
+# ---------------------------------------------------------------- M3: the frontier final check and the correction loop
+import frontier as F                                          # noqa: E402
+
+TEST_RX = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|go test|cargo test|dotnet test|mvn\b.*test|gradle\b.*test|"
+                     r"npm (run )?test|pnpm (run )?test|yarn test|phpunit|rspec|ctest|tox|nox)\b", re.I)
+REVIEW_SYSTEM = (
+    "You are the reviewer for a smaller local coding model (Qwen). Judge whether the change does what the user asked, "
+    "correctly and safely. Tests and tool output are evidence; trust them over assumptions, and say when evidence is missing. "
+    "Report only real problems: bugs, wrong behaviour, missing or weak tests for the change, risky or destructive changes, "
+    "security issues. Mark pure style or taste as severity 'style'. Do not invent requirements the user did not ask for. "
+    "Answer with JSON only, no prose around it, in this shape:\n"
+    '{"verdict": "pass" | "needs_changes", "summary": "one or two sentences", "confidence": "high" | "medium" | "low", '
+    '"issues": [{"id": 1, "severity": "bug" | "test_gap" | "risk" | "style", "file": "path", "line": 12, '
+    '"problem": "what is wrong", "fix": "what to change"}]}\n'
+    "Use needs_changes only for bug, test_gap or risk issues.")
+
+
+def check_ready(s):
+    """Can a frontier check run for this session at all? (settings, project, provider)"""
+    try:
+        st = F.settings()
+    except Exception:      # noqa: BLE001
+        return None
+    if st["level"] not in ("light", "full") or s.kind:
+        return None
+    if not F.project_settings(pdir(s.home))["allowed"]:
+        return None
+    prov = st["provider"]
+    if prov in ("openrouter", "anthropic") and not F.K.get_key(prov):
+        return None
+    return st
+
+
+def run_changes(s, start):
+    """{full path: (path, old text, created)} for files changed since change number `start` and not undone."""
+    out = {}
+    for c in s.changes[start:]:
+        if c["undone"] or c["full"] in out:
+            continue
+        old = ""
+        if not c["created"] and c.get("backup"):
+            try:
+                old = open(c["backup"], encoding="utf-8").read()
+            except OSError:
+                old = ""
+        out[c["full"]] = (c["path"], old, c["created"])
+    return out
+
+
+def evidence(s, start_change, start_entry, round_no, previous):
+    files = run_changes(s, start_change)
+    excl = F.project_settings(pdir(s.home))["exclude"]
+    parts, size = [], 0
+    for full, (path, old, created) in files.items():
+        if F.excluded(path, excl):
+            parts.append(f"--- {path}: changed, but excluded from sending by the project settings")
+            continue
+        try:
+            new = open(full, encoding="utf-8").read() if os.path.exists(full) else ""
+        except OSError:
+            new = ""
+        d = T.diff_text(path, old, new) or f"(no textual difference in {path})"
+        if size + len(d) > 40000:
+            parts.append(f"--- {path}: diff left out (the change is too large to send whole)")
+            continue
+        parts.append(d)
+        size += len(d)
+    run_entries = s.entries[start_entry:]
+    asks = [e["text"] for e in run_entries if e.get("kind") == "user" and e.get("text")]
+    last_edit = max([i for i, e in enumerate(run_entries) if e.get("kind") == "tool" and e.get("name") in ("edit_file", "write_file")] + [-1])
+    tests = [(i, e) for i, e in enumerate(run_entries) if e.get("kind") == "tool" and e.get("name") == "run_command"
+             and TEST_RX.search(str((e.get("args") or {}).get("command", "")))]
+    if tests:
+        i, e = tests[-1]
+        when = "after the last edit" if i > last_edit else "BEFORE the last edit (not re-run since)"
+        test_txt = f"Last test command ({when}): {e['args'].get('command')}\nStatus: {e.get('status')}\nOutput:\n{str(e.get('result', ''))[-3000:]}"
+    else:
+        test_txt = "No test command was run in this task."
+    if getattr(s, "plan", None) and s.plan.get("tests"):
+        test_txt += (f"\nACCEPTANCE TESTS written by the planner ({', '.join(t['path'] for t in s.plan['tests'])}): "
+                     f"{s.plan.get('status')}" + ("; NOTE: Qwen edited the acceptance tests - check that it did not weaken them"
+                                                   if s.plan.get("edited") else ""))
+    final = next((e.get("text", "") for e in reversed(run_entries) if e.get("kind") == "assistant" and e.get("text")), "")
+    name, instr = T.instructions(s.root)
+    pack = [f"PROJECT: {os.path.basename(s.home)}", "USER REQUEST(S):\n" + "\n---\n".join(a[:3000] for a in asks[-4:]),
+            "CHANGES (unified diff):\n" + ("\n".join(parts) or "(none)"), "TESTS:\n" + test_txt,
+            "QWEN'S FINAL MESSAGE:\n" + final[:3000]]
+    if instr:
+        pack.append(f"PROJECT RULES ({name}):\n{instr[:4000]}")
+    if previous:
+        pack.append(f"THIS IS RE-CHECK ROUND {round_no}. Issues from the previous round, which Qwen was asked to fix:\n" +
+                    "\n".join(f"#{i['id']} [{i['severity']}] {i.get('file', '')}:{i.get('line', '')} {i['problem']}" for i in previous))
+    return "\n\n".join(pack), len(files)
+
+
+def parse_verdict(text):
+    t = text.strip()
+    m = re.search(r"\{[\s\S]*\}", t)
+    d = json.loads(m.group(0) if m else t)
+    issues = []
+    for n, i in enumerate(d.get("issues") or [], 1):
+        if not isinstance(i, dict):
+            continue
+        sev = i.get("severity") if i.get("severity") in ("bug", "test_gap", "risk", "style") else "risk"
+        issues.append({"id": int(i.get("id") or n), "severity": sev, "file": str(i.get("file") or "")[:200],
+                       "line": i.get("line"), "problem": str(i.get("problem") or "")[:800], "fix": str(i.get("fix") or "")[:800],
+                       "state": "open"})
+    verdict = d.get("verdict") if d.get("verdict") in ("pass", "needs_changes") else ("needs_changes" if any(
+        i["severity"] != "style" for i in issues) else "pass")
+    return {"verdict": verdict, "summary": str(d.get("summary") or "")[:600], "confidence": d.get("confidence") or "", "issues": issues}
+
+
+def fe_log(s, fe, who, text):
+    with lock:
+        fe.setdefault("log", []).append({"t": time.time(), "who": who, "text": text[:200]})
+        fe["now"] = text[:200]
+    s.upd(fe)
+
+
+def final_check(s, fe, round_no, start_change, start_entry, previous=None, on_demand=False):
+    """One check. Returns the parsed verdict, or None when it did not run (fe says why)."""
+    files = run_changes(s, start_change)
+    if not files:
+        s.upd(fe, status="skipped", now="No code changes to check")
+        return None
+    s.upd(fe, status="preparing", round=round_no)
+    fe_log(s, fe, "Qwen", f"Packing the evidence: request, {len(files)} changed file(s), tests, Qwen's summary")
+    pack, n = evidence(s, start_change, start_entry, round_no, previous)
+    st = F.settings()
+    diff = (getattr(s, "last_tri", None) or {}).get("difficulty", "medium")
+    if round_no > 1 and fe.get("model"):
+        model, why = fe["model"], "same judge for the re-check"
+    else:
+        model, why = F.choose_judge(diff, "final check")
+    s.upd(fe, status="reviewing", model=model, provider=st["provider"])
+    fe_log(s, fe, "Strata", f"Judge: {model.split('/')[-1]} - {why}")
+    fe_log(s, fe, "Strata", f"Sending to {model}" + (" (re-check)" if round_no > 1 else ""))
+    s.phase = "frontier check" + (f", round {round_no}" if round_no > 1 else "")
+    try:
+        r = F.call("final check" if round_no == 1 else f"re-check {round_no}", pack, system=REVIEW_SYSTEM, tier="judge",
+                   project=s.home, pdir=pdir(s.home), session=s.id, max_tokens=3000, json_mode=True, on_demand=on_demand, model=model)
+    except F.Refused as e:
+        s.upd(fe, status="not_run", now=f"Not checked: {e}")
+        return None
+    except Exception as e:      # noqa: BLE001
+        s.upd(fe, status="error", now=f"The check failed: {e}"[:300])
+        return None
+    with lock:
+        fe["cost"] = round(fe.get("cost", 0) + r["cost"], 6)
+        fe.setdefault("sent", []).append(r["id"])
+        fe["tokens_in"] = fe.get("tokens_in", 0) + r["in"]
+        fe["tokens_out"] = fe.get("tokens_out", 0) + r["out"]
+    if r.get("removed_kinds"):
+        fe_log(s, fe, "Strata", f"Removed before sending: {', '.join(r['removed_kinds'])}")
+    try:
+        v = parse_verdict(r["text"])
+    except (ValueError, AttributeError):
+        s.upd(fe, status="error", now="The reviewer's answer was not readable JSON")
+        fe_log(s, fe, F.settings()["provider"], "Answer was not JSON: " + r["text"][:120])
+        return None
+    for i in v["issues"]:
+        i["round"] = round_no
+    F.record_judging(type="check", fe=fe["id"], round=round_no, session=s.id, model=model, difficulty=diff,
+                     risk=(getattr(s, "last_tri", None) or {}).get("risk"), purpose="final check", verdict=v["verdict"],
+                     issues=len([i for i in v["issues"] if i["severity"] != "style"]), cost=r["cost"],
+                     project=s.home)
+    with lock:
+        fe.setdefault("rounds", []).append({"round": round_no, **v, "cost": r["cost"]})
+        fe["verdict"], fe["summary"], fe["issues"] = v["verdict"], v["summary"], v["issues"]
+    real = [i for i in v["issues"] if i["severity"] != "style"]
+    fe_log(s, fe, model.split("/")[-1], "Passed" if v["verdict"] == "pass" else f"Found {len(real)} issue(s) to fix")
+    s.upd(fe, status="pass" if v["verdict"] == "pass" else "needs_changes")
+    return v
+
+
+# ---------------------------------------------------------------- M4: when to ask the frontier model (all decided locally, free)
+HARD_RX = re.compile(r"refactor|redesign|architect|migrat|rewrite|concurren|async|thread|race condition|security|auth|oauth|"
+                     r"encrypt|payment|billing|database|schema|performance|optimi[sz]|memory leak|deadlock|parser|compiler|"
+                     r"why does|why is|root cause|intermittent|flaky", re.I)
+RISK_RX = re.compile(r"\b(delete|drop|truncate|wipe|purge|migrat|deploy|production|prod\b|auth|password|secret|token|"
+                     r"payment|billing|credential|permission|encrypt|backup|restore)", re.I)
+RISKY_PATH_RX = re.compile(r"(auth|login|passw|secret|token|crypt|payment|billing|migration|\.github/workflows|deploy|infra|"
+                           r"terraform|docker|k8s|helm|\.env|settings\.py|config/prod)", re.I)
+RISKY_CMD_RX = re.compile(r"(Remove-Item\b.*-Recurse|\brm\s+-r|\brmdir\b.*\/s|\bdel\b.*\/[sq]|\bformat\b\s+[a-z]:|git\s+push|"
+                          r"git\s+reset\s+--hard|git\s+clean\s+-[a-z]*f|git\s+checkout\s+--\s|git\s+branch\s+-D|drop\s+(table|database)|"
+                          r"truncate\s+table|\bnpm\s+publish|\bpip\s+uninstall|\bwinget\s+(install|uninstall)|choco\s+(install|uninstall)|"
+                          r"\bdeploy\b|kubectl\s+(apply|delete)|terraform\s+(apply|destroy)|Invoke-Expression|\biex\b|"
+                          r"curl[^|]*\|\s*(sh|bash)|iwr[^|]*\|\s*iex|Set-ExecutionPolicy|reg\s+(add|delete)|Stop-Computer|Restart-Computer)", re.I)
+DECISIONS = os.path.join(F.DIR, "decisions.jsonl")
+
+
+def decide_log(s, point, fired, reason, **kw):
+    try:
+        with open(DECISIONS, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": time.time(), "session": s.id, "project": s.home, "point": point, "fired": fired,
+                                "reason": reason, **kw}) + "\n")
+    except OSError:
+        pass
+
+
+def triage(s, text):
+    """Easy / medium / hard and low / high risk, from the request and the project. Free: no model call."""
+    hard = len(HARD_RX.findall(text))
+    try:
+        n_files = sum(len(f) for _, _, f in os.walk(s.root) if ".git" not in _)
+    except OSError:
+        n_files = 0
+    score = hard + (1 if len(text) > 600 else 0) + (1 if n_files > 2000 else 0)
+    level = "hard" if score >= 3 else "medium" if score >= 1 else "easy"
+    risk = "high" if RISK_RX.search(text) else "low"
+    return {"difficulty": level, "risk": risk, "files_in_project": n_files}
+
+
+TEST_FILE_RX = re.compile(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$", re.I)
+
+
+def run_facts(s, start_change, start_entry):
+    files = run_changes(s, start_change)
+    changed_lines = code_lines = 0
+    for full, (path, old, created) in files.items():
+        try:
+            new = open(full, encoding="utf-8").read() if os.path.exists(full) else ""
+        except OSError:
+            new = ""
+        n = sum(1 for l in T.diff_text(path, old, new).splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
+        changed_lines += n
+        if not TEST_FILE_RX.search(path.replace("\\", "/")):   # tests Qwen adds make a check less needed, not more
+            code_lines += n
+    ents = s.entries[start_entry:]
+    last_edit = max([i for i, e in enumerate(ents) if e.get("kind") == "tool" and e.get("name") in ("edit_file", "write_file")] + [-1])
+    tests = [(i, e) for i, e in enumerate(ents) if e.get("kind") == "tool" and e.get("name") == "run_command"
+             and TEST_RX.search(str((e.get("args") or {}).get("command", "")))]
+    after = [e for i, e in tests if i > last_edit]
+    return {"files": len(files), "changed_lines": changed_lines, "code_lines": code_lines, "paths": [p for p, _, _ in files.values()],
+            "tests_after_edit": bool(after), "tests_passed": bool(after) and after[-1].get("status") == "done",
+            "tests_failed": bool(after) and after[-1].get("status") != "done",
+            "risky_paths": [p for p, _, _ in files.values() if RISKY_PATH_RX.search(p)]}
+
+
+def check_worth_it(s, facts, tri):
+    """(run the final check?, reason). Heuristics that M6's measurements will tune."""
+    if facts["files"] == 0:
+        return False, "no code changes"
+    if tri["risk"] == "high" or facts["risky_paths"]:
+        return True, "sensitive change" + (f" ({', '.join(facts['risky_paths'][:3])})" if facts["risky_paths"] else "")
+    if facts["changed_lines"] <= 6 and facts["tests_passed"]:
+        return False, f"small change ({facts['changed_lines']} lines) and the tests passed after the last edit"
+    # Tuned from the A/B eval (2026-12-19): on easy tasks whose own tests passed, checks found nothing in 6 of 6 runs.
+    code = facts.get("code_lines", facts["changed_lines"])
+    if tri["difficulty"] == "easy" and facts["tests_passed"] and code <= 80:
+        return False, f"easy task and the tests passed after the last edit ({code} lines of code, plus tests)"
+    p = 0.15
+    p += 0.25 if not facts["tests_after_edit"] else 0
+    p += 0.35 if facts["tests_failed"] else 0
+    p += {"easy": 0, "medium": 0.1, "hard": 0.2}[tri["difficulty"]]
+    p += 0.1 if facts["files"] > 3 else 0
+    p += min(0.3, facts.get("code_lines", facts["changed_lines"]) / 300)
+    sp, b = F.spend(), F.settings()["budgets"]
+    bar = 0.35 if b["month"] and sp["month"] > 0.7 * b["month"] else 0.2       # spend less as the month's budget runs low
+    if p < bar:
+        return False, f"low chance of a mistake ({p:.2f} < {bar:.2f}): {facts['changed_lines']} lines, tests passed"
+    return True, f"chance of a mistake {p:.2f}: {facts['changed_lines']} lines in {facts['files']} file(s)" + \
+        ("" if facts["tests_after_edit"] else ", tests not run after the last edit") + (", tests failing" if facts["tests_failed"] else "")
+
+
+# ---------------------------------------------------------------- M4: noticing when Qwen is stuck, and asking for a hint
+RESCUE_SYSTEM = (
+    "A smaller local coding model (Qwen) is stuck on a task. From the evidence, find the most likely cause and give it a "
+    "short, concrete hint it can act on. Do not write the whole solution; point to the fix (file, function, command). "
+    "Answer with JSON only: {\"diagnosis\": \"...\", \"hint\": \"...\", \"next_steps\": [\"...\", \"...\"]}")
+
+
+def err_sig(text):
+    t = str(text)
+    m = re.search(r"(\w*(Error|Exception|error|FAIL|failed)[^\n]{0,120})", t)
+    t = m.group(1) if m else t[:160]
+    return re.sub(r"\d+|0x[0-9a-f]+|'[^']*'|\"[^\"]*\"|[A-Z]:\\[^\s]*|/[^\s]*", "#", t).strip().lower()
+
+
+def maybe_rescue(s, rs, start_entry):
+    """Update the stuck signals from the newest tool results; ask for a hint when one fires (at most 2 per run)."""
+    new = [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"]
+    rs["seen"] = len(s.entries)
+    reason = None
+    progress = False
+    for e in new:
+        args = e.get("args") if isinstance(e.get("args"), dict) else {}
+        key = e.get("name", "") + json.dumps(args, sort_keys=True)[:400]
+        rs["calls"][key] = rs["calls"].get(key, 0) + 1
+        if rs["calls"][key] >= 3 and e.get("name") not in ("read_file", "list_files", "update_todos"):
+            reason = "the same tool call was repeated 3 times"
+        if e.get("status") == "error":
+            if "not valid JSON" in str(e.get("result", "")):
+                rs["bad_json"] += 1
+                if rs["bad_json"] >= 3:
+                    reason = "3 broken tool calls in a row"
+            else:
+                rs["bad_json"] = 0
+                sig = err_sig(e.get("result", ""))
+                rs["sigs"][sig] = rs["sigs"].get(sig, 0) + 1
+                if rs["sigs"][sig] >= 3:
+                    reason = "the same error 3 times"
+        else:
+            rs["bad_json"] = 0
+        if e.get("name") == "run_command" and TEST_RX.search(str(args.get("command", ""))):
+            if e.get("status") == "error":
+                rs["test_fail"] += 1
+                if rs["test_fail"] >= 3:
+                    reason = "the tests still fail after 3 tries"
+            elif e.get("status") == "done":
+                rs["test_fail"], progress = 0, True
+        if e.get("name") in ("edit_file", "write_file") and e.get("status") == "done":
+            progress = True
+    rs["idle"] = 0 if progress else rs["idle"] + len(new)
+    if not reason and rs["idle"] >= 8 and run_changes(s, rs["start_change"]):
+        reason = "8 steps without progress"
+    if not reason or rs["rescues"] >= 2 or s.stop or s.kind:
+        return
+    st = check_ready(s)
+    if not st:
+        decide_log(s, "rescue", False, f"{reason}, but the frontier model is not available here")
+        return
+    rs["rescues"] += 1
+    rs["sigs"], rs["calls"], rs["test_fail"], rs["idle"], rs["bad_json"] = {}, {}, 0, 0, 0
+    decide_log(s, "rescue", True, reason)
+    fe = s.add(kind="frontier", purpose="rescue", status="preparing", now=f"Qwen looks stuck: {reason}", round=1)
+    fe_log(s, fe, "Strata", f"Asking for a hint: {reason}")
+    recent = []
+    for e in s.entries[start_entry:][-40:]:
+        if e.get("kind") == "tool":
+            a = e.get("args") if isinstance(e.get("args"), dict) else {}
+            recent.append(f"- {e.get('name')} {json.dumps(a)[:300]} -> {e.get('status')}: {str(e.get('result', ''))[:600]}")
+        elif e.get("kind") == "assistant" and e.get("text"):
+            recent.append(f"- Qwen said: {e['text'][:400]}")
+    asks = [e["text"] for e in s.entries[start_entry:] if e.get("kind") == "user" and e.get("text")]
+    pack, _ = evidence(s, rs["start_change"], start_entry, 1, None)
+    user = (f"WHY WE ASK: {reason}\n\nTHE TASK:\n" + "\n---\n".join(a[:2000] for a in asks[-3:]) +
+            "\n\nRECENT STEPS (oldest first):\n" + "\n".join(recent[-25:]) + "\n\n" + pack.split("TESTS:", 1)[0][-12000:])
+    model, why = F.choose_judge(rs["tri"].get("difficulty", "medium"), "rescue")
+    s.upd(fe, status="reviewing", model=model, provider=st["provider"])
+    fe_log(s, fe, "Strata", f"Judge: {model.split('/')[-1]} - {why}")
+    s.phase = "asking the frontier model for a hint"
+    try:
+        r = F.call("rescue", user, system=RESCUE_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+                   max_tokens=1200, json_mode=True, model=model)
+    except F.Refused as e:
+        s.upd(fe, status="not_run", now=f"No hint: {e}")
+        return
+    except Exception as e:      # noqa: BLE001
+        s.upd(fe, status="error", now=f"The hint request failed: {e}"[:300])
+        return
+    with lock:
+        fe.update(cost=r["cost"], sent=[r["id"]], tokens_in=r["in"], tokens_out=r["out"])
+    try:
+        m = re.search(r"\{[\s\S]*\}", r["text"])
+        d = json.loads(m.group(0) if m else r["text"])
+    except ValueError:
+        d = {"diagnosis": "", "hint": r["text"][:1500], "next_steps": []}
+    hint = str(d.get("hint") or "")[:1500]
+    steps = [str(x)[:300] for x in (d.get("next_steps") or [])][:5]
+    s.messages.append({"role": "user", "content": "[Hint from the frontier model, because " + reason + "]\n" +
+                       (f"Likely cause: {d.get('diagnosis')}\n" if d.get("diagnosis") else "") + f"Hint: {hint}" +
+                       ("\nNext steps:\n" + "\n".join(f"- {x}" for x in steps) if steps else "") +
+                       "\nUse this if it helps; keep going with the task."})
+    s.add(kind="handoff", fe=fe["id"], round=1, rescue=True, issues=[{"id": 1, "severity": "risk", "text": hint, "file": ""}])
+    with lock:
+        fe["summary"] = str(d.get("diagnosis") or hint)[:600]
+    fe_log(s, fe, model.split("/")[-1], "Hint sent to Qwen")
+    s.upd(fe, status="done", now="Hint handed to Qwen: " + hint[:120])
+
+
+# ---------------------------------------------------------------- M4 (Full level): advice before risky actions
+RISK_SYSTEM = (
+    "You check one risky action a local coding agent wants to take, before the user approves it. Say whether it looks "
+    "right for the task and safe, and what could go wrong. Answer with JSON only: "
+    "{\"advice\": \"go\" | \"caution\" | \"stop\", \"reason\": \"one or two sentences\"}")
+
+
+def risk_advice(s, kind, detail, task):
+    """Checker-model advice for a risky command or edit (Full level only). None when it does not apply or fails."""
+    st = check_ready(s)
+    if not st or st["level"] != "full":
+        return None
+    try:
+        r = F.call("risk check", f"THE TASK:\n{task[:2000]}\n\nTHE ACTION ({kind}):\n{detail[:12000]}", system=RISK_SYSTEM,
+                   tier="checker", project=s.home, pdir=pdir(s.home), session=s.owner or s.id, max_tokens=300, json_mode=True)
+        m = re.search(r"\{[\s\S]*\}", r["text"])
+        d = json.loads(m.group(0) if m else r["text"])
+        adv = d.get("advice") if d.get("advice") in ("go", "caution", "stop") else "caution"
+        decide_log(s, "risk check", True, f"{kind}: {adv}", cost=r["cost"])
+        return {"advice": adv, "reason": str(d.get("reason") or "")[:400], "cost": r["cost"], "model": r["model"]}
+    except Exception as e:      # noqa: BLE001
+        decide_log(s, "risk check", False, f"failed: {e}")
+        return None
+
+
+def current_task(s):
+    return next((m["content"] for m in reversed(s.messages) if m["role"] == "user" and isinstance(m.get("content"), str)), "")
+
+
+# ---------------------------------------------------------------- M5: a frontier plan and acceptance tests for hard tasks
+PLAN_SYSTEM = (
+    "You plan a coding task that a smaller local model (Qwen) will carry out, and you write the acceptance tests that define "
+    "when it is done. Base everything on the context report and the project's real files, framework and conventions; do not "
+    "invent APIs. Keep the plan short and concrete (files, functions, order). Acceptance tests must be complete, runnable "
+    "test files in the project's existing test framework, placed in NEW files (never overwrite existing ones), testing the "
+    "behaviour the user asked for, including edge cases, through the public interface. If tests are not possible, give no "
+    "tests and say how to check it in done_when. Answer with JSON only:\n"
+    '{"summary": "one sentence", "steps": ["..."], "files": ["path"], "risks": ["..."], '
+    '"test_command": "the command that runs the acceptance tests, from the project root", '
+    '"acceptance_tests": [{"path": "relative/path/new_test_file", "content": "the whole file", "covers": "what it checks"}], '
+    '"done_when": "when the task is complete"}')
+
+
+def plan_wanted(s, tri):
+    if getattr(s, "plan_next", False):                # your click counts on any level but Off
+        st = F.settings()
+        ready = st["level"] != "off" and F.project_settings(pdir(s.home))["allowed"] and \
+            (st["provider"] == "claude_cli" or bool(F.K.get_key(st["provider"])))
+        return (True, "you asked for a plan first") if ready else (False, "Plan first was on, but the frontier model is off, "
+                                                                           "this project is not allowed, or no provider is ready")
+    st = check_ready(s)
+    if not st:
+        return False, "the frontier model is not available here"
+    if st["level"] == "full" and (tri["difficulty"] == "hard" or tri["risk"] == "high"):
+        return True, f"{tri['difficulty']} task, {tri['risk']} risk"
+    return False, "not a hard or risky task" if st["level"] == "full" else "plans run automatically only on the Full level"
+
+
+def new_test_path(root, path):
+    path = path.replace("\\", "/").lstrip("/")
+    T.resolve(root, path)                                     # inside the project, or ToolError
+    base, ext = os.path.splitext(path)
+    n, cand = 1, path
+    while os.path.exists(os.path.join(root, cand)):
+        n += 1
+        cand = f"{base}_{n}{ext}"
+    return cand
+
+
+def frontier_plan(s, task, start_entry):
+    """Explore locally, ask the judge for a plan and acceptance tests, write the tests (with approval), brief Qwen."""
+    fe = s.add(kind="frontier", purpose="plan", status="preparing", now="Planning: gathering context first (local, free)", round=1)
+    fe_log(s, fe, "Strata", "Asking a local explore helper for the context the plan needs")
+    report_text, ok = delegate(s, {"kind": "explore", "title": "Context for the plan",
+                                   "task": "Gather the context a planner needs for this task, without changing anything:\n" + task +
+                                           "\n\nReport: the relevant files and functions (with paths and line numbers), how the "
+                                           "code currently behaves there, the test framework, where tests live and the exact "
+                                           "command that runs them, and project conventions to follow."})
+    if s.stop:
+        s.upd(fe, status="skipped", now="Stopped")
+        return None
+    fe_log(s, fe, "Qwen", "Context gathered" if ok else "The explore helper had trouble; planning with what there is")
+    try:
+        files = T.list_files(s.root)[:6000]
+    except T.ToolError:
+        files = ""
+    name, instr = T.instructions(s.root)
+    pack = (f"PROJECT: {os.path.basename(s.home)}\n\nTHE TASK:\n{task[:4000]}\n\nCONTEXT REPORT (from a local explore helper):\n"
+            f"{report_text[:20000]}\n\nFILES:\n{files}" + (f"\n\nPROJECT RULES ({name}):\n{instr[:4000]}" if instr else ""))
+    st = F.settings()
+    model, why = F.choose_judge((getattr(s, "last_tri", None) or {}).get("difficulty", "hard"), "plan")
+    s.upd(fe, status="reviewing", model=model, provider=st["provider"], now="Writing the plan and acceptance tests")
+    fe_log(s, fe, "Strata", f"Judge: {model.split('/')[-1]} - {why}")
+    fe_log(s, fe, "Strata", f"Sending the task and context to {model}")
+    s.phase = "frontier plan"
+    try:
+        r = F.call("plan", pack, system=PLAN_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+                   max_tokens=8000, json_mode=True, on_demand=getattr(s, "plan_next", False), model=model)
+    except F.Refused as e:
+        s.upd(fe, status="not_run", now=f"No plan: {e}")
+        return None
+    except Exception as e:      # noqa: BLE001
+        s.upd(fe, status="error", now=f"The plan request failed: {e}"[:300])
+        return None
+    with lock:
+        fe.update(cost=r["cost"], sent=[r["id"]], tokens_in=r["in"], tokens_out=r["out"])
+    try:
+        m = re.search(r"\{[\s\S]*\}", r["text"])
+        d = json.loads(m.group(0) if m else r["text"])
+    except ValueError:
+        s.upd(fe, status="error", now="The plan was not readable JSON")
+        return None
+    plan = {"summary": str(d.get("summary") or "")[:600], "steps": [str(x)[:500] for x in (d.get("steps") or [])][:20],
+            "risks": [str(x)[:400] for x in (d.get("risks") or [])][:10], "files": [str(x)[:200] for x in (d.get("files") or [])][:30],
+            "test_command": str(d.get("test_command") or "")[:300], "done_when": str(d.get("done_when") or "")[:600],
+            "tests": [], "status": "planned", "fe": fe["id"]}
+    fe_log(s, fe, model.split("/")[-1], f"Plan: {len(plan['steps'])} steps, {len(d.get('acceptance_tests') or [])} acceptance test file(s)")
+    for t in (d.get("acceptance_tests") or [])[:5]:
+        if not isinstance(t, dict) or not t.get("content"):
+            continue
+        if s.mode == "plan":                              # read-only: list them, write nothing
+            plan["tests"].append({"path": str(t.get("path") or ""), "covers": str(t.get("covers") or "")[:300], "status": "not written (plan mode)"})
+            continue
+        try:
+            path = new_test_path(s.root, str(t.get("path") or "test_acceptance.py"))
+            ch = T.prepare_write(s.root, path, str(t["content"]))
+        except T.ToolError as e:
+            fe_log(s, fe, "Strata", f"Skipped a test file: {e}")
+            continue
+        label = f"Create {path} (acceptance tests from the frontier model)"
+        if s.mode == "accept":
+            decision = "allow"
+        else:
+            s.phase = "waiting for you: " + label
+            decision, _ = H.ask(label, label, False, None, terminal(s.root),
+                                {"kind": "write", "diff": ch["diff"][:60000], "path": path, "session": s.id, "agent": "frontier plan"})
+        if decision == "allow":
+            record_change(s, ch)
+            plan["tests"].append({"path": path, "covers": str(t.get("covers") or "")[:300], "status": "not run"})
+            fe_log(s, fe, "Strata", f"Added {path}")
+        else:
+            fe_log(s, fe, "Strata", f"You declined {path}")
+    with lock:
+        s.plan = plan
+        s.rev += 1
+    s.upd(fe, status="done", summary=plan["summary"], plan=plan,
+          now=f"Plan ready: {len(plan['steps'])} steps" + (f", {len(plan['tests'])} acceptance test file(s)" if plan["tests"] else ""))
+    brief = ("[Plan from the frontier model. Follow it unless the code shows it is wrong; if so, say why and adapt.]\n"
+             f"Summary: {plan['summary']}\nSteps:\n" + "\n".join(f"{i + 1}. {x}" for i, x in enumerate(plan["steps"])) +
+             ("\nRisks to watch:\n" + "\n".join(f"- {x}" for x in plan["risks"]) if plan["risks"] else "") +
+             (f"\nAcceptance tests (already written; do not edit them unless they are wrong - then write DISAGREE TEST: <reason>): "
+              f"{', '.join(t['path'] for t in plan['tests'])}\nRun them with: {plan['test_command']}\nWork until they pass."
+              if plan["tests"] else f"\nDone when: {plan['done_when']}"))
+    s.messages.append({"role": "user", "content": brief})
+    s.add(kind="handoff", fe=fe["id"], round=1, plan=True, issues=[{"id": i + 1, "severity": "plan", "text": x, "file": ""}
+                                                                   for i, x in enumerate(plan["steps"])])
+    return plan
+
+
+def track_acceptance(s, new_entries):
+    """Update the acceptance tests' status from test runs; notice if Qwen edits them."""
+    plan = getattr(s, "plan", None)
+    if not plan or not plan.get("tests"):
+        return
+    paths = [t["path"] for t in plan["tests"]]
+    changed = False
+    for e in new_entries:
+        a = e.get("args") if isinstance(e.get("args"), dict) else {}
+        if e.get("name") in ("edit_file", "write_file") and str(a.get("path", "")).replace("\\", "/").lstrip("./") in paths \
+                and e.get("status") == "done":
+            plan["edited"] = True
+            changed = True
+        if e.get("name") == "run_command" and e.get("status") in ("done", "error"):
+            cmd = str(a.get("command", ""))
+            if (plan["test_command"] and norm(plan["test_command"]) in norm(cmd)) or any(os.path.splitext(os.path.basename(p))[0] in cmd for p in paths) \
+                    or (TEST_RX.search(cmd) and not re.search(r"\btest_\w+\.py\b|::", cmd)):
+                st = "passed" if e.get("status") == "done" else "failed"
+                for t in plan["tests"]:
+                    t["status"] = st
+                plan["status"] = "passing" if st == "passed" else "failing"
+                changed = True
+    if changed:
+        fe = next((x for x in s.entries if x.get("id") == plan.get("fe")), None)
+        if fe:
+            fe_log(s, fe, "Strata", ("Acceptance tests pass" if plan["status"] == "passing" else "Acceptance tests fail") +
+                   (" (Qwen edited them)" if plan.get("edited") else ""))
+            s.upd(fe, plan=plan)
+        with lock:
+            s.rev += 1
+
+
+# ---------------------------------------------------------------- M6: lessons from corrections, and a record of every run
+RUNS = os.path.join(F.DIR, "runs.jsonl")
+
+
+def lessons_file(home):
+    return os.path.join(pdir(home), "lessons.json")
+
+
+def lessons(home):
+    try:
+        return json.load(open(lessons_file(home), encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def save_lessons(home, items):
+    with open(lessons_file(home), "w", encoding="utf-8") as f:
+        json.dump(items[:200], f, indent=1)
+
+
+def _words(t):
+    """Word stems (first 5 letters), so 'float' / 'floating' and 'compare' / 'comparisons' match."""
+    return {w[:5] for w in re.findall(r"[a-z_][a-z0-9_]{2,}", t.lower())
+            if w not in ("the", "and", "for", "with", "that", "this", "when", "use", "never", "always", "should", "must")}
+
+
+def same_lesson(text, items):
+    """The id of an existing lesson that says the same thing (judged by the local model, free), or None."""
+    if not items:
+        return None
+    w = _words(text)
+    for l in items:                                   # near-identical wording: no model call needed
+        lw = _words(l["text"])
+        if w and lw and len(w & lw) / max(1, min(len(w), len(lw))) >= 0.8:
+            return l["id"]
+    model, _ = model_info()
+    if not model:
+        return None
+    cands = items[:30]
+    listing = "\n".join(f"{n + 1}. {l['text']}" for n, l in enumerate(cands))
+    body = {"model": model, "max_tokens": 40, "reasoning_effort": "none", "messages": [{"role": "user", "content":
+            f"New rule: {text}\n\nExisting rules:\n{listing}\n\nDoes the new rule say essentially the same thing as one existing "
+            "rule (same advice, maybe different words)? Reply with that rule's number only, or 0 if none."}]}
+    try:
+        req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            ans = json.loads(r.read())["choices"][0]["message"].get("content") or ""
+        n = int(re.search(r"\d+", ans).group(0))
+    except Exception:      # noqa: BLE001
+        return None
+    return cands[n - 1]["id"] if 1 <= n <= len(cands) else None
+
+
+def phrase_lesson(issue):
+    """Turn one correction into a short reusable rule, with the local model (free)."""
+    model, _ = model_info()
+    if not model:
+        return None
+    prompt = ("Turn this code-review finding into ONE short, general rule for future work in the same project (max 25 words, "
+              "imperative, no file-specific line numbers). Reply with the rule only.\n\nFinding: " + issue.get("problem", "") +
+              "\nFix: " + issue.get("fix", ""))
+    body = {"model": model, "max_tokens": 120, "reasoning_effort": "low", "messages": [{"role": "user", "content": prompt}]}
+    try:
+        req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            text = json.loads(r.read())["choices"][0]["message"].get("content") or ""
+    except Exception:      # noqa: BLE001
+        return None
+    text = text.strip().strip('"').splitlines()[0][:240] if text.strip() else ""
+    return text or None
+
+
+def learn(s, issue, source, force=False):
+    """A fixed correction becomes a lesson candidate; it turns active when the same kind of correction comes back (or now, if forced)."""
+    text = phrase_lesson(issue) or (issue.get("fix") or issue.get("problem") or "")[:240]
+    if not text:
+        return None
+    items = lessons(s.home)
+    match = same_lesson(text, items)
+    for l in items:
+        if match and l["id"] == match:
+            l["count"] += 1
+            l["last"] = time.time()
+            l["sources"] = (l.get("sources") or [])[-9:] + [source]
+            if l["count"] >= 2 or force:
+                l["active"] = True
+            save_lessons(s.home, items)
+            return l
+    l = {"id": uuid.uuid4().hex[:8], "text": text, "count": 1, "active": bool(force), "created": time.time(), "last": time.time(),
+         "severity": issue.get("severity"), "sources": [source]}
+    items.insert(0, l)
+    save_lessons(s.home, items)
+    return l
+
+
+def lessons_prompt(home):
+    act = [l for l in lessons(home) if l.get("active")][:20]
+    return ("\n\nLessons from earlier reviews in this project (follow them):\n" + "\n".join(f"- {l['text']}" for l in act)) if act else ""
+
+
+def record_run(s, rec):
+    try:
+        with open(RUNS, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+
+def metrics(days=30):
+    """What the frontier model is doing for you: cost, how often it is needed, what it finds. Eval runs are left out."""
+    since = time.time() - days * 86400
+    def rows(path):
+        out = []
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("time", 0) >= since and "frontier-eval" not in str(r.get("project", "")):
+                        out.append(r)
+        except OSError:
+            pass
+        return out
+    runs, calls, dec = rows(RUNS), rows(F.LEDGER), rows(DECISIONS)
+    checks = [c for r in runs for c in r.get("checks", []) if c.get("purpose") == "final check" and c.get("first_verdict")]
+    code_runs = [r for r in runs if r.get("files")]
+    weeks = {}
+    for r in runs:
+        wk = time.strftime("%Y-W%W", time.localtime(r["time"]))
+        w = weeks.setdefault(wk, {"runs": 0, "escalated": 0, "cost": 0.0})
+        w["runs"] += 1
+        w["escalated"] += 1 if r.get("frontier_calls") else 0
+        w["cost"] += r.get("frontier_cost", 0)
+    by_purpose = {}
+    for c in calls:
+        k = re.sub(r"\s*\d+$", "", c.get("purpose", "?"))
+        b = by_purpose.setdefault(k, {"calls": 0, "cost": 0.0})
+        b["calls"] += 1
+        b["cost"] += c.get("cost", 0)
+    fired = {}
+    for d in dec:
+        f = fired.setdefault(d["point"], {"fired": 0, "skipped": 0})
+        f["fired" if d.get("fired") else "skipped"] += 1
+    return {"days": days, "runs": len(runs), "code_runs": len(code_runs),
+            "escalation_rate": round(sum(1 for r in runs if r.get("frontier_calls")) / len(runs), 3) if runs else None,
+            "cost": round(sum(c.get("cost", 0) for c in calls), 4),
+            "cost_per_code_run": round(sum(r.get("frontier_cost", 0) for r in code_runs) / len(code_runs), 4) if code_runs else None,
+            "first_try_pass": round(sum(1 for c in checks if c["first_verdict"] == "pass") / len(checks), 3) if checks else None,
+            "issues_per_check": round(sum(c.get("issues", 0) for c in checks) / len(checks), 2) if checks else None,
+            "checks": len(checks), "by_purpose": {k: {"calls": v["calls"], "cost": round(v["cost"], 4)} for k, v in by_purpose.items()},
+            "decisions": fired, "weeks": [{"week": k, **{**v, "cost": round(v["cost"], 4)}} for k, v in sorted(weeks.items())],
+            "lessons_active": None}

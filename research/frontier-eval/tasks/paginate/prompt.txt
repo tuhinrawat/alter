@@ -1,0 +1,1 @@
+Fix pages.py. Pages are 1-based. paginate(items, page, per_page) returns that page's items (the last page may be shorter; a page after the last returns []). page_count(total, per_page) returns how many pages are needed (0 items -> 0 pages). Both raise ValueError if page < 1 (for paginate) or per_page < 1.

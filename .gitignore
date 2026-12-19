@@ -1,0 +1,57 @@
+# Alter lives inside Strata's data folder on some PCs (models, chats, keys, logs...). This file is an ALLOW-LIST:
+# everything is ignored unless listed below, so private data can never be committed by accident.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/install.ps1
+!/requirements-host.txt
+!/alter_paths.py
+!/docs/
+!/shell-tool/
+!/ui-patch/
+!/turbo/
+!/switcher/
+!/remote/
+!/integrations/
+!/research/
+
+# never, anywhere
+__pycache__/
+*.pyc
+*.bak*
+*.pre-*
+*.log
+*.tmp
+*.token
+*.jsonl
+
+# the host: third-party libraries (install.ps1 installs them), job output
+/shell-tool/pylib/
+/shell-tool/jobs/
+# the switcher: what ran last, a local self-built engine config, a PC-specific page-file script
+/switcher/last.json
+/switcher/serve.json
+/switcher/q4-selfbuilt.json
+/switcher/add-pagefile.ps1
+# Remote: who may get in, the push key, subscribed devices, settings, on/off
+/remote/allowed.json
+/remote/vapid.json
+/remote/push-subs.json
+/remote/notify.json
+/remote/enabled
+# integrations: what YOU installed (the catalog is shared)
+/integrations/installed.json
+/integrations/skills/
+/integrations/data/
+# research: only the frontier evaluation harness, tasks and reports
+/research/*
+!/research/frontier-eval/
+/research/frontier-eval/*
+!/research/frontier-eval/run_ab.py
+!/research/frontier-eval/tools/
+!/research/frontier-eval/tasks/
+!/research/frontier-eval/tasks-hard/
+!/research/frontier-eval/report.md
+!/research/frontier-eval/report-hard.md
+!/research/frontier-eval/FINDINGS-hard-eval-savings-learning.md

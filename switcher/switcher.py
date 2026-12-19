@@ -1,0 +1,267 @@
+"""Strata model switcher: a small local page to pick the served model and context.
+
+Runs on 127.0.0.1:8090 next to the Strata server (127.0.0.1:8080). Models from the model folders in alter.json.
+Official-engine models start with `strata launch` (one preset per model and context); the self-built Q4 entry starts
+with `strata serve` and this switcher tracks its process. Standard library only; started with Strata's bundled Python.
+"""
+import ctypes
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import switcher_core as C
+
+HOST, PORT = "127.0.0.1", 8090
+
+
+def commit_charge():
+    """Windows' committed memory and its limit (RAM + page files), in bytes, as Task Manager's "Committed" shows."""
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+    try:
+        m = MEMORYSTATUSEX()
+        m.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return None, None, None, None
+        return (m.ullTotalPageFile - m.ullAvailPageFile, m.ullTotalPageFile, m.ullTotalPhys - m.ullAvailPhys, m.ullTotalPhys)
+    except Exception:  # noqa: BLE001
+        return None, None, None, None
+
+
+def start_action(action, body):
+    on_ok = None
+    if action == "switch":
+        models = {m["id"]: m for m in C.installed_models()}
+        m = models.get(body.get("model"))
+        ctx = body.get("context")
+        if not m or ctx not in m["contexts"]:
+            return 400, {"error": "unknown model or context"}
+        target = f'{m["label"]} at {ctx}'
+        if m["kind"] == "serve":
+            steps = [C.stop_launch, C.stop_serve, lambda say: C.start_serve(m["id"], say)]
+            rec = {"kind": "serve", "model": m["id"], "context": ctx}
+        else:
+            # Strata keeps one launch record per preset name and refuses to reuse one for another model, so each
+            # model + context gets its own preset; --restart frees port 8080 from whatever launch runs there.
+            preset = C.preset_name(m["id"], ctx)
+            args = ["launch", "--family", m["family"], "--model", m["model"], *C.context_args(ctx),
+                    "--data-dir", m["data_dir"], "--save-preset", preset, "--restart", "--yes", "--no-tui"]
+            steps = [C.stop_serve, lambda say: C.run_strata(args, say)]
+            rec = {"kind": "launch", "preset": preset, "model": m["id"], "context": ctx}
+        on_ok = lambda: C.LAST_FILE.write_text(json.dumps(rec), encoding="utf-8")  # noqa: E731
+    elif action == "stop":
+        target = "stop"
+        steps = [C.stop_serve] if C.serve_pid() else [C.stop_launch]
+    elif action == "start":
+        lp = C.last()
+        if lp["kind"] == "serve":
+            target = f'last used ({C.SERVE_MODELS[lp["model"]]["label"]})'
+            steps = [lambda say: C.start_serve(lp["model"], say)]
+        else:
+            target = f'last used ({lp["preset"]})'
+            steps = [lambda say: C.run_strata(["launch", "--preset", lp["preset"], "--yes", "--no-tui"], say)]
+    else:
+        return 404, {"error": "unknown action"}
+    with C.lock:
+        if C.state["busy"]:
+            return 409, {"error": "another change is still running"}
+        C.state["busy"] = True
+    threading.Thread(target=C.run_job, args=(action, target, steps, on_ok), daemon=True).start()
+    return 202, {"started": action, "target": target}
+
+
+def hardware(hw):
+    out = {k: hw.get(k) for k in ("gpu_util", "gpu_mem_used", "gpu_mem_total", "gpu_temp", "cpu")}
+    committed, limit, ram_used, ram_total = commit_charge()
+    # RAM and commit come from Windows itself, so they show even while the model server is stopped
+    out.update(ram_used=ram_used if ram_used is not None else hw.get("ram_used"),
+               ram_total=ram_total if ram_total is not None else hw.get("ram_total"),
+               commit_used=committed, commit_limit=limit)
+    return out
+
+
+def status():
+    health = C.fetch_json("/health")
+    metrics = C.fetch_json("/metrics") if health else None
+    hw = (metrics or {}).get("hardware") or {}
+    live = (metrics or {}).get("live") or {}
+    lp = C.last()
+    preset = None
+    if lp["kind"] == "serve":
+        s = C.SERVE_MODELS[lp["model"]]
+        preset = {"family": s["family"], "model": s["model"], "context": 32768}
+    else:
+        try:
+            p = Path(os.environ.get("APPDATA", "")) / "Strata" / "launch-presets" / f'{lp["preset"]}.json'
+            d = json.loads(p.read_text(encoding="utf-8"))
+            preset = {"family": d.get("family"), "model": d.get("model"), "context": d.get("context")}
+        except Exception:  # noqa: BLE001
+            pass
+    with C.lock:
+        job = dict(C.state, log=list(C.state["log"][-40:]))
+    return {
+        "server": {"up": bool(health and health.get("loaded")), "model": (health or {}).get("model"),
+                   "context": (health or {}).get("max_context"), "state": live.get("state"), "tok_s": live.get("tok_s"),
+                   "self_built": C.serve_pid() is not None},
+        "hardware": hardware(hw), "preset": preset, "models": C.installed_models(), "contexts": C.CONTEXTS, "job": job,
+    }
+
+
+# The chat's persistent terminal (<Alter>\shell-tool\terminal_host.py) is started from here, not by Strata: Strata keeps its
+# tool servers in a job object that ends everything they start at a model switch, and the terminal should outlive that.
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+import alter_paths as AP  # noqa: E402  where Alter and Strata live (alter.json)
+TERMINAL_HOST = Path(AP.HOST) / "terminal_host.py"
+
+
+def terminal_up():
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8092/health", timeout=2) as r:
+            return json.loads(r.read()).get("ok") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_term_lock = threading.Lock()
+
+
+def start_terminal():
+    with _term_lock:
+        if terminal_up():
+            return {"ok": True, "started": False}
+        exe = Path(sys.executable)
+        w = exe.with_name("pythonw.exe")
+        subprocess.Popen([str(w if w.exists() else exe), "-I", str(TERMINAL_HOST)], cwd=str(TERMINAL_HOST.parent),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=0x00000200 | 0x08000000)   # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        for _ in range(60):
+            time.sleep(0.25)
+            if terminal_up():
+                return {"ok": True, "started": True}
+        return {"ok": False, "error": "the terminal did not start; see shell-tool\\shell-tool.log in the Alter folder"}
+
+
+# Turbo (<Alter>\turbo\turbo.py): our additions on top of stock Strata, checked every minute and repaired when a Strata
+# update (or anything else) removed them. The page's Turbo button asks for a check now through the terminal host.
+sys.path.insert(0, AP.TURBO)
+try:
+    import turbo as TURBO
+except Exception:  # noqa: BLE001
+    TURBO = None
+_turbo_state = {"report": None}
+
+
+_turbo_mtimes = {}
+
+
+def _fresh_turbo():
+    """Load turbo.py (and the Integrations panel module it uses) again when either file changed on disk."""
+    global TURBO
+    import importlib
+    files = {"turbo": _os.path.join(AP.TURBO, "turbo.py"), "integrations": _os.path.join(AP.HOST, "integrations.py"),
+             "apply_ui_patch": _os.path.join(AP.UI, "apply_ui_patch.py")}
+    changed = False
+    for name, path in files.items():
+        try:
+            m = os.path.getmtime(path)
+        except OSError:
+            continue
+        if _turbo_mtimes.get(name) not in (None, m):
+            changed = True
+        _turbo_mtimes[name] = m
+    if changed or TURBO is None:
+        try:
+            for dep in ("integrations", "apply_ui_patch"):
+                if dep in sys.modules:
+                    importlib.reload(sys.modules[dep])
+            TURBO = importlib.reload(TURBO) if TURBO is not None else importlib.import_module("turbo")
+        except Exception:  # noqa: BLE001 - keep the last good copy
+            pass
+
+
+def turbo_now(quiet=False):
+    _fresh_turbo()
+    if TURBO is None:
+        return {"ok": False, "problems": ["turbo.py could not be loaded"], "fixed": []}
+    rep = TURBO.ensure(start_host=start_terminal, quiet=quiet)
+    _turbo_state["report"] = rep
+    return rep
+
+
+def turbo_loop():
+    time.sleep(20)                                   # let the model and the terminal start first
+    while True:
+        try:
+            turbo_now(quiet=True)
+        except Exception as e:  # noqa: BLE001
+            _turbo_state["report"] = {"ok": False, "problems": [f"check failed: {e}"], "fixed": []}
+        time.sleep(60)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "StrataSwitcher/2"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _local_host(self):
+        return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def do_GET(self):
+        if not self._local_host():
+            return self._send(403, {"error": "forbidden"})
+        if self.path in ("/", "/index.html"):
+            return self._send(200, (C.HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/api/status":
+            return self._send(200, status())
+        if self.path == "/api/turbo":
+            return self._send(200, _turbo_state["report"] or {"ok": None, "fixed": [], "problems": [], "pending": True})
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        # Only this page may change the server: a local Host, a same-origin Origin, and a custom header that a
+        # cross-site form cannot send without a CORS preflight (which this server never answers).
+        origin = self.headers.get("Origin")
+        if not self._local_host() or self.headers.get("X-Strata-Switcher") != "1" or \
+                (origin and origin not in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")):
+            return self._send(403, {"error": "forbidden"})
+        if self.path == "/api/terminal":
+            return self._send(200, start_terminal())
+        if self.path == "/api/turbo":
+            return self._send(200, turbo_now())
+        m = re.fullmatch(r"/api/(switch|stop|start)", self.path)
+        if not m:
+            return self._send(404, {"error": "not found"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}") if n <= 4096 else {}
+        except Exception:  # noqa: BLE001
+            return self._send(400, {"error": "bad request"})
+        code, out = start_action(m.group(1), body)
+        self._send(code, out)
+
+
+if __name__ == "__main__":
+    threading.Thread(target=turbo_loop, daemon=True).start()
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -1,0 +1,112 @@
+# Hard eval, cost savings, learning loop, and efficient frontier messages
+
+19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
+frontier calls in `projects-data\frontier\` (ledger and sent log).
+
+## 1. Hard eval (6 tasks, hidden tests)
+
+| Mode | Solved | Hidden tests | Avg time | Frontier $ | $ per solved task |
+|---|---|---|---|---|---|
+| Local Qwen only | 5/6 first run (4/6 counting a ledger re-run that missed 1 test) | 39/40 | 88 s | 0 | 0 |
+| Local + frontier checks (Light) | **6/6** | **40/40** | 125 s | 0.61 | 0.10 |
+| Local + frontier plan first | 5/6 | 39/40 | 159 s | 1.13 | 0.23 |
+
+- Qwen alone solved semver ordering, an arithmetic parser written from scratch, cron next-run, a 4-bug ledger across
+  3 files, dependency ordering with cycle paths, and text justification. Its only miss was rejecting some invalid
+  version strings, plus one ledger re-run that missed a test, so results vary between runs.
+- **Checks were the only mode to solve all 6.** The semver final check ($0.05) caught the gap. The checks also found real
+  edge cases outside the hidden tests: zero amounts accepted in the ledger, `**` with a negative base giving complex
+  numbers, and tests that only half-checked what their names claim.
+- **Plan first was not worth it:** twice the cost of checks, slower, and it still missed semver. Plans help when Qwen does
+  not know how to start. These tasks were well specified, so it did.
+
+## 2. Cost: hybrid vs. a frontier API doing the same work
+
+Every token Qwen used in each run (prompt, cached prompt, output, from Strata's own counters) was priced at API rates,
+with cache reads at the cache price and a 1.25x write premium on new input. Electricity: 350 W at $0.10/kWh.
+
+| Mode | What it cost here | Same tokens on Opus 5.5 | On Sonnet 5.5 | Saving vs Opus | vs Sonnet |
+|---|---|---|---|---|---|
+| Local only | $0.005 (electricity) | $1.68 | $0.84 | ~100% | ~99% |
+| Local + checks | $0.62 | $1.88 | $0.94 | **67%** | 35% |
+| Local + plan | $1.14 | $2.25 | $1.13 | 49% | 0% |
+
+Caveat: a frontier agent would likely finish in fewer steps than Qwen. If it needed 40% fewer tokens, checks mode still
+saves about 45% against Opus, and roughly breaks even against Sonnet. The real saving comes from **not calling the
+frontier model when it isn't needed**. 5 of 6 tasks did not need it, so per task, gated checks cost:
+
+- local only: about $0.001
+- checks on every task: about $0.10
+- checks only when the gate fires (risk, failed tests, low confidence): estimated $0.02–0.04
+- Opus doing everything: about $0.30
+
+Per 100 coding tasks a month, roughly: local $0.10, gated hybrid $2–4, checks on everything $10, Sonnet-only $16,
+Opus-only $31 (before any reduction in steps).
+
+## 3. Is frontier feedback stored so Qwen improves over time? (today: partly)
+
+| Frontier output | Kept today | Reused today |
+|---|---|---|
+| Final-check issues that got fixed | yes, as **per-project lessons** (`lessons.json`, active after 2 repeats) | injected into Qwen's prompt in that project |
+| Plans and acceptance tests | sent log only | no |
+| Rescue hints (when stuck) | sent log only | no |
+| Fact-check corrections | per-answer result files | no |
+| Did the frontier help? (outcome) | `runs.jsonl` totals | the judge-routing rule only |
+
+Gaps: nothing is shared between projects; only one kind of feedback becomes a lesson; no lesson is ever retired; there is
+no record of (Qwen's attempt → the frontier's correction → the fixed result), which is the data needed to make Qwen
+itself better; and the gate does not learn when to stop asking.
+
+### Proposed learning loop ("teacher's notebook"), cheapest step first
+
+1. **Cases file.** Every frontier intervention becomes one record: task type, what Qwen did (the diff or answer),
+   the frontier's finding or plan, what Qwen changed, and the outcome (tests passed, user kept it). Stored in
+   `projects-data\frontier\cases.jsonl` with secrets scrubbed, the same way the sent log is.
+2. **Lessons from all sources and across projects.** Plans, rescues and fact checks become lesson candidates too. A
+   lesson seen in 2+ projects is promoted to a **global lesson**. Each lesson counts how often it fires and whether
+   the check still finds the same problem afterwards; lessons that never fire, or don't help, are retired. This keeps
+   the prompt short as the system grows.
+3. **Worked examples instead of calls.** Before calling the frontier model, Qwen searches the cases for a similar past
+   task (locally, free) and reuses that plan or fix as a hint. A hit means a call saved.
+4. **The gate learns.** Today, "chance of a mistake" is a hand-tuned score. Fit it to the outcomes in `runs.jsonl`
+   (did the check find a real bug?) per task type. When checks on a task type keep passing clean, the gate raises its
+   bar for that type. This is where reliance falls week by week; the Frontier panel shows the trend ("frontier calls
+   per task").
+5. **Later, optional: fine-tune Qwen** (a small LoRA adapter) on the cases once there are several hundred. The cases
+   file is written in a training-ready format from day one, so nothing is lost by waiting. Training a 35B MoE model
+   locally on 12 GB of VRAM is hard, so this would likely be a rented GPU for an hour, and only with your OK.
+
+## 4. Leaner messages between Qwen and the frontier model
+
+Measured on the 26 real calls:
+
+| Call | Input tokens | Output tokens | Of which hidden reasoning |
+|---|---|---|---|
+| Final check | 3,648 | 329 | ~47% |
+| Plan | 1,638 | 2,731 | ~46% |
+| Fact check | 5,889 | 1,504 | ~55% |
+
+Output costs 5x input, and half of all output is hidden reasoning that we pay for at full price.
+
+Changes, biggest saving first:
+
+1. **Reasoning effort per call type.** Every judge call runs at `high`. Use `medium` for final checks and fact checks,
+   and keep `high` only for plans, rescues and hard tasks. Expected: 30–50% less output.
+2. **Replies that list only problems.** A passing check returns `{"v":"pass"}` and nothing else; a fact check returns
+   only the claims that are wrong or unsupported, by number, plus a count of the rest. (Today it repeats all 12
+   claims, 11 of them fine.) Measured on the real answers: about 100 output tokens saved per check and about 650 per
+   fact check.
+3. **Number everything once and refer to it.** Qwen (free) numbers the claims, files and test names before the call,
+   and the frontier answers with references (`c3`, `calc.py:41`, `t2`) instead of quoting text back.
+4. **Send less, but the right things.** Fact checks send the source snippets around each claim rather than whole pages
+   (about 1,750 input tokens saved each). Final checks send test names and assert lines, not full test files (about
+   600 saved), and the diff with tighter context. The explore helper's report is sent as a compact card, not markdown
+   tables.
+5. **One round trip where possible.** A check that finds problems returns the fix hints in the same reply. The
+   re-check after Qwen's fix sends only the new diff and the issue numbers to confirm. The frontier may ask for one
+   specific file (`"need": ["path"]`) instead of us sending everything up front.
+6. **Prompt caching** for the fixed system prompts and project context. A small saving today, larger as lessons and
+   skills grow.
+
+Estimated together: final checks -30%, fact checks -50%, plans -10–15%. Measuring this means replaying about 20 logged
+calls in the old and new formats on the same model (about $0.50), which needs your OK.

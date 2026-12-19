@@ -1,0 +1,604 @@
+// richtext-code.js - Code mode for Strata's chat (local add-on). A Chat | Code switch in the message bar. In Code mode the
+// page works on one project folder: a project bar (folder, git branch, sessions), the agent's work as it happens (its
+// words, every tool it uses, the task list) and the message box sends to the local agent (<Alter>\shell-tool\agent.py)
+// instead of the chat. Chat mode is untouched.
+"use strict";
+(function (W) {
+  const BASE = window.StrataHostBase;
+  const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const chat = document.getElementById("chat");
+  const form = document.getElementById("composer");
+  const box = form && form.querySelector("textarea");
+  const barRow = form && form.querySelector(".st-composer__bar");
+  if (!chat || !form || !box || !barRow) return;
+  const ls = {get: (k, d) => { try { const v = localStorage.getItem("strata.code." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+              set: (k, v) => { try { localStorage.setItem("strata.code." + k, JSON.stringify(v)); } catch (e) {} }};
+  async function api(path, body) {
+    const r = await fetch(BASE + path, body === undefined ? {cache: "no-store"} :
+      {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
+  }
+  const say = (kind, title, text) => (typeof toast === "function" ? toast(kind, title, text, 6000) : alert(title + "\n" + text));
+
+  // ------------------------------------------------------------------ the switch
+  const sw = document.createElement("div");
+  sw.className = "rt-mode"; sw.setAttribute("role", "radiogroup"); sw.setAttribute("aria-label", "Mode");
+  sw.innerHTML = `<button type="button" data-mode="chat" role="radio">Chat</button><button type="button" data-mode="code" role="radio">Code</button>`;
+  barRow.prepend(sw);
+
+  // ------------------------------------------------------------------ the Code view
+  const view = document.createElement("section");
+  view.className = "rt-code"; view.hidden = true;
+  view.innerHTML = `
+    <div class="rt-code__bar">
+      <button type="button" class="rt-code__proj" data-code-pick title="Choose a project folder"><span class="rt-code__projname">Choose a project</span> ▾</button>
+      <span class="rt-code__meta"></span>
+      <span class="rt-code__right">
+        <select class="rt-code__modesel" aria-label="Permission mode" title="What Qwen may do without asking">
+          <option value="ask">Ask every time</option><option value="accept">Accept edits</option><option value="plan">Plan (read-only)</option></select>
+        <button type="button" class="rt-code__btn" data-code-git title="Changed files, diffs, commit, branch">⎇ Git</button>
+        <button type="button" class="rt-code__btn rt-planfirst" data-code-planfirst aria-pressed="false" title="For the next message: the frontier model writes a plan and acceptance tests first (local context gathering is free; the plan itself costs a few cents)">◍ Plan first</button>
+        <button type="button" class="rt-code__btn" data-code-check hidden title="Ask the frontier model to check everything this session changed">◍ Check</button>
+        <button type="button" class="rt-code__btn" data-code-undoall hidden title="Undo every file change Qwen made in this session">↶ Undo all</button>
+        <select class="rt-code__sessions" aria-label="Session"></select>
+        <button type="button" class="rt-code__btn" data-code-new title="Start a new session in this project">+ New</button>
+        <button type="button" class="rt-code__btn rt-code__stop" data-code-stop hidden>■ Stop</button>
+      </span>
+    </div>
+    <div class="rt-git" hidden>
+      <div class="rt-git__head"><b class="rt-git__branch"></b><span class="rt-git__count"></span>
+        <span class="rt-git__acts"><input class="st-input rt-git__newbranch" placeholder="new-branch-name" spellcheck="false">
+        <button type="button" class="rt-code__btn" data-git-branch>Create branch</button>
+        <button type="button" class="rt-code__btn" data-git-refresh title="Refresh">⟳</button></span></div>
+      <div class="rt-git__files"></div>
+      <pre class="rt-git__diff" hidden></pre>
+      <div class="rt-git__commit"><input class="st-input rt-git__msg" placeholder="Commit message" spellcheck="true">
+        <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-commit>Commit all</button>
+        <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
+        <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
+      <div class="rt-git__wts"></div>
+      <div class="rt-git__log"></div>
+    </div>
+    <div class="rt-code__todos" hidden></div>
+    <div class="rt-code__log"></div>
+    <div class="rt-code__empty">
+      <div class="rt-code__emptytitle">Code mode</div>
+      <div>Pick a project folder (or clone one from GitHub). Then ask for changes: Qwen reads and searches the code by itself,
+      and every edit and command waits for your Apply / Run click above the message box.</div>
+    </div>`;
+  chat.after(view);
+  const log = view.querySelector(".rt-code__log"), empty = view.querySelector(".rt-code__empty");
+  const sel = view.querySelector(".rt-code__sessions"), todosEl = view.querySelector(".rt-code__todos");
+  let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
+  let pmode = "ask", changes = [], lastDone = 0;
+  const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
+  const nodes = new Map();
+
+  function setMode(m) {
+    const changed = mode !== m;
+    mode = m; ls.set("mode", m);
+    if (changed) setTimeout(() => W.dispatchEvent(new Event("strata:mode")), 0);
+    for (const b of sw.children) b.setAttribute("aria-checked", String(b.dataset.mode === m));
+    chat.hidden = m === "code";
+    view.hidden = m !== "code";
+    const empt = document.getElementById("chat-empty");
+    if (empt && m === "code") empt.hidden = true;
+    box.placeholder = m === "code" ? (project ? `Ask for a change in ${project.name}…` : "Pick a project first…") : "Ask anything…";
+    if (m === "code" && !project) openLast();
+  }
+  sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
+
+  // ------------------------------------------------------------------ projects and sessions
+  async function openProject(path, keepSession) {
+    try {
+      project = await api("/agent/open", {path});
+    } catch (e) { say("warn", "Could not open the folder", e.message); return; }
+    ls.set("project", project.root);
+    view.querySelector(".rt-code__projname").textContent = project.name;
+    view.querySelector(".rt-code__proj").title = project.root;
+    const g = project.git;
+    view.querySelector(".rt-code__meta").innerHTML = E(project.root) +
+      (g ? ` · <span class="rt-code__branch">⎇ ${E(g.branch)}</span>${g.changed ? ` · ${g.changed} changed` : " · clean"}` : " · not a git repo") +
+      (project.instructions ? ` · reads ${E(project.instructions)}` : "");
+    sel.innerHTML = project.sessions.map((s) => `<option value="${E(s.id)}">${E(s.title)}</option>`).join("");
+    box.placeholder = `Ask for a change in ${project.name}…`;
+    const keep = keepSession && project.sessions.some((s) => s.id === sid);
+    if (keep) loadSession(sid);
+    else if (project.sessions.length) loadSession(project.sessions[0].id);
+    else await newSession();
+  }
+  async function openLast() {
+    const last = ls.get("project", null);
+    if (last) openProject(last, true); else pick();
+  }
+  async function newSession() {
+    if (!project) return pick();
+    const s = await api("/agent/session/new", {project: project.root});
+    sel.insertAdjacentHTML("afterbegin", `<option value="${E(s.id)}">${E(s.title)}</option>`);
+    loadSession(s.id);
+  }
+  function loadSession(id) {
+    sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
+    sel.value = id;
+    poll();
+  }
+  sel.addEventListener("change", () => loadSession(sel.value));
+
+  // ------------------------------------------------------------------ drawing what the agent does
+  const md = (t) => (typeof settings !== "undefined" && settings.math && W.StrataMath ? W.StrataMath.markdown(t, W.markdown) : W.markdown(t));
+  const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], search_files: ["🔎", "Search"], edit_file: ["✏️", "Edit"],
+                write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
+                update_todos: ["☑", "Task list"]};
+  function toolSummary(e) {
+    const a = e.args || {};
+    if (typeof a === "string") return a.slice(0, 120);
+    return a.path || a.command || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
+  }
+  function draw(e) {
+    let el = nodes.get(e.id);
+    const fresh = !el;
+    if (fresh) { el = document.createElement("div"); nodes.set(e.id, el); log.append(el); }
+    if (e.kind === "user") {
+      el.className = "rt-c rt-c--user" + (e.queued ? " rt-c--queued" : "");
+      el.innerHTML = `<div class="rt-c__bubble"></div>${e.queued ? `<div class="rt-c__queued">Queued: Qwen reads this before its next step</div>` : ""}`;
+      el.firstChild.textContent = e.text;
+    } else if (e.kind === "assistant") {
+      el.className = "rt-c rt-c--ai" + (e.status === "streaming" ? " rt-c--live" : "");
+      if (!e.text && !e.reasoning) { el.innerHTML = e.status === "streaming" ? `<span class="rt-c__thinking">Thinking…</span>` : ""; el.hidden = e.status !== "streaming"; return; }
+      el.hidden = false;
+      const think = e.reasoning ? `<details class="rt-c__reason"><summary>Reasoning</summary><div></div></details>` : "";
+      const wasOpen = el.querySelector("details.rt-c__reason")?.open;
+      el.innerHTML = think + `<div class="st-bubble rt-c__md"></div>`;
+      if (e.reasoning) { const d = el.querySelector("details"); d.open = !!wasOpen; d.lastChild.textContent = e.reasoning; }
+      const b = el.querySelector(".rt-c__md");
+      b.innerHTML = md(e.text || "");
+      if (typeof settings !== "undefined" && settings.math && W.StrataMath) W.StrataMath.hydrate(b);
+      if (W.StrataRichLive) { try { W.StrataRichLive.enhance(el, b, {text: e.text || ""}, e.status === "streaming"); } catch (err) {} }
+    } else if (e.kind === "tool" && e.name === "delegate") {
+      el.hidden = true;                                  // the helper's own card shows this step
+    } else if (e.kind === "tool") {
+      const [icon, label] = TOOL[e.name] || ["🔧", e.name];
+      const st = {running: "…", done: "✓", error: "✗"}[e.status] || "";
+      const open = el.querySelector("details")?.open;
+      el.className = `rt-c rt-c--tool rt-c--${e.status}`;
+      const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
+      el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(label)}</b>
+        <span class="rt-c__sum">${E(toolSummary(e))}</span><span class="rt-c__st">${st}</span></summary>
+        <div class="rt-c__detail">${e.name === "edit_file" || e.name === "write_file" ? "" : `<pre class="rt-c__args">${E(args).slice(0, 4000)}</pre>`}
+        ${e.result ? `<pre class="rt-c__res">${E(e.result)}</pre><button type="button" class="rt-c__expand" data-code-expand>⤢ Show all</button>` : ""}</div></details>
+        ${e.change ? `<button type="button" class="rt-c__undo" data-code-undo="${E(e.change)}">↶ Undo</button>` : ""}`;
+      if (e.change) el.dataset.change = e.change;
+    } else if (e.kind === "frontier") {
+      drawFrontier(el, e);
+    } else if (e.kind === "handoff") {
+      el.className = "rt-c rt-handoff";
+      el.innerHTML = (e.plan ? `<div class="rt-handoff__head">↓ <b>Plan handed to Qwen</b> <span>${e.issues.length} step(s)</span></div>`
+        : e.rescue ? `<div class="rt-handoff__head">↓ <b>Hint for Qwen</b> <span>from the frontier model</span></div>`
+        : `<div class="rt-handoff__head">↓ <b>Handed to Qwen</b> <span>${e.issues.length} issue(s) · round ${e.round} of 2</span></div>`) +
+        e.issues.map((i) => `<div class="rt-handoff__item">${e.rescue || e.plan ? (e.plan ? i.id + ". " : "") : `<span class="rt-sev rt-sev--${E(i.severity)}">${E(SEV[i.severity] || i.severity)}</span> `}${E(i.file ? i.file + ": " : "")}${E(i.text)}</div>`).join("");
+    } else if (e.kind === "agent") {
+      const icon = {explore: "🔍", plan: "📋", worker: "🛠"}[e.agent] || "🤖";
+      const open = el.querySelector("details")?.open ?? (e.status === "running");
+      el.className = `rt-c rt-c--agent rt-c--${e.status}`;
+      el.dataset.child = e.child; el.dataset.root = e.root || "";
+      el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(e.agent[0].toUpperCase() + e.agent.slice(1))} helper</b>
+        <span class="rt-c__sum">${E(e.title)}${e.branch ? ` · ⎇ ${E(e.branch)}` : ""}</span><span class="rt-c__st">${{running: "…", done: "✓", error: "✗"}[e.status] || ""}</span></summary>
+        <div class="rt-agent__steps"></div>${e.result ? `<div class="st-bubble rt-agent__report"></div>` : ""}</details>`;
+      if (e.result) el.querySelector(".rt-agent__report").innerHTML = md(e.result);
+      childPoll(el, e.status === "running");
+    } else if (e.kind === "review") {
+      el.className = `rt-c rt-c--review rt-c--${e.status}`;
+      el.innerHTML = `<div class="rt-review__head">🧑‍⚖️ <b>Claude review</b> <span>${E({diff: "of the changes", commit: "of the last commit", plan: "of the plan", worktree: "of a worker's branch"}[e.what] || "")}</span>
+        <span class="rt-c__st">${{running: "asking Claude…", done: "", error: "failed"}[e.status] || ""}</span></div>
+        <div class="st-bubble rt-review__body"></div>
+        ${e.status === "done" ? `<button type="button" class="rt-code__btn" data-review-apply="${E(e.id)}">Ask Qwen to address this review</button>` : ""}`;
+      el.querySelector(".rt-review__body").innerHTML = e.text ? md(e.text) : "";
+      el.dataset.reviewText = e.text || "";
+    } else {
+      el.className = "rt-c rt-c--" + (e.kind === "error" ? "error" : "note");
+      el.textContent = e.text;
+    }
+    if (fresh) el.scrollIntoView({block: "end"});
+  }
+  // ------------------------------------------------------------------ the frontier status bar (M3)
+  const SEV = {bug: "Bug", test_gap: "Test gap", risk: "Risk", style: "Style"};
+  const FST = {waiting: ["live", "Waiting for Qwen to finish"], preparing: ["live", "Preparing"], reviewing: ["live", "Reviewing"],
+               fixing: ["live", "Qwen is fixing"], pass: ["ok", "Passed"], needs_changes: ["warn", "Needs changes"],
+               decide: ["warn", "Needs your decision"], done: ["ok", "Done"], skipped: ["off", "Skipped"], not_run: ["off", "Not checked"],
+               error: ["bad", "Failed"]};
+  const tickers = new Map();
+  const TST = {passed: ["ok", "✓ passing"], failed: ["bad", "✗ failing"], "not run": ["off", "not run yet"]};
+  function planHtml(p) {
+    return `<div class="rt-fe__sec">Steps</div><ol class="rt-fe__steps-ol">${p.steps.map((x) => `<li>${E(x)}</li>`).join("")}</ol>
+      ${p.risks && p.risks.length ? `<div class="rt-fe__sec">Risks</div><ul class="rt-fe__steps-ol">${p.risks.map((x) => `<li>${E(x)}</li>`).join("")}</ul>` : ""}
+      ${p.tests && p.tests.length ? `<div class="rt-fe__sec">Acceptance tests${p.test_command ? ` · <span class="rt-mono">${E(p.test_command)}</span>` : ""}</div>` +
+        p.tests.map((t) => { const [k, l] = TST[t.status] || ["off", t.status]; return `<div class="rt-fe__test"><span class="rt-mono">${E(t.path)}</span> <span class="rt-fe__tst rt-fe__tst--${k}">${E(l)}</span><div class="rt-fe__fix">${E(t.covers)}</div></div>`; }).join("") +
+        (p.edited ? `<div class="rt-fe__why">Qwen edited the acceptance tests; the final check looks at whether it weakened them.</div>` : "")
+        : p.done_when ? `<div class="rt-fe__sec">Done when</div><div>${E(p.done_when)}</div>` : ""}`;
+  }
+  function drawFrontier(el, e) {
+    const [tone, label] = FST[e.status] || ["off", e.status];
+    if (e.status === "skipped" && /No code changes/.test(e.now || "")) { el.hidden = true; return; }
+    el.hidden = false;
+    if (e.status === "decide" && el.dataset.autoopened !== "1") { el.dataset.autoopened = "1"; el.dataset.open = "1"; }   // opens itself once
+    const wasOpen = el.dataset.open === "1";
+    const model = (e.model || "").split("/").pop();
+    const prov = {openrouter: "OpenRouter", anthropic: "Claude API", claude_cli: "Claude plan"}[e.provider] || "";
+    const money = e.cost ? (e.cost < 0.01 ? "$" + e.cost.toFixed(4) : "$" + e.cost.toFixed(2)) : "";
+    const lines = (e.log || []).map((l) => `${l.who}: ${l.text}`);
+    const live = tone === "live";
+    const issuesAll = e.issues || [];
+    const disputed = e.disputed || [];
+    const issueRow = (i, decide) => `<div class="rt-fe__iss"><span class="rt-sev rt-sev--${E(i.severity)}">${E(SEV[i.severity] || i.severity)}</span>
+        <div><div>${i.file ? `<span class="rt-mono">${E(i.file)}${i.line ? ":" + E(i.line) : ""}</span> ` : ""}${E(i.problem)}</div>
+        ${i.fix ? `<div class="rt-fe__fix">Fix: ${E(i.fix)}</div>` : ""}${i.reason ? `<div class="rt-fe__why">Qwen disagrees: ${E(i.reason)}</div>` : ""}
+        ${i.state && i.state !== "open" ? `<div class="rt-fe__state">${E({worked_on: "Qwen worked on it", disputed: "Disputed", kept: "You kept it as is", applied: "Fix applied"}[i.state] || i.state)}</div>` : ""}
+        ${decide && (i.state === "disputed" || i.state === "open") ? `<div class="rt-fe__btns"><button type="button" class="rt-code__btn" data-fe-decide="apply" data-fe="${E(e.id)}" data-issue="${i.id}">Apply fix</button>
+          <button type="button" class="rt-code__btn" data-fe-decide="keep" data-fe="${E(e.id)}" data-issue="${i.id}">Keep as is</button></div>` : ""}</div></div>`;
+    el.className = `rt-c rt-fe rt-fe--${tone}`;
+    el.innerHTML = `<div class="rt-fe__bar">
+        <span class="rt-fe__dot"></span><span class="rt-fe__chip">${E(model || "Frontier")}${prov ? " · " + E(prov) : ""}</span>
+        <b class="rt-fe__what">${E(e.purpose === "plan" ? "Plan" : e.purpose === "rescue" ? "Help when stuck" : e.round > 1 ? "Re-check" : "Final check")}</b>
+        <span class="rt-fe__tick"><span class="rt-fe__line">${E(live ? (e.now || label) : (e.status === "pass" ? "✓ " + (e.summary || "Passed") : e.now || label))}</span></span>
+        <span class="rt-fe__cost">${money}</span>
+        <button type="button" class="rt-fe__tg" data-fe-toggle aria-label="${wasOpen ? "Hide details" : "Show details"}">${wasOpen ? "▾" : "▴"}</button></div>
+      <div class="rt-fe__det"${wasOpen ? "" : " hidden"}>
+        <div class="rt-fe__steps">${["Packed", "Sent", "Verdict", "Fix", "Re-check"].map((x, k) => {
+          const st = e.status, r = e.round || 0;
+          const done = k === 0 ? st !== "waiting" : k === 1 ? ["reviewing", "pass", "needs_changes", "fixing", "decide", "done"].includes(st) || r > 1
+            : k === 2 ? ["pass", "needs_changes", "fixing", "decide", "done"].includes(st) || r > 1 : k === 3 ? r > 1 || st === "fixing" : k === 4 ? r > 1 && st !== "reviewing" : false;
+          return `<span class="rt-fe__step${done ? " rt-fe__step--done" : ""}">${done ? "✓ " : ""}${x}</span>`; }).join("")}</div>
+        ${e.summary ? `<div class="rt-fe__sum">${E(e.summary)}</div>` : ""}
+        ${e.plan ? planHtml(e.plan) : ""}
+        ${(e.lessons || []).length ? `<div class="rt-fe__sec">Lessons</div>` + e.lessons.map((l) => `<div class="rt-fe__lesson"><span class="rt-fe__lchip">${l.active ? "Saved as lesson" : "Lesson candidate"}</span> ${E(l.text)}</div>`).join("") : ""}
+        ${issuesAll.length ? `<div class="rt-fe__sec">Issues${e.round > 1 ? " (round " + e.round + ")" : ""}</div>` + issuesAll.map((i) => issueRow(i, e.status === "decide")).join("") : ""}
+        ${disputed.length ? `<div class="rt-fe__sec">Qwen disagreed</div>` + disputed.map((i) => issueRow(i, true)).join("") : ""}
+        <div class="rt-fe__sec">Activity</div>
+        <div class="rt-fe__log">${(e.log || []).map((l) => `<div><span>${new Date(l.t * 1000).toLocaleTimeString()}</span> <b>${E(l.who)}</b> ${E(l.text)}</div>`).join("") || "<div>Waiting…</div>"}</div>
+        <div class="rt-fe__foot">${(e.sent || []).map((id, k) => `<button type="button" class="rt-code__btn" data-fe-sent="${E(id)}">See exactly what was sent${(e.sent || []).length > 1 ? " (" + (k + 1) + ")" : ""}</button>`).join(" ")}
+          ${e.tokens_in ? `<span class="rt-fe__tok">${e.tokens_in} in · ${e.tokens_out} out · ${money}</span>` : ""}</div>
+      </div>`;
+    el.dataset.feId = e.id;
+    // the rolling line: cycle the activity while it works
+    clearInterval(tickers.get(e.id));
+    if (live && lines.length > 1) {
+      let k = lines.length - 1;
+      tickers.set(e.id, setInterval(() => {
+        const span = el.querySelector(".rt-fe__line"); if (!span) return;
+        k = (k + 1) % lines.length; span.classList.add("rt-fe__line--out");
+        setTimeout(() => { span.textContent = lines[k]; span.classList.remove("rt-fe__line--out"); }, 250);
+      }, 2200));
+    }
+  }
+  const childState = new Map();      // child id -> {rev, timer}
+  async function childPoll(el, live) {
+    const id = el.dataset.child, st = childState.get(id) || {rev: 0, entries: new Map()};
+    childState.set(id, st);
+    clearTimeout(st.timer);
+    const det = el.querySelector("details");
+    if (!det || (!det.open && !live)) { if (det) det.addEventListener("toggle", () => childPoll(el, false), {once: true}); return; }
+    try {
+      const d = await api(`/agent/session?id=${encodeURIComponent(id)}${project ? "&project=" + encodeURIComponent(project.root) : ""}&since=0`);
+      const box = el.querySelector(".rt-agent__steps");
+      if (box) box.innerHTML = d.entries.filter((x) => x.kind === "tool").map((x) => {
+        const [ic, lb] = TOOL[x.name] || ["🔧", x.name];
+        return `<div class="rt-agent__step rt-c--${E(x.status)}">${ic} <b>${E(lb)}</b> <span>${E(toolSummary(x))}</span> <i>${{running: "…", done: "✓", error: "✗"}[x.status] || ""}</i></div>`;
+      }).join("") || `<div class="rt-agent__step">Starting…</div>`;
+      if (d.running) st.timer = setTimeout(() => childPoll(el, true), 1000);
+    } catch (e) { st.timer = setTimeout(() => childPoll(el, live), 3000); }
+  }
+  let lastTodos = [], lastPlan = null;
+  function drawTodos(t) {
+    lastTodos = t || [];
+    todosEl.hidden = !t || !t.length;
+    if (!t || !t.length) return;
+    const mark = {done: "☑", in_progress: "▶", pending: "☐"};
+    todosEl.innerHTML = `<div class="rt-code__todotitle">Tasks · ${t.filter((x) => x.status === "done").length}/${t.length}</div>` +
+      t.map((x) => `<div class="rt-todo rt-todo--${E(x.status)}">${mark[x.status] || "☐"} ${E(x.text)}</div>`).join("");
+  }
+  async function poll() {
+    clearTimeout(timer);
+    if (!sid || mode !== "code") { timer = setTimeout(poll, 2000); return; }
+    try {
+      const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
+      if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; }
+      rev = d.rev;
+      d.entries.forEach(draw);
+      drawTodos(d.todos);
+      const wasRunning = running;
+      running = d.running;
+      view.querySelector("[data-code-stop]").hidden = !running;
+      pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
+      changes = d.changes || [];
+      view.querySelector("[data-code-undoall]").hidden = !changes.some((c) => !c.undone);
+      view.querySelector("[data-code-check]").hidden = running || !changes.some((c) => !c.undone);
+      lastPlan = d.plan || null;
+      view.querySelector("[data-code-planfirst]").setAttribute("aria-pressed", String(!!d.plan_next));
+      for (const el of log.querySelectorAll("[data-change]")) {
+        const c = changes.find((x) => x.id === el.dataset.change);
+        const b = el.querySelector("[data-code-undo]");
+        if (b && c && c.undone) { b.disabled = true; b.textContent = "Undone"; }
+      }
+      planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
+      if (wasRunning && !running && !gitEl.hidden) gitLoad();
+      empty.hidden = log.children.length > 0;
+      const opt = sel.querySelector(`option[value="${CSS.escape(sid)}"]`);
+      if (opt && d.title && opt.textContent.replace(/^● /, "") !== d.title) opt.textContent = (d.running ? "● " : "") + d.title;
+    } catch (e) { /* the terminal host may be starting */ }
+    timer = setTimeout(poll, running ? 400 : 3000);
+  }
+
+  // ------------------------------------------------------------------ sending (the message box, in Code mode)
+  async function send() {
+    const text = box.value.trim();
+    if (!text) return;
+    if (!project) return pick();
+    if (!sid) await newSession();
+    try {
+      const r = await api("/agent/send", {session: sid, message: text});
+      if (r.queued) say("info", "Message queued", "Qwen reads it before its next step.");
+      box.value = ""; box.dispatchEvent(new Event("input", {bubbles: true}));
+      running = true; poll();
+    } catch (e) { say("warn", "Could not send", e.message); }
+  }
+  form.addEventListener("submit", (e) => { if (mode === "code") { e.preventDefault(); e.stopImmediatePropagation(); send(); } }, true);
+  box.addEventListener("keydown", (e) => {
+    if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
+  }, true);
+  view.addEventListener("click", (e) => {
+    if (e.target.closest("[data-code-pick]")) pick();
+    else if (e.target.closest("[data-code-new]")) newSession();
+    else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
+    else if (e.target.closest("[data-code-undo]")) doUndo(e.target.closest("[data-code-undo]").dataset.codeUndo);
+    else if (e.target.closest("[data-code-undoall]")) { if (confirm("Undo every file change Qwen made in this session?")) doUndo(null); }
+    else if (e.target.closest("[data-code-expand]")) { const pre = e.target.closest(".rt-c__detail").querySelector(".rt-c__res"); pre.classList.toggle("rt-c__res--all"); }
+    else if (e.target.closest("[data-code-git]")) {
+      if (W.StrataSidebar) { if (W.StrataSidebar.isOpen("changes")) W.StrataSidebar.hide(); else W.dispatchEvent(new Event("strata:git-open")); }
+      else { gitEl.hidden = !gitEl.hidden; if (!gitEl.hidden) gitLoad(); }
+    }
+    else if (e.target.closest("[data-git-refresh]")) gitLoad();
+    else if (e.target.closest("[data-git-file]")) gitDiff(e.target.closest("[data-git-file]").dataset.gitFile);
+    else if (e.target.closest("[data-git-discard]")) gitDiscard(e.target.closest("[data-git-discard]").dataset.gitDiscard);
+    else if (e.target.closest("[data-git-commit]")) gitCommit();
+    else if (e.target.closest("[data-git-branch]")) gitBranch();
+    else if (e.target.closest("[data-plan-go]")) planGo(e.target.closest("[data-plan-go]").dataset.planGo);
+    else if (e.target.closest("[data-fe-toggle]")) {
+      const el = e.target.closest(".rt-fe"), det = el.querySelector(".rt-fe__det"), open = det.hidden;
+      det.hidden = !open; el.dataset.open = open ? "1" : "0";
+      const b = e.target.closest("[data-fe-toggle]"); b.textContent = open ? "▾" : "▴"; b.setAttribute("aria-label", open ? "Hide details" : "Show details");
+    }
+    else if (e.target.closest("[data-fe-decide]")) {
+      const b = e.target.closest("[data-fe-decide]");
+      api("/agent/frontier/decide", {session: sid, fe: b.dataset.fe, issue: +b.dataset.issue, choice: b.dataset.feDecide}).then(poll).catch((err) => say("warn", "Could not do that", err.message));
+    }
+    else if (e.target.closest("[data-fe-sent]")) { if (W.StrataFrontier) W.StrataFrontier.openSent(e.target.closest("[data-fe-sent]").dataset.feSent); }
+    else if (e.target.closest("[data-code-planfirst]")) {
+      const b = e.target.closest("[data-code-planfirst]"), on = b.getAttribute("aria-pressed") !== "true";
+      api("/agent/plan-next", {session: sid, on}).then((r) => { b.setAttribute("aria-pressed", String(r.plan_next));
+        if (r.plan_next) say("info", "Plan first", "Your next message gets a frontier plan and acceptance tests before Qwen starts."); })
+        .catch((err) => say("warn", "Could not change it", err.message));
+    }
+    else if (e.target.closest("[data-code-check]")) {
+      api("/agent/frontier/check", {session: sid}).then(() => { running = true; poll(); }).catch((err) => say("warn", "Could not start the check", err.message));
+    }
+    else if (e.target.closest("[data-review]")) askReview(e.target.closest("[data-review]").dataset.review, e.target.closest("[data-review]").dataset.name);
+    else if (e.target.closest("[data-review-apply]")) {
+      const t = e.target.closest(".rt-c--review").dataset.reviewText;
+      box.value = "A reviewer (Claude) looked at your work and said:\n\n" + t + "\n\nAddress the points you agree with; say which ones you disagree with and why.";
+      send();
+    }
+    else if (e.target.closest("[data-wt-diff]")) wtDiff(e.target.closest("[data-wt-diff]").dataset.wtDiff);
+    else if (e.target.closest("[data-wt-merge]")) wtMerge(e.target.closest("[data-wt-merge]").dataset.wtMerge);
+    else if (e.target.closest("[data-wt-remove]")) wtRemove(e.target.closest("[data-wt-remove]").dataset.wtRemove);
+  });
+  modeSel.addEventListener("change", async () => {
+    if (!sid) return;
+    try { await api("/agent/mode", {session: sid, mode: modeSel.value}); poll(); } catch (e) { say("warn", "Could not change the mode", e.message); }
+  });
+
+  // ------------------------------------------------------------------ undo
+  async function doUndo(change, force) {
+    try {
+      const r = await api("/agent/undo", {session: sid, change, force: !!force});
+      if (r.problems && r.problems.length) {
+        if (confirm(r.problems.join("\n") + "\n\nUndo anyway? Changes made after Qwen's edit will be lost.")) return doUndo(change, true);
+      }
+      poll(); if (!gitEl.hidden) gitLoad();
+    } catch (e) { say("warn", "Could not undo", e.message); }
+  }
+
+  // ------------------------------------------------------------------ plan mode: carry it out
+  let planBar = null;
+  function planOffer(show) {
+    if (!show) { if (planBar) planBar.hidden = true; return; }
+    if (!planBar) {
+      planBar = document.createElement("div");
+      planBar.className = "rt-planbar";
+      planBar.innerHTML = `<span>Happy with the plan?</span>
+        <button type="button" class="rt-code__btn" data-plan-go="ask">Carry it out, asking before each change</button>
+        <button type="button" class="rt-code__btn rt-planbar__main" data-plan-go="accept">Carry it out, accepting edits</button>
+        <button type="button" class="rt-code__btn" data-review="plan" title="Sends the plan to Claude with your Claude account (uses your plan)">Ask Claude to review the plan</button>`;
+      log.after(planBar);
+    }
+    planBar.hidden = false;
+  }
+  async function planGo(m) {
+    try {
+      await api("/agent/mode", {session: sid, mode: m});
+      await api("/agent/send", {session: sid, message: "The plan is approved. Carry it out now, then test it."});
+      planOffer(false); running = true; poll();
+    } catch (e) { say("warn", "Could not start", e.message); }
+  }
+
+  // ------------------------------------------------------------------ git panel
+  const CODE = {"M": "modified", "A": "added", "D": "deleted", "R": "renamed", "?": "new", "U": "conflict"};
+  async function gitLoad() {
+    if (!project) return;
+    try {
+      const d = await api(`/agent/git/status?project=${encodeURIComponent(project.root)}`);
+      gitEl.querySelector(".rt-git__branch").textContent = "⎇ " + (d.branch || "?");
+      gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
+      gitEl.querySelector(".rt-git__files").innerHTML = d.files.map((f) => {
+        const k = (f.code.trim()[0] || "?");
+        return `<div class="rt-git__file"><span class="rt-git__code rt-git__code--${E(k === "?" ? "new" : k)}">${E(CODE[k] || f.code)}</span>
+          <button type="button" class="rt-git__path" data-git-file="${E(f.path)}">${E(f.path)}</button>
+          ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
+      }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
+      gitEl.querySelector(".rt-git__log").innerHTML = d.log.length ? `<div class="rt-git__logtitle">Recent commits</div>` + d.log.map((l) => `<div>${E(l)}</div>`).join("") : "";
+      gitEl.querySelector(".rt-git__commitbtn").disabled = !d.files.length;
+      wtLoad();
+    } catch (e) { gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`; }
+  }
+  async function askReview(what, name) {
+    if (!sid) return;
+    if (!confirm("Send this to Claude for a review? It uses your Claude account and plan, and sends the " +
+                 (what === "plan" ? "plan" : what === "commit" ? "last commit's changes" : "code changes") + " to Anthropic.")) return;
+    try { await api("/agent/review", {session: sid, what, name}); running = running; poll(); say("info", "Asked Claude", "The review appears in the session when it is ready."); }
+    catch (e) { say("warn", "Could not ask Claude", e.message); }
+  }
+  async function wtLoad() {
+    const box = gitEl.querySelector(".rt-git__wts");
+    try {
+      const d = await api(`/agent/worktrees?project=${encodeURIComponent(project.root)}`);
+      box.innerHTML = d.worktrees.length ? `<div class="rt-git__logtitle">Worker branches (worktrees)</div>` + d.worktrees.map((w) =>
+        `<div class="rt-wt"><span class="rt-wt__name">⎇ ${E(w.branch)}</span><span class="rt-wt__info">${w.changed} changed file(s)${w.commits ? `, ${w.commits} commit(s)` : ""}</span>
+          <button type="button" class="rt-code__btn" data-wt-diff="${E(w.name)}">Diff</button>
+          <button type="button" class="rt-code__btn" data-review="worktree" data-name="${E(w.name)}">Review with Claude</button>
+          <button type="button" class="rt-code__btn rt-wt__merge" data-wt-merge="${E(w.name)}">Merge</button>
+          <button type="button" class="rt-git__discard" data-wt-remove="${E(w.name)}">Discard</button></div>`).join("") : "";
+    } catch (e) { box.innerHTML = ""; }
+  }
+  async function wtDiff(name) {
+    const pre = gitEl.querySelector(".rt-git__diff");
+    try {
+      const d = await api(`/agent/worktree/diff?project=${encodeURIComponent(project.root)}&name=${encodeURIComponent(name)}`);
+      pre.innerHTML = String(d.diff).split("\n").map((l) => {
+        const c = l.startsWith("+++") || l.startsWith("---") ? "h" : l.startsWith("@@") ? "at" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
+        return `<span class="rt-diff--${c}">${E(l) || " "}</span>`;
+      }).join("\n");
+      pre.hidden = false;
+    } catch (e) { say("warn", "Could not show the diff", e.message); }
+  }
+  async function wtMerge(name) {
+    if (!confirm(`Merge the worker branch into ${project.git ? project.git.branch : "your current branch"}? Its changes get committed and merged; the worktree is then removed.`)) return;
+    try { await api("/agent/worktree/merge", {project: project.root, name}); say("success", "Merged", "The worker's changes are in your branch now."); gitLoad(); openProject(project.root, true); }
+    catch (e) { say("warn", "Merge failed", e.message); }
+  }
+  async function wtRemove(name) {
+    if (!confirm("Throw away this worker's branch and everything it changed? This cannot be undone.")) return;
+    try { await api("/agent/worktree/remove", {project: project.root, name}); gitLoad(); }
+    catch (e) { say("warn", "Could not discard", e.message); }
+  }
+  // other sessions working in the background: a dot in the list, a note when one finishes
+  const wasRunningMap = new Map();
+  async function bgPoll() {
+    try {
+      const d = await api("/agent/running");
+      for (const x of d.sessions) {
+        const opt = sel.querySelector(`option[value="${CSS.escape(x.id)}"]`);
+        if (opt) opt.textContent = (x.running ? "● " : "") + x.title;
+        if (wasRunningMap.get(x.id) && !x.running && x.id !== sid) say("success", "A background session finished", x.title);
+        wasRunningMap.set(x.id, x.running);
+      }
+    } catch (e) {}
+    setTimeout(bgPoll, 3000);
+  }
+  setTimeout(bgPoll, 3000);
+  async function gitDiff(path) {
+    const pre = gitEl.querySelector(".rt-git__diff");
+    try {
+      const d = await api(`/agent/git/diff?project=${encodeURIComponent(project.root)}&path=${encodeURIComponent(path)}`);
+      pre.innerHTML = String(d.diff || "(no changes)").split("\n").map((l) => {
+        const c = l.startsWith("+++") || l.startsWith("---") ? "h" : l.startsWith("@@") ? "at" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
+        return `<span class="rt-diff--${c}">${E(l) || " "}</span>`;
+      }).join("\n");
+      pre.hidden = false;
+    } catch (e) { say("warn", "Could not show the diff", e.message); }
+  }
+  async function gitDiscard(path) {
+    if (!confirm(`Throw away all uncommitted changes to ${path}? This cannot be undone.`)) return;
+    try { await api("/agent/git/discard", {project: project.root, path}); gitEl.querySelector(".rt-git__diff").hidden = true; gitLoad(); }
+    catch (e) { say("warn", "Could not discard", e.message); }
+  }
+  async function gitCommit() {
+    const msg = gitEl.querySelector(".rt-git__msg").value.trim();
+    if (!msg) return say("info", "Commit message", "Write a short message describing the change.");
+    try { await api("/agent/git/commit", {project: project.root, message: msg}); gitEl.querySelector(".rt-git__msg").value = ""; gitLoad(); openProject(project.root, true); }
+    catch (e) { say("warn", "Commit failed", e.message); }
+  }
+  async function gitBranch() {
+    const name = gitEl.querySelector(".rt-git__newbranch").value.trim();
+    if (!name) return;
+    try { await api("/agent/git/branch", {project: project.root, name}); gitEl.querySelector(".rt-git__newbranch").value = ""; gitLoad(); openProject(project.root, true); }
+    catch (e) { say("warn", "Could not create the branch", e.message); }
+  }
+
+  // ------------------------------------------------------------------ the project picker
+  const dlg = document.createElement("dialog");
+  dlg.className = "rt-pick";
+  dlg.innerHTML = `<form method="dialog" class="rt-pick__inner">
+    <div class="rt-pick__head"><b>Choose a project</b><button value="cancel" class="rt-code__btn" aria-label="Close">✕</button></div>
+    <div class="rt-pick__sec">Recent</div><div class="rt-pick__recent"></div>
+    <div class="rt-pick__sec">Open a folder</div>
+    <div class="rt-pick__row"><input class="st-input rt-pick__path" placeholder="F:\\code\\my-app" spellcheck="false"><button type="button" class="rt-code__btn" data-p-open>Open</button></div>
+    <div class="rt-pick__browse"></div>
+    <div class="rt-pick__sec">Clone from GitHub</div>
+    <div class="rt-pick__row"><input class="st-input rt-pick__url" placeholder="https://github.com/owner/repo" spellcheck="false"><button type="button" class="rt-code__btn" data-p-clone>Clone</button></div>
+    <div class="rt-pick__note">Clones go to <Alter>\\projects. Sessions are stored in <Alter>\\projects-data, never inside your project.</div>
+  </form>`;
+  document.body.append(dlg);
+  const pathIn = dlg.querySelector(".rt-pick__path"), urlIn = dlg.querySelector(".rt-pick__url");
+  async function browse(p) {
+    try {
+      const d = await api(`/agent/browse?path=${encodeURIComponent(p || "")}`);
+      pathIn.value = d.path;
+      dlg.querySelector(".rt-pick__browse").innerHTML =
+        (d.parent ? `<button type="button" data-p-dir="${E(d.parent)}">⬆ ..</button>` : "") +
+        d.dirs.map((x) => `<button type="button" data-p-dir="${E(d.path.replace(/\\$/, "") + "\\" + x)}">📁 ${E(x)}</button>`).join("");
+    } catch (e) { say("warn", "Could not list the folder", e.message); }
+  }
+  async function pick() {
+    try {
+      const d = await api("/agent/projects");
+      dlg.querySelector(".rt-pick__recent").innerHTML = d.recent.length
+        ? d.recent.map((r) => `<button type="button" class="rt-pick__item" data-p-recent="${E(r.root)}"><b>${E(r.name)}</b><span>${E(r.root)}</span></button>`).join("")
+        : `<div class="rt-pick__note">No projects yet.</div>`;
+      browse(project ? project.root : d.projects_dir);
+    } catch (e) { say("warn", "The terminal is not running", "Send any message in Chat mode once, or check <Alter>\\shell-tool\\shell-tool.log."); return; }
+    dlg.showModal();
+  }
+  dlg.addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    if (t.dataset.pRecent) { dlg.close(); openProject(t.dataset.pRecent); }
+    else if (t.dataset.pDir) browse(t.dataset.pDir);
+    else if (t.hasAttribute("data-p-open")) { dlg.close(); openProject(pathIn.value.trim()); }
+    else if (t.hasAttribute("data-p-clone")) {
+      const url = urlIn.value.trim();
+      if (!url) return;
+      t.disabled = true; t.textContent = "Cloning…";
+      try { const p = await api("/agent/clone", {url}); dlg.close(); openProject(p.root); }
+      catch (err) { say("warn", "Clone failed", err.message); }
+      finally { t.disabled = false; t.textContent = "Clone"; }
+    }
+  });
+  pathIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); dlg.close(); openProject(pathIn.value.trim()); } });
+
+  // the approval bar sits above the message box: leave room so it never covers the last steps
+  const fit = () => { const a = document.querySelector(".rt-approve"); view.style.paddingBottom = (a && !a.hidden ? a.offsetHeight + 24 : 24) + "px"; };
+  const approveBar = document.querySelector(".rt-approve");
+  if (approveBar) new ResizeObserver(fit).observe(approveBar);
+
+  W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
+    project: () => project, gitLoad: () => gitLoad(),
+    state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),
+    async openSession(root, id) {                     // from the sidebar's Tasks panel
+      if (mode !== "code") setMode("code");
+      if (!project || project.root.toLowerCase() !== String(root).toLowerCase()) { ls.set("session", id); sid = id; await openProject(root, true); }
+      else loadSession(id);
+    }};
+  setMode(mode);
+  poll();
+})(window);

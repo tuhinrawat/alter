@@ -1,0 +1,3 @@
+highlight.js 11.13.0 (@highlightjs/cdn-assets, npm, sha512 verified): common bundle + powershell dos dockerfile latex nginx -> vendor/rt-hljs.min.js
+mermaid 13.0.0 (npm, sha512 verified): dist/mermaid.min.js -> vendor/rt-mermaid.min.js
+echarts 6.1.0 (npm, sha512 verified): dist/echarts.min.js -> vendor/rt-echarts.min.js

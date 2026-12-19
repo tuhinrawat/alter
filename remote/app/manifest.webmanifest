@@ -1,0 +1,24 @@
+{
+ "name": "Alter",
+ "short_name": "Alter",
+ "description": "Alter: your local AI (Strata) with frontier supervision, tools and remote access, running on your PC",
+ "start_url": "/",
+ "scope": "/",
+ "display": "standalone",
+ "background_color": "#111315",
+ "theme_color": "#111315",
+ "icons": [
+  {
+   "src": "/_app/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png",
+   "purpose": "any maskable"
+  },
+  {
+   "src": "/_app/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "any maskable"
+  }
+ ]
+}

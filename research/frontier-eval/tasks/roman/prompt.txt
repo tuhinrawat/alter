@@ -1,0 +1,1 @@
+Implement to_roman(n) and from_roman(s) in roman.py for 1..3999 using standard subtractive notation (IV, IX, XL, XC, CD, CM). to_roman must raise ValueError for numbers outside 1..3999 or non-integers. from_roman must raise ValueError for invalid or non-canonical numerals (like IIII, VV, IC, or an empty string) and accept only uppercase.
