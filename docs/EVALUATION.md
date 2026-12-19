@@ -112,3 +112,29 @@ Changes, biggest saving first:
 
 Estimated together: final checks -30%, fact checks -50%, plans -10–15%. Measuring this means replaying about 20 logged
 calls in the old and new formats on the same model (about $0.50), which needs your OK.
+
+## Update: after the challenging judge, compact messages and learning loop (second full run)
+
+Same 6 hard tasks and hidden tests. Frontier calls went through the Claude API (OpenRouter was out of credit; the
+automatic failover moved them).
+
+| Mode | Solved (before → after) | Hidden tests | Frontier spend | Avg time per task |
+|---|---|---|---|---|
+| Local only | 4/6 → 6/6 * | 38/40 → 40/40 | $0 → $0 | 87 s → 115 s |
+| Local + checks | 6/6 → 6/6 | 40/40 → 40/40 | **$0.61 → $0.38** (−38%) | 125 s → 225 s |
+| Local + plan first | 5/6 → **6/6** | 39/40 → 40/40 | **$1.13 → $0.64** (−43%) | 159 s → 201 s |
+
+\* Local-only did not change; its result varies between runs.
+
+| Judge messages (average per call) | Before | After |
+|---|---|---|
+| Input tokens, checks | 6,565 | 5,506 (−16%) |
+| Output tokens, checks | 1,329 | 985 (−26%) |
+| Input tokens, plans | 6,493 | 4,334 (−33%) |
+| Cost per re-check | ~$0.05 | ~$0.013 |
+| One fact check (in / out, cost) | 4,956 / 1,496, $0.025 | 3,902 / 438, $0.012 |
+
+Priced at API rates, the same tokens on Opus would have cost $4.63 (checks) and $3.17 (plan) instead of $0.39 and $0.65:
+a 92% and 79% saving, as an upper bound, since a frontier model would likely take fewer steps. The trade-off is time:
+checked tasks take about twice as long because the local model now runs the judge's falsification tests.
+Full tables: `research/frontier-eval/compare-hard.md`.

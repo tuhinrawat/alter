@@ -54,4 +54,5 @@ __pycache__/
 !/research/frontier-eval/tasks-hard/
 !/research/frontier-eval/report.md
 !/research/frontier-eval/report-hard.md
+!/research/frontier-eval/compare-hard.md
 !/research/frontier-eval/FINDINGS-hard-eval-savings-learning.md
