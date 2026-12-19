@@ -20,7 +20,11 @@
                   full: ["Full", "Also plans hard tasks and checks risky actions."]};
   const PROVIDERS = {openrouter: ["OpenRouter", "One key, many models; billed per token by OpenRouter."],
                      anthropic: ["Claude API", "Your Anthropic API key; billed per token by Anthropic."],
-                     claude_cli: ["Claude plan", "Your Claude subscription through the Claude Code CLI; no per-token charge here."]};
+                     claude_cli: ["Claude plan", "Your Claude subscription through the Claude Code CLI; no per-token charge here."],
+                     openai: ["OpenAI API", "GPT models; billed per token by OpenAI."],
+                     gemini: ["Gemini API", "Google's Gemini models with an AI Studio key."],
+                     custom: ["Other API", "Any OpenAI-compatible API."],
+                     gemini_cli: ["Gemini plan", "Your Google plan through the Gemini CLI; no per-token charge here."]};
   let st = null, models = {}, logRows = [], pool = null, learnData = null;
 
   const pane = W.StrataSidebar.register({id: "frontier", icon: "◍", title: "Frontier", mount(el) {
@@ -46,20 +50,55 @@
     let opts = list.filter((m) => !/(:free|:extended)$/.test(m.id) || m.id === current);
     if (prov === "openrouter") opts = opts.filter((m) => m.id === current || /^(anthropic|openai|google|deepseek|qwen|x-ai|mistralai|meta-llama|moonshotai)\//.test(m.id));
     if (!opts.some((m) => m.id === current)) opts.unshift({id: current, name: current, in: null, out: null});
-    return opts.map((m) => `<option value="${E(m.id)}"${m.id === current ? " selected" : ""}>${E(m.id)}${m.in != null && prov !== "claude_cli" ? ` · $${m.in}/$${m.out} per M` : ""}</option>`).join("");
+    return opts.map((m) => `<option value="${E(m.id)}"${m.id === current ? " selected" : ""}>${E(m.id || "Pick a model…")}${m.in != null && prov !== "claude_cli" ? ` · $${m.in}/$${m.out} per M` : ""}</option>`).join("");
   }
   function bar(label, used, limit) {
     const pct = limit ? Math.min(100, (100 * used) / limit) : 0;
     return `<div class="rt-meter"><div class="rt-meter__top"><span>${E(label)}</span><span>${money(used)} of <input class="rt-f__budget" data-budget="${label.toLowerCase().split(" ")[0]}" type="number" min="0" step="0.5" value="${limit}"></span></div>
       <div class="rt-meter__bar"><div style="width:${pct.toFixed(1)}%" class="${pct >= 90 ? "rt-meter--warn" : ""}"></div></div></div>`;
   }
+  function providersHtml(s) {
+    const provs = st.providers || [];
+    const order = (st.chain || []).concat(provs.map((x) => x.id).filter((id) => !(st.chain || []).includes(id)));
+    return order.map((id) => provs.find((x) => x.id === id)).filter(Boolean).map((x) => {
+      const prim = x.id === s.provider, rest = x.resting;
+      const badge = rest ? `<span class="rt-pv__b rt-pv__b--bad">Resting: ${E(rest.why)} · until ${new Date(rest.until * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</span>`
+        : x.disabled ? `<span class="rt-pv__b">Off</span>` : x.ready ? `<span class="rt-pv__b rt-pv__b--ok">${prim ? "Primary · ready" : "Ready"}</span>`
+        : `<span class="rt-pv__b rt-pv__b--warn">${E(x.why === "no key" ? "No key yet" : x.why === "not installed" ? "Not installed" : x.why)}</span>`;
+      const body = x.kind === "key" ? (x.id === "custom" ? customHtml(s) : "") + keyBlock(x.id)
+        : x.installed ? `<div class="rt-f__note">Found on this PC.${x.id === "claude_cli" ? " Signed out? Run: claude auth login" : " Signed out? Run: gemini (then sign in with Google)"}</div>`
+        : `<div class="rt-f__note">Install: <code>${E(x.install || "")}</code></div>`;
+      const mods = (x.ready || (x.kind === "key" && st.keys[x.id] && st.keys[x.id].set) || x.installed) && x.id !== s.provider ? `
+        <div class="rt-pv__models"><label>Judge <select class="rt-f__sel" data-pmodel="${x.id}" data-role="judge">${modelOptions(x.id, x.models.judge)}</select></label>
+          <label>Checker <select class="rt-f__sel" data-pmodel="${x.id}" data-role="checker">${modelOptions(x.id, x.models.checker)}</select></label>
+          ${models[x.id] ? "" : `<button type="button" class="rt-f__btn" data-pmodels="${x.id}">Load its models</button>`}</div>` : "";
+      return `<details class="rt-pv${prim ? " rt-pv--prim" : ""}"${!x.ready && !prim ? "" : " open"}><summary><b>${E(x.label)}</b>${badge}</summary>
+        <div class="rt-f__note">${E(x.note)}${x.help ? ` <a href="${E(x.help)}" target="_blank" rel="noopener">Get a key</a>` : ""}</div>
+        ${body}${mods}
+        <div class="rt-pv__acts">
+          ${!prim && x.ready ? `<button type="button" class="rt-f__btn" data-pprimary="${x.id}">Make primary</button>` : ""}
+          <button type="button" class="rt-f__btn" data-pmove="${x.id}" data-dir="-1" title="Earlier in the order">↑</button>
+          <button type="button" class="rt-f__btn" data-pmove="${x.id}" data-dir="1" title="Later in the order">↓</button>
+          <button type="button" class="rt-f__btn" data-poff="${x.id}">${x.disabled ? "Turn on" : "Turn off"}</button>
+          ${x.ready ? `<button type="button" class="rt-f__btn" data-ptest="${x.id}">Test</button>` : ""}
+          ${rest ? `<button type="button" class="rt-f__btn" data-prest="${x.id}">Try now</button>` : ""}
+          <span class="rt-f__note" data-ptest-out="${x.id}"></span></div></details>`;
+    }).join("");
+  }
+  function customHtml(s) {
+    const c = s.custom || {};
+    return `<div class="rt-pv__custom"><input class="st-input" data-custom="name" placeholder="Name (e.g. DeepSeek)" value="${E(c.name || "")}">
+      <input class="st-input" data-custom="base" placeholder="https://api.deepseek.com/v1" value="${E(c.base || "")}" spellcheck="false">
+      <label>$ per million tokens in <input class="rt-f__budget" type="number" step="0.01" min="0" data-custom="in" value="${c.in || 0}"></label>
+      <label>out <input class="rt-f__budget" type="number" step="0.01" min="0" data-custom="out" value="${c.out || 0}"></label></div>`;
+  }
   function keyBlock(prov) {
-    const k = st.keys[prov];
+    const k = st.keys[prov] || {set: false};
     return k.set ? `<div class="rt-sbrow"><span class="rt-sbrow__main"><b>Key saved</b><span>ends in …${E(k.last4)} · in Windows Credential Manager</span></span>
         <button type="button" class="rt-f__btn" data-key-remove="${prov}">Remove</button></div>`
-      : `<div class="rt-f__keyrow"><input type="password" class="st-input" autocomplete="off" spellcheck="false" data-key-input="${prov}" placeholder="Paste your ${prov === "openrouter" ? "OpenRouter" : "Claude API"} key">
+      : `<div class="rt-f__keyrow"><input type="password" class="st-input" autocomplete="off" spellcheck="false" data-key-input="${prov}" placeholder="Paste your ${E((PROVIDERS[prov] || [prov])[0])} key">
         <button type="button" class="rt-f__btn rt-f__btn--main" data-key-save="${prov}">Save</button></div>
-        <div class="rt-f__note">${prov === "openrouter" ? 'Create one at openrouter.ai → Keys.' : 'Create one at console.anthropic.com → API keys.'} It is stored in Windows Credential Manager and never shown again.</div>`;
+        <div class="rt-f__note">It is stored in Windows Credential Manager and never shown again.</div>`;
   }
   const DIFF = ["easy", "medium", "hard"];
   function poolHtml(prov) {
@@ -82,14 +121,17 @@
   }
   function draw(proj) {
     const s = st.settings, sp = st.spend, prov = s.provider, m = s.models[prov];
-    const ready = prov === "claude_cli" ? st.claude_cli.installed : st.keys[prov].set;
+    const pinfo = (st.providers || []).find((x) => x.id === prov) || {};
+    const ready = !!pinfo.ready;
     let html = `<div class="rt-sb__sec">Level</div>
       <select class="rt-f__sel" data-set="level">${Object.entries(LEVELS).map(([k, v]) => `<option value="${k}"${k === s.level ? " selected" : ""}>${v[0]}</option>`).join("")}</select>
       <div class="rt-f__note">${E(LEVELS[s.level][1])}</div>
-      <div class="rt-sb__sec">Provider</div>
-      <select class="rt-f__sel" data-set="provider">${Object.entries(PROVIDERS).map(([k, v]) => `<option value="${k}"${k === prov ? " selected" : ""}>${v[0]}</option>`).join("")}</select>
-      <div class="rt-f__note">${E(PROVIDERS[prov][1])}</div>
-      ${prov === "claude_cli" ? `<div class="rt-sbrow"><span class="rt-sbrow__main"><b>${st.claude_cli.installed ? "Claude Code CLI found" : "Claude Code CLI not found"}</b><span>Sign in once with: claude auth login</span></span></div>` : keyBlock(prov)}
+      <div class="rt-sb__sec">Providers</div>
+      <div class="rt-f__note">Add every key or subscription you have. Alter uses the first one; if it runs out of credit, refuses its
+        key, hits a rate or plan limit or is down, it rests for a while and the same request goes to the next one.</div>
+      <label class="rt-f__chk"><input type="checkbox" data-set="failover"${s.failover !== false ? " checked" : ""}> Switch to the next provider automatically when one fails</label>
+      <div class="rt-f__note">Order now: ${(st.chain || []).map((c, i) => `${i + 1}. ${E((PROVIDERS[c] || [c])[0])}`).join(" → ") || "nothing is set up yet"}</div>
+      ${providersHtml(s)}
       <div class="rt-sb__sec">Models</div>
       ${poolHtml(prov)}
       <label class="rt-f__lab">Checker <span>quick, cheap checks</span></label><select class="rt-f__sel" data-model="checker">${modelOptions(prov, m.checker)}</select>`;
@@ -163,8 +205,15 @@
   async function onChange(e) {
     const t = e.target;
     if (t.dataset.set === "level" || t.dataset.set === "provider") return saveSettings({[t.dataset.set]: t.value});
+    if (t.dataset.set === "failover") return saveSettings({failover: t.checked});
     if (t.dataset.set) return saveSettings({[t.dataset.set]: t.checked});
     if (t.dataset.model) return saveSettings({models: {[st.settings.provider]: {[t.dataset.model]: t.value}}});
+    if (t.dataset.pmodel) return saveSettings({models: {[t.dataset.pmodel]: {...(st.settings.models[t.dataset.pmodel] || {}), [t.dataset.role]: t.value}}});
+    if (t.dataset.custom) {
+      const c = {...(st.settings.custom || {})};
+      c[t.dataset.custom] = t.type === "number" ? parseFloat(t.value) || 0 : t.value.trim();
+      return saveSettings({custom: c});
+    }
     if (t.hasAttribute("data-pool-routing")) return savePool(pool.pool, t.value);
     if (t.dataset.budget) { const v = parseFloat(t.value); if (v >= 0) return saveSettings({budgets: {[t.dataset.budget]: v}}); }
     if (t.hasAttribute("data-project-allow") || t.hasAttribute("data-project-exclude")) {
@@ -208,6 +257,37 @@
       const m = pane.el.querySelector("[data-pool-new]").value;
       if (!m || pool.pool.some((p) => p.model === m)) return;
       return savePool([...pool.pool, {model: m, for: ["medium"]}]);
+    }
+    if (t.dataset.pmodels) {
+      try { models[t.dataset.pmodels] = (await api("/frontier/models?provider=" + t.dataset.pmodels)).models; draw(W.StrataCode && W.StrataCode.project && W.StrataCode.project()); }
+      catch (err) { say("warn", "Could not list its models", err.message); }
+      return;
+    }
+    if (t.dataset.pprimary) return saveSettings({provider: t.dataset.pprimary});
+    if (t.dataset.poff) {
+      const off = new Set(st.settings.disabled || []);
+      off.has(t.dataset.poff) ? off.delete(t.dataset.poff) : off.add(t.dataset.poff);
+      return saveSettings({disabled: [...off]});
+    }
+    if (t.dataset.pmove) {
+      const ids = (st.providers || []).map((x) => x.id), cur = (st.settings.chain || []).filter((x) => ids.includes(x));
+      const order = cur.concat(ids.filter((x) => !cur.includes(x)));
+      const i = order.indexOf(t.dataset.pmove), j = i + +t.dataset.dir;
+      if (j < 0 || j >= order.length) return;
+      [order[i], order[j]] = [order[j], order[i]];
+      return saveSettings({chain: order});
+    }
+    if (t.dataset.prest) { await api("/frontier/provider-rest", {provider: t.dataset.prest}); return load(); }
+    if (t.dataset.ptest) {
+      const out = pane.el.querySelector(`[data-ptest-out="${t.dataset.ptest}"]`);
+      t.disabled = true; out.textContent = "Asking…";
+      try {
+        const r = await api("/frontier/provider-test", {provider: t.dataset.ptest});
+        out.textContent = r.ok ? `Works: ${r.model}, ${r.secs} s, ${money(r.cost || 0)}` : `Failed${r.reason ? " (" + r.reason + ")" : ""}: ${r.error}`;
+        out.className = "rt-f__note " + (r.ok ? "rt-f__ok" : "rt-f__bad");
+      } catch (err) { out.textContent = "Failed: " + err.message; }
+      t.disabled = false;
+      return;
     }
     if (t.dataset.keySave) {
       const inp = pane.el.querySelector(`[data-key-input="${t.dataset.keySave}"]`);

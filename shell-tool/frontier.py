@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 
 import frontier_keys as K
+import providers as P
 
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
@@ -41,7 +42,15 @@ DEFAULTS = {
         "openrouter": {"judge": "anthropic/claude-opus-5.5", "checker": "anthropic/claude-haiku-5.5"},
         "anthropic": {"judge": "claude-opus-5-5", "checker": "claude-haiku-5-5"},
         "claude_cli": {"judge": "opus", "checker": "haiku"},
+        "openai": {"judge": "", "checker": ""},
+        "gemini": {"judge": "", "checker": ""},
+        "custom": {"judge": "", "checker": ""},
+        "gemini_cli": {"judge": "", "checker": ""},
     },
+    "failover": True,                        # when a provider fails (credit, key, limits, down), try the next one
+    "chain": [],                             # your order of providers after the primary one (empty: the default order)
+    "disabled": [],                          # providers set up but not to be used
+    "custom": {"name": "", "base": "", "in": 0.0, "out": 0.0},   # an OpenAI-compatible API and its prices per million tokens
     "openrouter_no_data_collection": True,   # provider.data_collection = "deny"
     "openrouter_zdr": False,                 # provider.zdr = true (stricter, fewer providers)
     "chat_checks": True,                     # Chat-mode fact checks (M8): answers with checkable facts
@@ -88,14 +97,31 @@ def save_settings(new):
     cur = settings()
     if new.get("level") in ("off", "on_demand", "light", "full"):
         cur["level"] = new["level"]
-    if new.get("provider") in ("openrouter", "anthropic", "claude_cli"):
+    if new.get("provider") in P.REGISTRY:
         cur["provider"] = new["provider"]
+    if isinstance(new.get("failover"), bool):
+        cur["failover"] = new["failover"]
+    if isinstance(new.get("chain"), list):
+        cur["chain"] = [x for x in new["chain"] if x in P.REGISTRY][:10]
+    if isinstance(new.get("disabled"), list):
+        cur["disabled"] = [x for x in new["disabled"] if x in P.REGISTRY]
+    c = new.get("custom")
+    if isinstance(c, dict):
+        cc = cur.setdefault("custom", {"name": "", "base": "", "in": 0.0, "out": 0.0})
+        if isinstance(c.get("base"), str) and re.fullmatch(r"(https://[^\s]+|http://(127\.0\.0\.1|localhost)(:\d+)?(/[^\s]*)?)?", c["base"].strip()):
+            cc["base"] = c["base"].strip()
+        if isinstance(c.get("name"), str):
+            cc["name"] = c["name"].strip()[:40]
+        for k in ("in", "out"):
+            if isinstance(c.get(k), (int, float)) and 0 <= c[k] <= 1000:
+                cc[k] = float(c[k])
     for k in ("session", "day", "month"):
         v = (new.get("budgets") or {}).get(k)
         if isinstance(v, (int, float)) and 0 <= v <= 10000:
             cur["budgets"][k] = round(float(v), 2)
     for prov, tiers in (new.get("models") or {}).items():
-        if prov in cur["models"] and isinstance(tiers, dict):
+        if prov in P.REGISTRY and isinstance(tiers, dict):
+            cur["models"].setdefault(prov, {"judge": "", "checker": ""})
             for t in ("judge", "checker"):
                 if isinstance(tiers.get(t), str) and re.fullmatch(r"[\w./:-]{1,120}", tiers[t]):
                     cur["models"][prov][t] = tiers[t]
@@ -234,15 +260,30 @@ def openrouter_models():
     return out
 
 
-def price(provider, model):
-    if provider == "openrouter":
+def _catalog_price(or_id):
+    try:
         for m in openrouter_models():
-            if m["id"] == model:
+            if m["id"] == or_id:
                 return m["in"], m["out"]
-        return None
+    except OSError:
+        pass
+    return None
+
+
+def price(provider, model):
+    """(USD in, USD out) per million tokens; None when unknown (the call is then refused, so the budget stays honest)."""
+    if provider == "openrouter":
+        return _catalog_price(model)
     if provider == "anthropic":
         return ANTHROPIC_PRICES.get(model)
-    return (0.0, 0.0)                                         # Claude CLI: counts against your Claude plan, not dollars
+    if provider == "openai":                                  # list prices, as OpenRouter publishes them for the same model
+        return _catalog_price("openai/" + model)
+    if provider == "gemini":
+        return _catalog_price("google/" + re.sub(r"^models/", "", model))
+    if provider == "custom":
+        c = settings().get("custom") or {}
+        return float(c.get("in") or 0), float(c.get("out") or 0)
+    return (0.0, 0.0)                                         # the CLIs: they count against your plan, not dollars
 
 
 # How hard the judge thinks, per kind of call. Hidden reasoning is billed as output (5x the input price), and on routine
@@ -380,9 +421,31 @@ class Refused(Exception):
     """A call that the settings, the project or the budget do not allow (nothing was sent)."""
 
 
+PROVIDER_STATE = os.path.join(DIR, "provider_state.json")     # providers resting after a failure, and why
+
+
+def _ask(provider, model, sys_clean, clean, max_tokens, json_mode, tier, eff):
+    if provider == "openrouter":
+        return call_openrouter(model, sys_clean, clean, max_tokens, json_mode, eff)
+    if provider == "anthropic":
+        return call_anthropic(model, sys_clean, clean, max_tokens, json_mode, tier, eff)
+    if provider == "claude_cli":
+        return call_claude_cli(model, sys_clean, clean, max_tokens, json_mode)
+    if provider == "gemini_cli":
+        r = P.call_gemini_cli(model, sys_clean, clean)
+        return {**r, "cost": 0.0, "served_by": "gemini plan"}
+    base = (settings().get("custom") or {}).get("base") if provider == "custom" else P.REGISTRY[provider]["base"]
+    r = P.call_compat(base, K.get_key(provider), model, sys_clean, clean, max_tokens, json_mode, eff,
+                      newer_tokens=(provider == "openai"))
+    pr = price(provider, model) or (0.0, 0.0)
+    return {**r, "cost": r["in"] * pr[0] / 1e6 + r["out"] * pr[1] / 1e6, "served_by": provider}
+
+
 def call(purpose, user, system="", tier="judge", project=None, pdir=None, session=None, max_tokens=2000,
          json_mode=False, on_demand=False, model=None, effort=None):
-    """Ask the frontier model. Returns {id, text, cost, in, out, model, provider, removed}. Raises Refused or RuntimeError."""
+    """Ask the frontier model. Returns {id, text, cost, in, out, model, provider, removed, failover}. Raises Refused or
+    RuntimeError. Tries your providers in order: one that is out of credit, refuses its key, is rate limited, hits its plan
+    limit or is down rests for a while and the same request goes to the next (same model family when it has one)."""
     s = settings()
     level = s["level"]
     if level == "off":
@@ -391,48 +454,70 @@ def call(purpose, user, system="", tier="judge", project=None, pdir=None, sessio
         raise Refused("the frontier model only runs when you click (level: on demand)")
     if pdir is not None and not project_settings(pdir)["allowed"]:
         raise Refused("this project is not allowed to send code to a frontier model (Frontier panel)")
-    provider = s["provider"]
-    model = model or s["models"][provider][tier]
-    pr = price(provider, model)
-    if pr is None:
-        raise Refused(f"no price known for {model}; pick another model")
+    providers = P.chain(s, K, PROVIDER_STATE)
+    if not providers:
+        raise Refused("no frontier provider is set up (Frontier panel: add a key or a subscription)")
+    wanted = model or (s["models"].get(s["provider"]) or {}).get(tier) or P.DEFAULT_MODELS.get(s["provider"], {}).get(tier, "")
     clean, removed = scrub(user)
     sys_clean, removed2 = scrub(system or "")
     removed += removed2
-    est = len(clean + sys_clean) / 3.5 * pr[0] / 1e6 + max_tokens * pr[1] / 1e6
-    left = budget_left(session)
-    for k in ("session", "day", "month"):
-        if k == "session" and not session:
+    eff = effort or effort_for(purpose)
+    notes, tried = [], []
+    for prov in providers:
+        rest = P.resting(PROVIDER_STATE, prov)
+        if rest:
+            notes.append(f"{P.REGISTRY[prov]['label']}: {rest['why']} (resting)")
             continue
-        if est > left[k]:
-            raise Refused(f"this call (about ${est:.3f}) would go over the {k} budget (${left[k]:.2f} left)")
-    cid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-    sent = {"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model, "project": project,
-            "session": session, "system": sys_clean, "user": clean, "removed": removed, "estimate": round(est, 5)}
-    with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
-        json.dump(sent, f, indent=1)
-    log(f"frontier {purpose} via {provider}/{model}: {len(clean)} chars, {len(removed)} secret(s) removed, est ${est:.4f}")
-    t0 = time.time()
-    try:
-        if provider == "openrouter":
-            r = call_openrouter(model, sys_clean, clean, max_tokens, json_mode, effort or effort_for(purpose))
-        elif provider == "anthropic":
-            r = call_anthropic(model, sys_clean, clean, max_tokens, json_mode, tier, effort or effort_for(purpose))
-        else:
-            r = call_claude_cli(model, sys_clean, clean, max_tokens, json_mode)
-    except Exception as e:      # noqa: BLE001
-        _write_ledger({"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model,
-                       "project": project, "session": session, "cost": 0, "in": 0, "out": 0, "ok": False, "error": str(e)[:300]})
-        raise RuntimeError(str(e))
-    row = {"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model, "project": project,
-           "session": session, "cost": round(r["cost"], 6), "in": r["in"], "out": r["out"], "ok": True,
-           "secs": round(time.time() - t0, 1), "served_by": r.get("served_by", ""), "removed": len(removed),
-           "effort": effort or effort_for(purpose), "chars": len(clean) + len(sys_clean)}
-    _write_ledger(row)
-    sent["answer"] = r["text"][:50000]
-    with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
-        json.dump(sent, f, indent=1)
-    return {**row, "text": r["text"], "removed_kinds": removed}
+        m = wanted if prov == s["provider"] else P.translate(wanted, prov, tier, s)
+        if not m:
+            continue
+        pr = price(prov, m)
+        if pr is None:
+            notes.append(f"{P.REGISTRY[prov]['label']}: no price known for {m}")
+            continue
+        est = len(clean + sys_clean) / 3.5 * pr[0] / 1e6 + max_tokens * pr[1] / 1e6
+        left = budget_left(session)
+        for k in ("session", "day", "month"):
+            if k == "session" and not session:
+                continue
+            if est > left[k]:
+                raise Refused(f"this call (about ${est:.3f}) would go over the {k} budget (${left[k]:.2f} left)")
+        cid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        sent = {"id": cid, "time": time.time(), "purpose": purpose, "provider": prov, "model": m, "project": project,
+                "session": session, "system": sys_clean, "user": clean, "removed": removed, "estimate": round(est, 5),
+                "failover_from": tried[:]}
+        with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
+            json.dump(sent, f, indent=1)
+        log(f"frontier {purpose} via {prov}/{m}: {len(clean)} chars, {len(removed)} secret(s) removed, est ${est:.4f}"
+            + (f" (after {', '.join(tried)})" if tried else ""))
+        t0 = time.time()
+        try:
+            r = _ask(prov, m, sys_clean, clean, max_tokens, json_mode, tier, eff)
+        except Exception as e:      # noqa: BLE001
+            err = str(e)
+            _write_ledger({"id": cid, "time": time.time(), "purpose": purpose, "provider": prov, "model": m,
+                           "project": project, "session": session, "cost": 0, "in": 0, "out": 0, "ok": False, "error": err[:300]})
+            why = P.classify(err)
+            if why is None:                          # the request itself is the problem: another provider would fail too
+                raise RuntimeError(err)
+            secs, reason = why
+            if secs:
+                P.rest(PROVIDER_STATE, prov, secs, reason)
+            notes.append(f"{P.REGISTRY[prov]['label']}: {reason}")
+            tried.append(prov)
+            log(f"frontier {prov} failed ({reason}); trying the next provider")
+            continue
+        P.clear(PROVIDER_STATE, prov)
+        row = {"id": cid, "time": time.time(), "purpose": purpose, "provider": prov, "model": m, "project": project,
+               "session": session, "cost": round(r["cost"], 6), "in": r["in"], "out": r["out"], "ok": True,
+               "secs": round(time.time() - t0, 1), "served_by": r.get("served_by", ""), "removed": len(removed),
+               "effort": eff, "chars": len(clean) + len(sys_clean), "failover_from": tried}
+        _write_ledger(row)
+        sent["answer"] = r["text"][:50000]
+        with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
+            json.dump(sent, f, indent=1)
+        return {**row, "text": r["text"], "removed_kinds": removed, "failover": tried}
+    raise RuntimeError("no frontier provider could answer: " + "; ".join(notes))
 
 
 def _write_ledger(row):
@@ -445,9 +530,38 @@ def _write_ledger(row):
 def status(pdir=None):
     s = settings()
     cli = claude_cli()
-    return {"settings": s, "keys": {"openrouter": K.describe("openrouter"), "anthropic": K.describe("anthropic")},
+    provs = []
+    for pid in P.ORDER:
+        info = P.REGISTRY[pid]
+        ok, why = P.ready(pid, s, K)
+        provs.append({"id": pid, "label": info["label"], "kind": info["kind"], "note": info["note"], "help": info.get("help"),
+                      "install": info.get("install"), "ready": ok, "why": why, "resting": P.resting(PROVIDER_STATE, pid),
+                      "key": K.describe(pid) if info["kind"] == "key" else None,
+                      "installed": bool(P.cli_path("claude" if pid == "claude_cli" else "gemini")) if info["kind"] == "cli" else None,
+                      "models": s["models"].get(pid) or P.DEFAULT_MODELS[pid], "disabled": pid in (s.get("disabled") or [])})
+    return {"settings": s, "providers": provs, "chain": P.chain(s, K, PROVIDER_STATE),
+            "keys": {pid: K.describe(pid) for pid in P.REGISTRY if P.REGISTRY[pid]["kind"] == "key"},
             "claude_cli": {"installed": bool(cli)}, "spend": spend(), "left": budget_left(),
             "project": project_settings(pdir) if pdir else None, "prices": ANTHROPIC_PRICES}
+
+
+def test_provider(prov):
+    """A tiny call through one provider only (not the chain): does the key, model or subscription work?"""
+    s = settings()
+    ok, why = P.ready(prov, s, K)
+    if not ok:
+        return {"ok": False, "error": why}
+    m = (s["models"].get(prov) or {}).get("checker") or (s["models"].get(prov) or {}).get("judge") or P.DEFAULT_MODELS[prov]["checker"]
+    t0 = time.time()
+    try:
+        r = _ask(prov, m, "", "Reply with exactly: OK", 50, False, "checker", None)
+    except Exception as e:      # noqa: BLE001
+        why = P.classify(str(e))
+        return {"ok": False, "error": str(e)[:300], "reason": why[1] if why else None}
+    P.clear(PROVIDER_STATE, prov)
+    _write_ledger({"id": "t" + uuid.uuid4().hex[:8], "time": time.time(), "purpose": "connection test", "provider": prov, "model": m,
+                   "project": None, "session": None, "cost": round(r.get("cost", 0), 6), "in": r["in"], "out": r["out"], "ok": True})
+    return {"ok": True, "model": m, "answer": r["text"][:60], "secs": round(time.time() - t0, 1), "cost": r.get("cost", 0)}
 
 
 def learning():
@@ -507,6 +621,11 @@ def learning():
 
 
 def handle(method, path, one, body, pdir_of):
+    if path == "/frontier/provider-test" and method == "POST":
+        return 200, test_provider(str(body.get("provider") or ""))
+    if path == "/frontier/provider-rest" and method == "POST":           # "try it again now"
+        P.clear(PROVIDER_STATE, str(body.get("provider") or ""))
+        return 200, {"ok": True}
     if path == "/frontier/learning" and method == "GET":
         return 200, learning()
     if path == "/frontier/chat-lessons" and method == "GET":
@@ -543,8 +662,9 @@ def handle(method, path, one, body, pdir_of):
         return 200, {"settings": save_settings(body)}
     if path == "/frontier/key" and method == "POST":
         prov = body.get("provider")
-        if prov not in ("openrouter", "anthropic"):
+        if (P.REGISTRY.get(prov) or {}).get("kind") != "key":
             return 400, {"error": "unknown provider"}
+        P.clear(PROVIDER_STATE, prov)                       # a new key: try it again right away
         if body.get("delete"):
             K.delete_key(prov)
             log(f"frontier key removed: {prov}")
@@ -565,8 +685,28 @@ def handle(method, path, one, body, pdir_of):
         if prov == "anthropic":
             return 200, {"models": [{"id": k, "name": k, "in": v[0], "out": v[1]} for k, v in ANTHROPIC_PRICES.items()],
                          "note": "Claude API prices as of 2026-11; check anthropic.com/pricing"}
-        return 200, {"models": [{"id": m, "name": m, "in": 0, "out": 0} for m in ("opus", "sonnet", "haiku")],
-                     "note": "Uses your Claude plan through the Claude Code CLI; no per-token charge here"}
+        if prov == "claude_cli":
+            return 200, {"models": [{"id": m, "name": m, "in": 0, "out": 0} for m in ("opus", "sonnet", "haiku")],
+                         "note": "Uses your Claude plan through the Claude Code CLI; no per-token charge here"}
+        if prov == "gemini_cli":
+            try:
+                ids = sorted({m["id"].split("/", 1)[1] for m in openrouter_models() if m["id"].startswith("google/gemini")}, reverse=True)
+            except OSError:
+                ids = []
+            return 200, {"models": [{"id": m, "name": m, "in": 0, "out": 0} for m in ids],
+                         "note": "Uses your Google plan through the Gemini CLI; no per-token charge here"}
+        if prov in ("openai", "gemini", "custom"):
+            try:
+                ids = P.list_models(prov, settings(), K)
+            except Exception as e:      # noqa: BLE001
+                return 502, {"error": f"could not list the models: {e}"}
+            out = []
+            for m in ids:
+                pr = price(prov, m)
+                out.append({"id": m, "name": m, "in": pr[0] if pr else None, "out": pr[1] if pr else None})
+            return 200, {"models": out, "note": "Prices are list prices; models without a known price cannot be used (budgets)"
+                         if prov != "custom" else "Prices: the ones you entered for this API"}
+        return 400, {"error": "unknown provider"}
     if path == "/frontier/factcheck" and method == "POST":
         fid = str(body.get("id") or "")
         if not re.fullmatch(r"[\w-]{4,80}", fid):
@@ -639,7 +779,12 @@ EXPLORE = 0.12                                    # how often to try a judge tha
 def pool(s=None):
     s = s or settings()
     p = (s.get("judge_pools") or {}).get(s["provider"])
-    return p if p else DEFAULT_POOLS[s["provider"]]
+    if p:
+        return p
+    if s["provider"] in DEFAULT_POOLS:
+        return DEFAULT_POOLS[s["provider"]]
+    j = (s["models"].get(s["provider"]) or {}).get("judge")
+    return [{"model": j, "for": ["easy", "medium", "hard"]}] if j else []
 
 
 def save_pool(provider, items, routing=None):

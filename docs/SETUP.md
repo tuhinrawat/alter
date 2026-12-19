@@ -55,8 +55,13 @@ icons on the right edge (the sidebar). Ask "run `Get-Date` in the terminal": a R
 
 Open the **◍ Frontier** panel in the sidebar.
 
-1. **Provider:** OpenRouter (one key for many models), the Claude API, or the Claude CLI (uses your Claude
-   subscription and its hourly and weekly limits). Paste the key; it goes to Windows Credential Manager.
+1. **Providers:** add every key or subscription you have. Alter uses them in your order and switches automatically
+   when one is out of credit, refuses its key, hits a rate or plan limit, or is down; the failed one rests for a while.
+   - API keys (billed per token): OpenRouter, the Claude API, the OpenAI API, the Gemini API (AI Studio key), or any
+     OpenAI-compatible API such as DeepSeek, xAI, Mistral or Groq (give its address and prices).
+   - Subscriptions (no key; the plan's limits apply): Claude Pro or Max through the Claude Code CLI (`claude auth login`),
+     and a Google AI plan through the Gemini CLI (`npm install -g @google/gemini-cli`, then run `gemini` and sign in).
+   A ChatGPT or Gemini app subscription is not an API key. Keys go to Windows Credential Manager.
 2. **Level:**
    - *Off* - nothing is sent;
    - *On demand* - only when you click;
