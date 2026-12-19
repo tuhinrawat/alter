@@ -69,6 +69,67 @@ pays off:
 - **Per-project permission:** nothing from a project leaves the PC until you allow that project.
 - **Metrics:** the Frontier panel shows calls, cost and what the checks found.
 
+### A judge that challenges, not one that agrees
+
+A judge that only grades Qwen's answer can give false confidence, so every review is adversarial:
+
+1. **Derive first.** The judge works out the expected behaviour from the request before reading Qwen's summary.
+2. **Check the conclusion.** Is "done and correct" actually true?
+3. **Construct counterexamples.** Concrete inputs where the code fails. Only failing ones are reported.
+4. **Name invalidating assumptions.** What would have to be false for the change to be wrong.
+5. **Judge the evidence.** Are the tests and outputs sufficient?
+6. **Write falsification tests.** Checks that would fail if the change were wrong, even when the review passes.
+
+The falsification tests are what make a pass trustworthy. After a passing review, Qwen adds them to the project's tests
+and runs them on this PC, for free. A pass only stands if they pass too; if one fails, Qwen fixes the code. Fact checks
+challenge the same way: beyond each claim, the judge says whether the conclusion holds, which assumptions would break
+it, a counterexample, and what evidence is missing.
+
+### Compact messages
+
+Output costs 5× input, and hidden reasoning counts as output, so the protocol cuts both:
+
+- **Effort per call type.** Final checks and fact checks run at medium effort (high on hard tasks), re-checks at low,
+  plans and rescues at high. You can change these in the settings.
+- **Coded replies that list only problems.** A clean review can be just `{"v":"pass"}`. Issues, counterexamples and tests
+  are short arrays, and supported claims come back as numbers only.
+- **Number it locally, refer to it remotely.** Qwen numbers an answer's claims for free. Alter sends only the source
+  passages that mention each claim, not whole pages: about 50% less input. Test files are sent as their names and
+  assertions, diffs with one line of context, and re-checks only the changes since the last round.
+- **One round where possible.** Fixes, counterexamples and falsification tests arrive in the same reply.
+- **Measured:** a fact check fell from 4,956 in / 1,496 out ($0.025) to 3,902 in / 438 out ($0.012), while finding
+  more problems.
+
+### The learning loop
+
+The goal: Qwen gets better with every correction, and Alter calls the frontier model less over time.
+
+- **Cases.** Every intervention is kept with its outcome in `projects-data/frontier/cases.jsonl`: a check's issues, a
+  rescue hint, a fact check's corrections. Outcomes are fixed, helped, held (falsification tests passed), disputed or
+  not helpful. Secrets are scrubbed first.
+- **Lessons from every source.** Fixed review issues, rescue hints that led to passing tests, and bugs caught by
+  falsification tests become lesson candidates. A candidate turns active when the same kind of fix comes back.
+  Vague lessons are rejected.
+- **Shared lessons.** A lesson that turns up in a second project is promoted to every project.
+- **Chat lessons.** Fact-check corrections become rules for chat answers (for example, "confirm live prices with two
+  sources"). They're added to the chat's system note once they recur.
+- **Retirement.** Each lesson counts its uses and how often its mistake came back anyway.
+  - *Not working:* the mistake came back 3 times. Rephrase or delete the lesson.
+  - *Learned:* used 30 times with no repeat in 90 days. It leaves the prompt, which keeps the prompt short as Alter grows.
+- **Memory before money.** When Qwen is stuck, a past hint that helped on a similar problem is reused first, for free.
+  Alter pays for a new hint only if Qwen stays stuck.
+- **A gate that learns.** The "is a check worth it?" estimate blends with how often checks on that difficulty actually
+  found something real.
+- **Visible.** The Frontier panel's *Learning* section shows:
+  - cases and their outcomes;
+  - paid calls saved by memory;
+  - frontier calls per task by week (should fall over time);
+  - the gate's learned rates;
+  - message sizes per call type;
+  - shared and chat lessons, with on, off and delete.
+- **Training-ready.** *Download training data* exports the cases as chat-format JSONL pairs (what Qwen did, and what
+  fixed it), for fine-tuning a local model later.
+
 ### Fact checks (chat)
 
 When a chat answer contains checkable claims (prices, percentages, amounts, dates, or medical, legal or financial

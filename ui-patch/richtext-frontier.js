@@ -21,7 +21,7 @@
   const PROVIDERS = {openrouter: ["OpenRouter", "One key, many models; billed per token by OpenRouter."],
                      anthropic: ["Claude API", "Your Anthropic API key; billed per token by Anthropic."],
                      claude_cli: ["Claude plan", "Your Claude subscription through the Claude Code CLI; no per-token charge here."]};
-  let st = null, models = {}, logRows = [], pool = null;
+  let st = null, models = {}, logRows = [], pool = null, learnData = null;
 
   const pane = W.StrataSidebar.register({id: "frontier", icon: "◍", title: "Frontier", mount(el) {
     el.innerHTML = `<div data-f="body"><div class="rt-sb__empty">Loading…</div></div>`;
@@ -37,6 +37,7 @@
       if (!models[prov]) models[prov] = (await api("/frontier/models?provider=" + prov)).models;
       logRows = (await api("/frontier/log")).calls;
       pool = await api("/frontier/pool");
+      learnData = await api("/frontier/learning").catch(() => null);
     } catch (e) { pane.el.querySelector('[data-f="body"]').innerHTML = `<div class="rt-sb__empty">The terminal host is not reachable: ${E(e.message)}</div>`; return; }
     draw(proj);
   }
@@ -98,6 +99,7 @@
     html += `<div class="rt-sb__sec">Chat</div>
       <label class="rt-f__chk"><input type="checkbox" data-set="chat_checks"${s.chat_checks !== false ? " checked" : ""}> Fact-check chat answers that contain prices, numbers, dates, or medical, legal or financial claims</label>
       <div class="rt-f__note">Sends the question, the answer and the web pages Qwen read to the judge. Automatic on Light and Full; on On demand each answer gets a button instead.</div>`;
+    html += learningHtml(s);
     html += `<div class="rt-sb__sec">Budgets</div>${bar("Month", sp.month, s.budgets.month)}${bar("Day", sp.day, s.budgets.day)}
       <div class="rt-f__note">Each session may also spend up to <input class="rt-f__budget" data-budget="session" type="number" min="0" step="0.25" value="${s.budgets.session}"> before it stops asking. ${sp.calls_month} call(s) this month.</div>`;
     if (proj) {
@@ -120,6 +122,41 @@
     W.StrataSidebar.badge("frontier", 0);
     W.StrataSidebar.sub(`${money(sp.month)} this month · ${LEVELS[s.level][0]}`);
   }
+  function learningHtml(s) {
+    const L = learnData;
+    if (!L) return "";
+    const outs = L.by_outcome || {}, kinds = L.by_kind || {};
+    const gl = (L.global_lessons || []), cl = (L.chat_lessons || []);
+    const row = (l, kind) => `<div class="rt-learn__l${l.retired ? " rt-learn__l--off" : ""}"><span>${E(l.text)}</span>
+      <small>${l.retired ? E(l.retired_why || "retired") : l.active ? `in use${l.fired ? ` · used ${l.fired}×` : ""}${l.repeats ? ` · mistake came back ${l.repeats}×` : ""}${l.projects ? ` · from ${l.projects} projects` : ""}` : `candidate (${l.count || 1}×)`}</small>
+      <span class="rt-learn__acts">${l.active && !l.retired ? `<button type="button" class="rt-f__x" data-lesson-act="deactivate" data-kind="${kind}" data-id="${E(l.id)}" title="Stop using">⏸</button>`
+        : `<button type="button" class="rt-f__x" data-lesson-act="activate" data-kind="${kind}" data-id="${E(l.id)}" title="Use it">▶</button>`}
+        <button type="button" class="rt-f__x" data-lesson-act="delete" data-kind="${kind}" data-id="${E(l.id)}" title="Delete">✕</button></span></div>`;
+    const trend = L.trend || [];
+    const maxc = Math.max(0.01, ...trend.map((w) => w.calls_per_task));
+    return `<div class="rt-sb__sec">Learning</div>
+      <div class="rt-f__note">Every frontier correction is kept as a <b>case</b>. Fixes that keep coming back become <b>lessons</b> Qwen follows;
+        lessons that stop helping retire; past fixes are reused before paying again; and the check gate learns how often checks find something.</div>
+      <div class="rt-learn__stats">
+        <div><b>${L.cases}</b><span>cases</span></div>
+        <div><b>${(outs.fixed || 0) + (outs.helped || 0)}</b><span>fixed or helped</span></div>
+        <div><b>${outs.held || 0}</b><span>passes confirmed by tests</span></div>
+        <div><b>${L.reused_hints || 0}</b><span>paid calls saved by memory</span></div></div>
+      <div class="rt-f__note">${Object.entries(kinds).map(([k, n]) => `${n} ${E(k)}`).join(" · ") || "No cases yet."}</div>
+      <label class="rt-f__chk"><input type="checkbox" data-set="falsify"${L.falsify !== false ? " checked" : ""}> After a check passes, Qwen runs the judge's falsification tests (free, on this PC)</label>
+      <div class="rt-f__lab">Frontier calls per task, by week <span>should fall as Alter learns</span></div>
+      <div class="rt-learn__trend">${trend.length ? trend.map((w) => `<div title="${E(w.week)}: ${w.tasks} task(s), ${w.calls} call(s), $${w.cost}"><i style="height:${Math.max(4, 44 * w.calls_per_task / maxc)}px"></i><span>${w.calls_per_task}</span></div>`).join("") : `<span class="rt-f__note">No Code mode tasks yet.</span>`}</div>
+      <div class="rt-f__lab">When a check is worth it <span>learned from real results</span></div>
+      <div class="rt-f__note">${(L.calibration || []).map((c) => `${c.difficulty}: ${c.n} check(s), ${c.found} found something → ${Math.round(c.rate * 100)}%`).join(" · ")}</div>
+      <div class="rt-f__lab">Message sizes, last 30 days <span>average per call</span></div>
+      <div class="rt-f__note">${(L.per_purpose || []).filter((a) => a.purpose !== "connection test").map((a) => `${E(a.purpose)}: ${a.avg_in} in / ${a.avg_out} out · $${a.avg_cost}${a.effort ? ` · ${E(a.effort)} effort` : ""}`).join("<br>") || "No calls yet."}</div>
+      <div class="rt-f__lab">Lessons for every project <span>${gl.filter((l) => l.active && !l.retired).length} in use</span></div>
+      ${gl.length ? gl.slice(0, 12).map((l) => row(l, "global")).join("") : `<div class="rt-f__note">A project lesson that turns up in a second project is promoted here.</div>`}
+      <div class="rt-f__lab">Chat lessons <span>from fact checks</span></div>
+      ${cl.length ? cl.slice(0, 12).map((l) => row(l, "chat")).join("") : `<div class="rt-f__note">None yet: a correction that comes back twice becomes a rule for chat answers.</div>`}
+      <button type="button" class="rt-f__btn" data-export>Download training data (JSONL)</button>
+      <div class="rt-f__note">Pairs of what Qwen did and what fixed it, for teaching a local model later. Stays on this PC unless you share it.</div>`;
+  }
   async function saveSettings(patch) {
     try { await api("/frontier/settings", patch); await load(); } catch (e) { say("warn", "Could not save", e.message); }
   }
@@ -139,6 +176,22 @@
     }
   }
   async function onClick(e) {
+    const la = e.target.closest("[data-lesson-act]");
+    if (la) {
+      const path = la.dataset.kind === "chat" ? "/frontier/chat-lessons" : "/frontier/global-lessons";
+      try { await api(path, {action: la.dataset.lessonAct, id: la.dataset.id}); await load(); } catch (err) { say("warn", "Could not change the lesson", err.message); }
+      return;
+    }
+    if (e.target.closest("[data-export]")) {
+      try {
+        const d = await api("/frontier/export");
+        const blob = new Blob([(d.rows || []).map((r) => JSON.stringify(r)).join("\n") + "\n"], {type: "application/jsonl"});
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "alter-training-cases.jsonl"; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        say("ok", "Training data", `${(d.rows || []).length} example(s) saved to your downloads.`);
+      } catch (err) { say("warn", "Could not export", err.message); }
+      return;
+    }
     const t = e.target.closest("button");
     if (!t) return;
     if (t.dataset.poolToggle != null) {

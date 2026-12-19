@@ -733,3 +733,24 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .rt-msheet__seg { grid-column: 1 / -1; display: flex; gap: 4px; padding: 3px; border-radius: 12px; background: var(--st-surface-2); border: 1px solid var(--st-line-soft); }
 .rt-msheet__seg button { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--st-ink-muted); font: 600 15px var(--st-font); }
 .rt-msheet__seg button[aria-pressed="true"] { background: var(--st-accent); color: var(--st-accent-ink, #fff); }
+
+.rt-fc__chal { font-size: var(--st-fs-xs); padding: 6px 8px; margin: 2px 0 6px; border-radius: 6px; background: var(--st-surface-2); display: flex; flex-direction: column; gap: 3px; }
+.rt-fc__chal i { color: var(--st-ink-muted); font-style: normal; }
+
+.rt-fe__cx { font-size: var(--st-fs-xs); padding: 2px 0; }
+.rt-fe__cx code { font-size: 11px; }
+.rt-fe__ft { font: 400 11px/1.45 var(--st-font-mono); background: var(--st-code-bg); color: #e6edf3; padding: 6px 8px; border-radius: 6px; margin: 3px 0; white-space: pre-wrap; }
+
+/* Frontier panel: Learning */
+.rt-learn__stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 6px 0; }
+.rt-learn__stats div { display: flex; flex-direction: column; align-items: center; padding: 6px 2px; border-radius: 8px; background: var(--st-surface-2); }
+.rt-learn__stats b { font-size: 16px; }
+.rt-learn__stats span { font-size: 10.5px; color: var(--st-ink-muted); text-align: center; line-height: 1.2; }
+.rt-learn__trend { display: flex; align-items: flex-end; gap: 6px; height: 64px; padding: 4px 0; }
+.rt-learn__trend div { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; flex: 1; height: 100%; }
+.rt-learn__trend i { display: block; width: 100%; max-width: 22px; border-radius: 4px 4px 0 0; background: var(--st-accent); }
+.rt-learn__trend span { font-size: 10px; color: var(--st-ink-muted); }
+.rt-learn__l { display: grid; grid-template-columns: 1fr auto; gap: 2px 6px; padding: 5px 0; border-bottom: 1px solid var(--st-line-soft); font-size: var(--st-fs-xs); }
+.rt-learn__l small { grid-column: 1; color: var(--st-ink-muted); font-size: 10.5px; }
+.rt-learn__l--off span:first-child { text-decoration: line-through; color: var(--st-ink-muted); }
+.rt-learn__acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 2px; align-items: center; }

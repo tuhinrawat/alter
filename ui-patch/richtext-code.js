@@ -175,7 +175,8 @@
     } else if (e.kind === "handoff") {
       el.className = "rt-c rt-handoff";
       el.innerHTML = (e.plan ? `<div class="rt-handoff__head">↓ <b>Plan handed to Qwen</b> <span>${e.issues.length} step(s)</span></div>`
-        : e.rescue ? `<div class="rt-handoff__head">↓ <b>Hint for Qwen</b> <span>from the frontier model</span></div>`
+        : e.falsify ? `<div class="rt-handoff__head">↓ <b>Falsification tests for Qwen</b> <span>${e.issues.length} check(s) that would fail if the change were wrong</span></div>`
+        : e.rescue ? `<div class="rt-handoff__head">↓ <b>Hint for Qwen</b> <span>${e.memory ? "reused from Alter's memory (free)" : "from the frontier model"}</span></div>`
         : `<div class="rt-handoff__head">↓ <b>Handed to Qwen</b> <span>${e.issues.length} issue(s) · round ${e.round} of 2</span></div>`) +
         e.issues.map((i) => `<div class="rt-handoff__item">${e.rescue || e.plan ? (e.plan ? i.id + ". " : "") : `<span class="rt-sev rt-sev--${E(i.severity)}">${E(SEV[i.severity] || i.severity)}</span> `}${E(i.file ? i.file + ": " : "")}${E(i.text)}</div>`).join("");
     } else if (e.kind === "agent") {
@@ -206,6 +207,7 @@
   const SEV = {bug: "Bug", test_gap: "Test gap", risk: "Risk", style: "Style"};
   const FST = {waiting: ["live", "Waiting for Qwen to finish"], preparing: ["live", "Preparing"], reviewing: ["live", "Reviewing"],
                fixing: ["live", "Qwen is fixing"], pass: ["ok", "Passed"], needs_changes: ["warn", "Needs changes"],
+               falsifying: ["live", "Passed; running the reviewer's falsification tests"],
                decide: ["warn", "Needs your decision"], done: ["ok", "Done"], skipped: ["off", "Skipped"], not_run: ["off", "Not checked"],
                error: ["bad", "Failed"]};
   const tickers = new Map();
@@ -255,6 +257,10 @@
         ${(e.lessons || []).length ? `<div class="rt-fe__sec">Lessons</div>` + e.lessons.map((l) => `<div class="rt-fe__lesson"><span class="rt-fe__lchip">${l.active ? "Saved as lesson" : "Lesson candidate"}</span> ${E(l.text)}</div>`).join("") : ""}
         ${issuesAll.length ? `<div class="rt-fe__sec">Issues${e.round > 1 ? " (round " + e.round + ")" : ""}</div>` + issuesAll.map((i) => issueRow(i, e.status === "decide")).join("") : ""}
         ${disputed.length ? `<div class="rt-fe__sec">Qwen disagreed</div>` + disputed.map((i) => issueRow(i, true)).join("") : ""}
+        ${(e.counterexamples || []).length ? `<div class="rt-fe__sec">Counterexamples the judge built</div>` + e.counterexamples.map((c) =>
+          `<div class="rt-fe__cx"><code>${E(c.input)}</code> → expected <code>${E(c.expected)}</code>${c.actual ? `, but ${E(c.actual)}` : ""}</div>`).join("") : ""}
+        ${(e.assumptions || []).length ? `<div class="rt-fe__sec">Would be wrong if</div>` + e.assumptions.map((a) => `<div class="rt-fe__cx">${E(a)}</div>`).join("") : ""}
+        ${(e.falsify || []).length ? `<div class="rt-fe__sec">Falsification tests</div>` + e.falsify.map((t) => `<pre class="rt-fe__ft">${E(t)}</pre>`).join("") : ""}
         <div class="rt-fe__sec">Activity</div>
         <div class="rt-fe__log">${(e.log || []).map((l) => `<div><span>${new Date(l.t * 1000).toLocaleTimeString()}</span> <b>${E(l.who)}</b> ${E(l.text)}</div>`).join("") || "<div>Waiting…</div>"}</div>
         <div class="rt-fe__foot">${(e.sent || []).map((id, k) => `<button type="button" class="rt-code__btn" data-fe-sent="${E(id)}">See exactly what was sent${(e.sent || []).length > 1 ? " (" + (k + 1) + ")" : ""}</button>`).join(" ")}

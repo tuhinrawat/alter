@@ -9,6 +9,8 @@ Sessions are kept per project in <Alter>\\projects-data\\<id>\\sessions\\*.json 
 the copies of edited files (for Undo, Phase 2) beside them.
 """
 import hashlib
+import difflib
+import glob
 import json
 import os
 import re
@@ -899,6 +901,11 @@ def run(s, user_text):
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
         check_round, previous = 0, None
+        if user_text and not s.kind:
+            try:
+                lessons_fired(s.home)
+            except Exception as e:      # noqa: BLE001
+                H.log(f"lesson counts: {e!r}")
         tri = triage(s, user_text or task or "")
         s.last_tri = tri
         rs = {"seen": start_entry, "sigs": {}, "test_fail": 0, "calls": {}, "bad_json": 0, "idle": 0, "rescues": 0,
@@ -994,6 +1001,27 @@ def run(s, user_text):
                 if fe and fe.get("status") == "waiting":
                     s.upd(fe, status="skipped", now="Not checked: the task did not finish normally")
                 break
+            if fe and fe.get("falsify_round") and not fe.get("falsify_done"):   # the reviewer's falsification tests ran
+                fe["falsify_done"] = True
+                facts = run_facts(s, start_change, start_entry)
+                code_changed = [p for p, *_ in run_changes(s, fe["falsify_start"]).values() if not TEST_FILE_RX.search(p.replace("\\", "/"))]
+                if facts["tests_after_edit"] and not facts["tests_failed"]:
+                    if code_changed:
+                        s.upd(fe, status="pass", now=f"A falsification test caught a problem; Qwen fixed {', '.join(code_changed[:3])} and the tests pass")
+                        cid = fe.get("case") or F.record_case("check", project=s.home, session=s.id, model=fe.get("model"),
+                                                              task=(task or "")[:1500], finding=json.dumps({"falsify": fe.get("falsify")})[:3000])
+                        F.case_outcome(cid, "fixed", via="falsification tests")
+                        F.record_judging(type="outcome", fe=fe["id"], round=1, good=True, why="falsification test caught a bug")
+                        learn(s, {"problem": "A reviewer's falsification test failed: " + "; ".join(fe.get("falsify") or [])[:300],
+                                  "fix": "Changed " + ", ".join(code_changed[:3])}, f"falsification {fe['id']}")
+                    else:
+                        s.upd(fe, status="pass", now="Passed, and the reviewer's falsification tests pass too")
+                        F.case_outcome(fe.get("case"), "held")
+                    fe_log(s, fe, "Strata", "Falsification tests ran: " + ("found a bug, fixed" if code_changed else "all pass"))
+                else:
+                    s.upd(fe, status="decide", now="The reviewer's falsification tests fail or were not run after the last edit: your call")
+                    fe_log(s, fe, "Strata", "Falsification tests did not pass")
+                break
             if previous:                                # what Qwen said about the last round's issues
                 last = next((e.get("text", "") for e in reversed(s.entries) if e.get("kind") == "assistant" and e.get("text")), "")
                 for m in re.finditer(r"DISAGREE\s*#?(\d+)\s*[:\-]\s*(.+)", last, re.I):
@@ -1021,6 +1049,7 @@ def run(s, user_text):
                 for i in previous:
                     if i["state"] == "worked_on":           # the judge found something Qwen agreed was wrong: good call
                         F.record_judging(type="outcome", fe=fe["id"], round=i.get("round", 1), good=True, why="fixed by Qwen")
+                        F.case_outcome(fe.get("case"), "fixed")
                     if i["state"] == "worked_on" and (i.get("file"), i.get("problem", "")[:60]) not in again:
                         l = learn(s, i, f"final check {fe['id']}")
                         if l:
@@ -1028,11 +1057,26 @@ def run(s, user_text):
                             with lock:
                                 fe.setdefault("lessons", []).append({"id": l["id"], "text": l["text"], "active": l["active"]})
                 disputed = [i for i in previous if i["state"] == "disputed"]
+                if disputed and not any(i["state"] == "worked_on" for i in previous):
+                    F.case_outcome(fe.get("case"), "disputed")
                 if disputed:
                     with lock:
                         fe["disputed"] = disputed
             real = [i for i in v["issues"] if i["severity"] != "style"]
             if v["verdict"] == "pass" or not real:
+                if v.get("falsify") and not fe.get("falsify_round") and F.settings().get("falsify", True) and not s.stop:
+                    with lock:                          # verify the pass locally, for free: run the reviewer's falsification tests
+                        fe["falsify_round"], fe["falsify_start"] = True, len(s.changes)
+                    ask = ("[The frontier review passed. To make sure, here are falsification tests from the reviewer: checks that "
+                           "would FAIL if the change were wrong. Add them to the project's tests (an existing test file or a new "
+                           "one), run the tests, and reply briefly. If one fails, fix the code, not the test - unless the test "
+                           "itself is wrong; then write: WRONG TEST: <why>.]\n" + "\n".join(f"- {t}" for t in v["falsify"]))
+                    s.messages.append({"role": "user", "content": ask})
+                    s.add(kind="handoff", fe=fe["id"], round=check_round + 1, falsify=True,
+                          issues=[{"id": n + 1, "severity": "test_gap", "text": t, "file": ""} for n, t in enumerate(v["falsify"])])
+                    s.upd(fe, status="falsifying", now=f"Passed; Qwen is running {len(v['falsify'])} falsification test(s) to confirm")
+                    fe_log(s, fe, "Strata", "Handing the reviewer's falsification tests to Qwen")
+                    continue
                 if fe.get("disputed"):
                     s.upd(fe, status="decide", now=f"Check passed; {len(fe['disputed'])} point(s) Qwen disagreed with need your decision")
                 break
@@ -1044,7 +1088,12 @@ def run(s, user_text):
             ask = (f"[Review from the frontier model, round {check_round}. Fix these issues, run the tests again, then reply "
                    "briefly. If you disagree with an issue, do not change it; write a line: DISAGREE #<id>: <reason>.]\n" +
                    "\n".join(f"#{i['id']} [{i['severity']}] {i['file']}{':' + str(i['line']) if i.get('line') else ''} - "
-                             f"{i['problem']} Fix: {i['fix']}" for i in real))
+                             f"{i['problem']} Fix: {i['fix']}" for i in real) +
+                   ("\nCounterexamples the reviewer expects to fail:\n" + "\n".join(
+                       f"- {c['input']} -> expected {c['expected']}, but {c['actual']}" for c in v.get("counterexamples") or [])
+                    if v.get("counterexamples") else "") +
+                   ("\nAdd these falsification tests too (they must pass after your fix):\n" + "\n".join(f"- {t}" for t in v["falsify"])
+                    if v.get("falsify") else ""))
             s.messages.append({"role": "user", "content": ask})
             s.add(kind="handoff", fe=fe["id"], round=check_round, issues=[{"id": i["id"], "severity": i["severity"],
                   "text": i["problem"], "file": i["file"]} for i in real])
@@ -1445,15 +1494,27 @@ import frontier as F                                          # noqa: E402
 TEST_RX = re.compile(r"\b(pytest|unittest|jest|vitest|mocha|go test|cargo test|dotnet test|mvn\b.*test|gradle\b.*test|"
                      r"npm (run )?test|pnpm (run )?test|yarn test|phpunit|rspec|ctest|tox|nox)\b", re.I)
 REVIEW_SYSTEM = (
-    "You are the reviewer for a smaller local coding model (Qwen). Judge whether the change does what the user asked, "
-    "correctly and safely. Tests and tool output are evidence; trust them over assumptions, and say when evidence is missing. "
-    "Report only real problems: bugs, wrong behaviour, missing or weak tests for the change, risky or destructive changes, "
-    "security issues. Mark pure style or taste as severity 'style'. Do not invent requirements the user did not ask for. "
-    "Answer with JSON only, no prose around it, in this shape:\n"
-    '{"verdict": "pass" | "needs_changes", "summary": "one or two sentences", "confidence": "high" | "medium" | "low", '
-    '"issues": [{"id": 1, "severity": "bug" | "test_gap" | "risk" | "style", "file": "path", "line": 12, '
-    '"problem": "what is wrong", "fix": "what to change"}]}\n'
-    "Use needs_changes only for bug, test_gap or risk issues.")
+    "You review a change made by a smaller local coding model (Qwen). Challenge it independently; do not just agree.\n"
+    "Work in this order:\n"
+    "1. From the USER REQUEST alone, work out the expected behaviour, including edge cases, before reading Qwen's summary.\n"
+    "2. Read the diff and test evidence. Is the conclusion 'this is done and correct' actually true?\n"
+    "3. Try to break it: construct concrete counterexamples (inputs, states, orders of calls) where the code gives a wrong "
+    "result, crashes, or violates the request. Report in x ONLY the ones that fail; leave out scenarios you checked that hold.\n"
+    "4. Name assumptions that, if false, would make the change wrong (input format, environment, concurrency, callers).\n"
+    "5. Judge whether the tests and evidence are sufficient: what important case is untested?\n"
+    "6. Write falsification tests: up to 4 short checks that would FAIL if the change were wrong, in the project's test style "
+    "(e.g. assertEqual(f(x), y) or assertRaises). Include them even when you think the change is right.\n"
+    "New test files are shown only as their test names and assertions, on purpose: judge test coverage from those, and do not "
+    "report that you cannot see a whole file. "
+    "Severity: bug (wrong behaviour), test (missing or weak test), risk (unsafe or destructive), style (taste only). Do not "
+    "invent requirements. Trust evidence over assumptions. Be terse: no praise, no restating the task.\n"
+    "Answer with JSON only:\n"
+    '{"v":"pass|fix","c":"high|med|low",'
+    '"i":[["bug|test|risk|style","file:line","what is wrong","what to change"]],'
+    '"x":[["input or scenario","expected","what the code does instead"]],'
+    '"a":["assumption that would invalidate it"],'
+    '"t":["one falsification test line or small block"]}\n'
+    "Use \"fix\" only when there is a bug, test or risk issue. Empty lists may be left out.")
 
 
 def check_ready(s):
@@ -1488,8 +1549,25 @@ def run_changes(s, start):
     return out
 
 
-def evidence(s, start_change, start_entry, round_no, previous):
-    files = run_changes(s, start_change)
+TEST_LINE_RX = re.compile(r"^\s*(def test|async def test|class \w*Test|it\(|test\(|describe\(|func Test|#\[test\])|assert|expect\(|should|"
+                          r"self\.assert|pytest\.raises|with self\.assertRaises", re.I)
+
+
+def compact_diff(path, old, new):
+    """A unified diff with 1 line of context; for test files only the test names and assertions that were added."""
+    if TEST_FILE_RX.search(path.replace("\\", "/")):
+        added = set(new.splitlines()) - set(old.splitlines())
+        keep = [ln.rstrip() for ln in new.splitlines() if ln in added and TEST_LINE_RX.search(ln)]
+        if keep:
+            return f"--- test file {path} (only its new test names and assertions):\n" + "\n".join(keep[:120])
+    d = difflib.unified_diff(old.splitlines(), new.splitlines(), f"a/{path}", f"b/{path}", lineterm="", n=1)
+    return "\n".join(d)
+
+
+def evidence(s, start_change, start_entry, round_no, previous, since_change=None):
+    """What the judge gets, kept small: compact diffs (or, on a re-check, only what changed since the last round), the last
+    test run, Qwen's last message, the project rules. Output is the expensive part; input is trimmed where it adds nothing."""
+    files = run_changes(s, since_change if since_change is not None else start_change)
     excl = F.project_settings(pdir(s.home))["exclude"]
     parts, size = [], 0
     for full, (path, old, created) in files.items():
@@ -1500,7 +1578,7 @@ def evidence(s, start_change, start_entry, round_no, previous):
             new = open(full, encoding="utf-8").read() if os.path.exists(full) else ""
         except OSError:
             new = ""
-        d = T.diff_text(path, old, new) or f"(no textual difference in {path})"
+        d = compact_diff(path, old, new) or f"(no textual difference in {path})"
         if size + len(d) > 40000:
             parts.append(f"--- {path}: diff left out (the change is too large to send whole)")
             continue
@@ -1514,7 +1592,7 @@ def evidence(s, start_change, start_entry, round_no, previous):
     if tests:
         i, e = tests[-1]
         when = "after the last edit" if i > last_edit else "BEFORE the last edit (not re-run since)"
-        test_txt = f"Last test command ({when}): {e['args'].get('command')}\nStatus: {e.get('status')}\nOutput:\n{str(e.get('result', ''))[-3000:]}"
+        test_txt = f"Last test command ({when}): {e['args'].get('command')}\nStatus: {e.get('status')}\nOutput (end):\n{str(e.get('result', ''))[-1800:]}"
     else:
         test_txt = "No test command was run in this task."
     if getattr(s, "plan", None) and s.plan.get("tests"):
@@ -1523,32 +1601,48 @@ def evidence(s, start_change, start_entry, round_no, previous):
                                                    if s.plan.get("edited") else ""))
     final = next((e.get("text", "") for e in reversed(run_entries) if e.get("kind") == "assistant" and e.get("text")), "")
     name, instr = T.instructions(s.root)
+    label = ("CHANGES SINCE THE LAST REVIEW ROUND (the rest was reviewed already)" if since_change is not None
+             else "CHANGES (unified diff, 1 line of context)")
     pack = [f"PROJECT: {os.path.basename(s.home)}", "USER REQUEST(S):\n" + "\n---\n".join(a[:3000] for a in asks[-4:]),
-            "CHANGES (unified diff):\n" + ("\n".join(parts) or "(none)"), "TESTS:\n" + test_txt,
-            "QWEN'S FINAL MESSAGE:\n" + final[:3000]]
+            label + ":\n" + ("\n".join(parts) or "(none)"), "TESTS:\n" + test_txt,
+            "QWEN'S FINAL MESSAGE:\n" + final[:1500]]
     if instr:
         pack.append(f"PROJECT RULES ({name}):\n{instr[:4000]}")
     if previous:
-        pack.append(f"THIS IS RE-CHECK ROUND {round_no}. Issues from the previous round, which Qwen was asked to fix:\n" +
+        pack.append(f"THIS IS RE-CHECK ROUND {round_no}. Say for each previous issue whether it is fixed; report new problems only "
+                    "if the new changes cause them. Previous issues (by number):\n" +
                     "\n".join(f"#{i['id']} [{i['severity']}] {i.get('file', '')}:{i.get('line', '')} {i['problem']}" for i in previous))
     return "\n\n".join(pack), len(files)
 
 
 def parse_verdict(text):
-    t = text.strip()
-    m = re.search(r"\{[\s\S]*\}", t)
-    d = json.loads(m.group(0) if m else t)
+    d = F.loads_lenient(text)
     issues = []
-    for n, i in enumerate(d.get("issues") or [], 1):
-        if not isinstance(i, dict):
-            continue
-        sev = i.get("severity") if i.get("severity") in ("bug", "test_gap", "risk", "style") else "risk"
-        issues.append({"id": int(i.get("id") or n), "severity": sev, "file": str(i.get("file") or "")[:200],
-                       "line": i.get("line"), "problem": str(i.get("problem") or "")[:800], "fix": str(i.get("fix") or "")[:800],
-                       "state": "open"})
-    verdict = d.get("verdict") if d.get("verdict") in ("pass", "needs_changes") else ("needs_changes" if any(
-        i["severity"] != "style" for i in issues) else "pass")
-    return {"verdict": verdict, "summary": str(d.get("summary") or "")[:600], "confidence": d.get("confidence") or "", "issues": issues}
+    sevmap = {"bug": "bug", "test": "test_gap", "test_gap": "test_gap", "risk": "risk", "style": "style"}
+    for n, i in enumerate(d.get("i") or d.get("issues") or [], 1):
+        if isinstance(i, list) and len(i) >= 3:
+            loc = str(i[1] if len(i) > 1 else "")
+            f, _, ln = loc.rpartition(":") if re.search(r":\d+$", loc) else (loc, "", "")
+            issues.append({"id": n, "severity": sevmap.get(str(i[0]), "risk"), "file": f[:200], "line": int(ln) if ln.isdigit() else None,
+                           "problem": str(i[2])[:800], "fix": str(i[3] if len(i) > 3 else "")[:800], "state": "open"})
+        elif isinstance(i, dict):
+            sev = sevmap.get(i.get("severity"), "risk")
+            issues.append({"id": int(i.get("id") or n), "severity": sev, "file": str(i.get("file") or "")[:200],
+                           "line": i.get("line"), "problem": str(i.get("problem") or "")[:800], "fix": str(i.get("fix") or "")[:800],
+                           "state": "open"})
+    raw_v = d.get("v") or d.get("verdict")
+    verdict = {"pass": "pass", "fix": "needs_changes", "needs_changes": "needs_changes"}.get(raw_v) or \
+        ("needs_changes" if any(i["severity"] != "style" for i in issues) else "pass")
+    counter = [{"input": str(x[0])[:300], "expected": str(x[1] if len(x) > 1 else "")[:300], "actual": str(x[2] if len(x) > 2 else "")[:300]}
+               for x in (d.get("x") or []) if isinstance(x, list) and x][:4]
+    assume = [str(x)[:300] for x in (d.get("a") or [])][:3]
+    tests = [str(x)[:600] for x in (d.get("t") or [])][:4]
+    conf = {"med": "medium"}.get(d.get("c"), d.get("c") or d.get("confidence") or "")
+    real = [i for i in issues if i["severity"] != "style"]
+    summary = str(d.get("summary") or "") or (f"{len(real)} issue(s)" if real else "No problems found") + \
+        (f"; {len(counter)} counterexample(s)" if counter else "") + (f"; {len(tests)} falsification test(s) proposed" if tests else "")
+    return {"verdict": verdict, "summary": summary[:600], "confidence": conf, "issues": issues,
+            "counterexamples": counter, "assumptions": assume, "falsify": tests}
 
 
 def fe_log(s, fe, who, text):
@@ -1566,7 +1660,10 @@ def final_check(s, fe, round_no, start_change, start_entry, previous=None, on_de
         return None
     s.upd(fe, status="preparing", round=round_no)
     fe_log(s, fe, "Qwen", f"Packing the evidence: request, {len(files)} changed file(s), tests, Qwen's summary")
-    pack, n = evidence(s, start_change, start_entry, round_no, previous)
+    since = fe.get("prev_change") if round_no > 1 and fe.get("prev_change") is not None else None
+    pack, n = evidence(s, start_change, start_entry, round_no, previous, since_change=since)
+    if since is not None:
+        fe_log(s, fe, "Qwen", "Re-check: sending only what changed since the last round")
     st = F.settings()
     diff = (getattr(s, "last_tri", None) or {}).get("difficulty", "medium")
     if round_no > 1 and fe.get("model"):
@@ -1578,8 +1675,9 @@ def final_check(s, fe, round_no, start_change, start_entry, previous=None, on_de
     fe_log(s, fe, "Strata", f"Sending to {model}" + (" (re-check)" if round_no > 1 else ""))
     s.phase = "frontier check" + (f", round {round_no}" if round_no > 1 else "")
     try:
-        r = F.call("final check" if round_no == 1 else f"re-check {round_no}", pack, system=REVIEW_SYSTEM, tier="judge",
-                   project=s.home, pdir=pdir(s.home), session=s.id, max_tokens=3000, json_mode=True, on_demand=on_demand, model=model)
+        purpose = "final check" if round_no == 1 else f"re-check {round_no}"
+        r = F.call(purpose, pack, system=REVIEW_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+                   max_tokens=8000, json_mode=True, on_demand=on_demand, model=model, effort=F.effort_for(purpose, diff))
     except F.Refused as e:
         s.upd(fe, status="not_run", now=f"Not checked: {e}")
         return None
@@ -1605,10 +1703,23 @@ def final_check(s, fe, round_no, start_change, start_entry, previous=None, on_de
                      risk=(getattr(s, "last_tri", None) or {}).get("risk"), purpose="final check", verdict=v["verdict"],
                      issues=len([i for i in v["issues"] if i["severity"] != "style"]), cost=r["cost"],
                      project=s.home)
+    real = [i for i in v["issues"] if i["severity"] != "style"]
     with lock:
         fe.setdefault("rounds", []).append({"round": round_no, **v, "cost": r["cost"]})
         fe["verdict"], fe["summary"], fe["issues"] = v["verdict"], v["summary"], v["issues"]
-    real = [i for i in v["issues"] if i["severity"] != "style"]
+        fe["counterexamples"], fe["assumptions"], fe["falsify"] = v["counterexamples"], v["assumptions"], v["falsify"]
+        fe["prev_change"] = len(s.changes)
+    if round_no == 1 and real:
+        try:
+            lessons_repeat(s.home, real)
+        except Exception as e:      # noqa: BLE001
+            H.log(f"lesson repeats: {e!r}")
+    if round_no == 1 and (real or v["counterexamples"]):          # the learning loop: remember what the judge caught
+        task = next((e.get("text", "") for e in s.entries[start_entry:] if e.get("kind") == "user"), "")
+        fe["case"] = F.record_case("check", project=s.home, session=s.id, difficulty=diff, model=model, cost=r["cost"],
+                                   task=task[:1500], attempt=pack.split("TESTS:", 1)[0][-4000:],
+                                   finding=json.dumps({"issues": [[i["severity"], i["file"], i["problem"], i["fix"]] for i in real],
+                                                       "counter": v["counterexamples"]})[:3000])
     fe_log(s, fe, model.split("/")[-1], "Passed" if v["verdict"] == "pass" else f"Found {len(real)} issue(s) to fix")
     s.upd(fe, status="pass" if v["verdict"] == "pass" else "needs_changes")
     return v
@@ -1696,19 +1807,26 @@ def check_worth_it(s, facts, tri):
     p += {"easy": 0, "medium": 0.1, "hard": 0.2}[tri["difficulty"]]
     p += 0.1 if facts["files"] > 3 else 0
     p += min(0.3, facts.get("code_lines", facts["changed_lines"]) / 300)
+    learned = ""
+    cal = F.check_calibration(tri["difficulty"])            # the learning loop: how often checks like this found something
+    if cal["n"] >= 3:
+        k = 6.0
+        p = (p * k + cal["rate"] * 2 * cal["n"]) / (k + cal["n"])      # rate x2: a found issue doubles as a real risk signal
+        learned = f"; learned from {cal['n']} earlier {tri['difficulty']} checks ({cal['found']} found something)"
     sp, b = F.spend(), F.settings()["budgets"]
     bar = 0.35 if b["month"] and sp["month"] > 0.7 * b["month"] else 0.2       # spend less as the month's budget runs low
     if p < bar:
-        return False, f"low chance of a mistake ({p:.2f} < {bar:.2f}): {facts['changed_lines']} lines, tests passed"
+        return False, f"low chance of a mistake ({p:.2f} < {bar:.2f}): {facts['changed_lines']} lines, tests passed{learned}"
     return True, f"chance of a mistake {p:.2f}: {facts['changed_lines']} lines in {facts['files']} file(s)" + \
-        ("" if facts["tests_after_edit"] else ", tests not run after the last edit") + (", tests failing" if facts["tests_failed"] else "")
+        ("" if facts["tests_after_edit"] else ", tests not run after the last edit") + (", tests failing" if facts["tests_failed"] else "") + learned
 
 
 # ---------------------------------------------------------------- M4: noticing when Qwen is stuck, and asking for a hint
 RESCUE_SYSTEM = (
-    "A smaller local coding model (Qwen) is stuck on a task. From the evidence, find the most likely cause and give it a "
-    "short, concrete hint it can act on. Do not write the whole solution; point to the fix (file, function, command). "
-    "Answer with JSON only: {\"diagnosis\": \"...\", \"hint\": \"...\", \"next_steps\": [\"...\", \"...\"]}")
+    "A smaller local coding model (Qwen) is stuck on a task. Diagnose independently: do not trust Qwen's own explanation "
+    "of the failure; check it against the error output and code. Give the most likely cause and a short, concrete hint it "
+    "can act on (file, function, command), not the whole solution. Be terse. "
+    "JSON only: {\"diagnosis\": \"...\", \"hint\": \"...\", \"next_steps\": [\"...\", \"...\"]}")
 
 
 def err_sig(text):
@@ -1750,6 +1868,14 @@ def maybe_rescue(s, rs, start_entry):
                     reason = "the tests still fail after 3 tries"
             elif e.get("status") == "done":
                 rs["test_fail"], progress = 0, True
+                if rs.get("rescue_case") and not rs.get("rescue_ok"):     # the hint was followed by passing tests
+                    rs["rescue_ok"] = True
+                    F.case_outcome(rs["rescue_case"], "helped")
+                    if rs.get("rescue_issue"):
+                        try:
+                            learn(s, rs["rescue_issue"], f"rescue {rs['rescue_case']}")
+                        except Exception as ex:      # noqa: BLE001
+                            H.log(f"rescue lesson: {ex!r}")
         if e.get("name") in ("edit_file", "write_file") and e.get("status") == "done":
             progress = True
     rs["idle"] = 0 if progress else rs["idle"] + len(new)
@@ -1761,6 +1887,24 @@ def maybe_rescue(s, rs, start_entry):
     if not st:
         decide_log(s, "rescue", False, f"{reason}, but the frontier model is not available here")
         return
+    last_err = next((err_sig(e.get("result", "")) for e in reversed(new) if e.get("status") == "error"), "")
+    task_txt = " ".join(e["text"] for e in s.entries[start_entry:] if e.get("kind") == "user" and e.get("text"))[:1500]
+    if not rs.get("memory_used"):                       # the learning loop: a past hint that worked, before paying for one
+        hits = F.similar_cases(f"{reason} {last_err} {task_txt}", kind="rescue", project=s.home)
+        if hits:
+            rs["memory_used"] = True
+            rs["sigs"], rs["calls"], rs["test_fail"], rs["idle"], rs["bad_json"] = {}, {}, 0, 0, 0
+            score, c = hits[0]
+            decide_log(s, "rescue", False, f"{reason}: reused a past hint that helped (match {score:.2f}), no frontier call")
+            s.messages.append({"role": "user", "content": f"[A hint from Alter's memory: this worked on a similar problem before "
+                               f"({os.path.basename(c.get('project') or '')}). Because {reason}.]\n{c.get('hint', '')}\nUse it if it fits."})
+            fe = s.add(kind="frontier", purpose="rescue", status="done", now="Reused a past hint (free): " + str(c.get("hint", ""))[:120],
+                       round=1, memory=True, cost=0)
+            s.add(kind="handoff", fe=fe["id"], round=1, rescue=True, memory=True,
+                  issues=[{"id": 1, "severity": "risk", "text": c.get("hint", ""), "file": ""}])
+            with lock:
+                F.METRIC_SAVED.append(time.time())
+            return
     rs["rescues"] += 1
     rs["sigs"], rs["calls"], rs["test_fail"], rs["idle"], rs["bad_json"] = {}, {}, 0, 0, 0
     decide_log(s, "rescue", True, reason)
@@ -1783,7 +1927,7 @@ def maybe_rescue(s, rs, start_entry):
     s.phase = "asking the frontier model for a hint"
     try:
         r = F.call("rescue", user, system=RESCUE_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
-                   max_tokens=1200, json_mode=True, model=model)
+                   max_tokens=5000, json_mode=True, model=model)
     except F.Refused as e:
         s.upd(fe, status="not_run", now=f"No hint: {e}")
         return
@@ -1806,6 +1950,12 @@ def maybe_rescue(s, rs, start_entry):
     s.add(kind="handoff", fe=fe["id"], round=1, rescue=True, issues=[{"id": 1, "severity": "risk", "text": hint, "file": ""}])
     with lock:
         fe["summary"] = str(d.get("diagnosis") or hint)[:600]
+    rs["rescue_case"] = F.record_case("rescue", project=s.home, session=s.id, model=model, cost=r["cost"],
+                                      signal=f"{reason}; {last_err}", task=task_txt,
+                                      hint=(f"Likely cause: {d.get('diagnosis')}. " if d.get("diagnosis") else "") + hint +
+                                      (" Next: " + "; ".join(steps) if steps else ""))
+    rs["rescue_ok"] = False
+    rs["rescue_issue"] = {"problem": f"Got stuck: {reason}; {d.get('diagnosis') or ''}", "fix": hint, "severity": "risk"}
     fe_log(s, fe, model.split("/")[-1], "Hint sent to Qwen")
     s.upd(fe, status="done", now="Hint handed to Qwen: " + hint[:120])
 
@@ -1843,11 +1993,13 @@ def current_task(s):
 PLAN_SYSTEM = (
     "You plan a coding task that a smaller local model (Qwen) will carry out, and you write the acceptance tests that define "
     "when it is done. Base everything on the context report and the project's real files, framework and conventions; do not "
-    "invent APIs. Keep the plan short and concrete (files, functions, order). Acceptance tests must be complete, runnable "
+    "invent APIs. Keep the plan short and concrete (files, functions, order): steps of one line each, no restating of the task, "
+    "no implementation code inside steps (the tests carry the precision). Before writing tests, think of the edge cases and "
+    "the ways a plausible implementation would be wrong, and test exactly those. Acceptance tests must be complete, runnable "
     "test files in the project's existing test framework, placed in NEW files (never overwrite existing ones), testing the "
     "behaviour the user asked for, including edge cases, through the public interface. If tests are not possible, give no "
     "tests and say how to check it in done_when. Answer with JSON only:\n"
-    '{"summary": "one sentence", "steps": ["..."], "files": ["path"], "risks": ["..."], '
+    '{"summary": "at most 12 words", "steps": ["..."], "files": ["path"], "risks": ["..."], '
     '"test_command": "the command that runs the acceptance tests, from the project root", '
     '"acceptance_tests": [{"path": "relative/path/new_test_file", "content": "the whole file", "covers": "what it checks"}], '
     '"done_when": "when the task is complete"}')
@@ -2075,8 +2227,10 @@ def phrase_lesson(issue):
 
 def learn(s, issue, source, force=False):
     """A fixed correction becomes a lesson candidate; it turns active when the same kind of correction comes back (or now, if forced)."""
-    text = phrase_lesson(issue) or (issue.get("fix") or issue.get("problem") or "")[:240]
-    if not text:
+    text = phrase_lesson(issue) or ""
+    if len(text) < 25 or len(text.split()) < 5:        # too vague to teach anything ("Add them."): use the finding itself
+        text = (issue.get("fix") if len(str(issue.get("fix") or "")) >= 25 else issue.get("problem") or "")[:240]
+    if len(text) < 25 or len(text.split()) < 5:
         return None
     items = lessons(s.home)
     match = same_lesson(text, items)
@@ -2088,6 +2242,7 @@ def learn(s, issue, source, force=False):
             if l["count"] >= 2 or force:
                 l["active"] = True
             save_lessons(s.home, items)
+            promote(s.home, l)
             return l
     l = {"id": uuid.uuid4().hex[:8], "text": text, "count": 1, "active": bool(force), "created": time.time(), "last": time.time(),
          "severity": issue.get("severity"), "sources": [source]}
@@ -2096,9 +2251,103 @@ def learn(s, issue, source, force=False):
     return l
 
 
+GLOBAL_LESSONS = os.path.join(F.DIR, "global_lessons.json")
+
+
+def global_lessons():
+    try:
+        return json.load(open(GLOBAL_LESSONS, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def save_global_lessons(items):
+    with open(GLOBAL_LESSONS, "w", encoding="utf-8") as f:
+        json.dump(items[:100], f, indent=1)
+
+
+def _overlap(a, b):
+    wa, wb = _words(a), _words(b)
+    return len(wa & wb) / max(1, min(len(wa), len(wb))) if wa and wb else 0.0
+
+
+def promote(home, lesson):
+    """A lesson that also turned up in another project becomes a global lesson, used in every project."""
+    if not lesson or not lesson.get("active"):
+        return None
+    projects = {os.path.realpath(home)}
+    for d in glob.glob(os.path.join(DATA, "*", "lessons.json")):
+        if os.path.dirname(d) == os.path.realpath(pdir(home)):
+            continue
+        try:
+            other = json.load(open(d, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for l in other:
+            if l.get("active") and _overlap(l["text"], lesson["text"]) >= 0.6:
+                projects.add(d)
+    if len(projects) < 2:
+        return None
+    g = global_lessons()
+    for l in g:
+        if _overlap(l["text"], lesson["text"]) >= 0.6:
+            l["projects"] = max(l.get("projects", 2), len(projects))
+            l["last"] = time.time()
+            save_global_lessons(g)
+            return l
+    l = {"id": "g" + uuid.uuid4().hex[:7], "text": lesson["text"], "active": True, "created": time.time(), "last": time.time(),
+         "projects": len(projects), "fired": 0, "repeats": 0, "source": "promoted"}
+    g.insert(0, l)
+    save_global_lessons(g)
+    return l
+
+
+def lessons_in_use(home):
+    """(project lessons, global lessons) that go into the prompt: active, not retired, newest first, kept short."""
+    proj = [l for l in lessons(home) if l.get("active") and not l.get("retired")][:15]
+    glob_ = [l for l in global_lessons() if l.get("active") and not l.get("retired")
+             and not any(_overlap(l["text"], p["text"]) >= 0.6 for p in proj)][:8]
+    return proj, glob_
+
+
 def lessons_prompt(home):
-    act = [l for l in lessons(home) if l.get("active")][:20]
-    return ("\n\nLessons from earlier reviews in this project (follow them):\n" + "\n".join(f"- {l['text']}" for l in act)) if act else ""
+    proj, glob_ = lessons_in_use(home)
+    act = proj + glob_
+    return ("\n\nLessons from earlier reviews (follow them):\n" + "\n".join(f"- {l['text']}" for l in act)) if act else ""
+
+
+def lessons_fired(home):
+    """Count one use per run for every lesson in the prompt; retire lessons that are learned (no repeat for a long time)."""
+    proj, glob_ = lessons_in_use(home)
+    now = time.time()
+    for items, ids, save in ((lessons(home), {l["id"] for l in proj}, lambda x: save_lessons(home, x)),
+                             (global_lessons(), {l["id"] for l in glob_}, save_global_lessons)):
+        changed = False
+        for l in items:
+            if l["id"] in ids:
+                l["fired"] = l.get("fired", 0) + 1
+                changed = True
+                if l["fired"] >= 30 and not l.get("repeats") and now - l.get("last", now) > 90 * 86400:
+                    l["retired"], l["retired_why"] = now, "learned: used 30 times, the mistake has not come back in 90 days"
+        if changed:
+            save(items)
+
+
+def lessons_repeat(home, issues):
+    """A check found a mistake that an active lesson should have prevented: count it; 3 repeats retire it as not working."""
+    for items, save in ((lessons(home), lambda x: save_lessons(home, x)), (global_lessons(), save_global_lessons)):
+        changed = False
+        for l in items:
+            if not l.get("active") or l.get("retired"):
+                continue
+            if any(_overlap(l["text"], f"{i.get('problem', '')} {i.get('fix', '')}") >= 0.6 for i in issues):
+                l["repeats"] = l.get("repeats", 0) + 1
+                l["last"] = time.time()
+                changed = True
+                if l["repeats"] >= 3 and l["repeats"] >= 0.5 * max(1, l.get("fired", 0)):
+                    l["retired"], l["retired_why"] = time.time(), "not working: the same mistake came back 3 times; rephrase it"
+        if changed:
+            save(items)
 
 
 def record_run(s, rec):

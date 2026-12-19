@@ -45,6 +45,8 @@ DEFAULTS = {
     "openrouter_no_data_collection": True,   # provider.data_collection = "deny"
     "openrouter_zdr": False,                 # provider.zdr = true (stricter, fewer providers)
     "chat_checks": True,                     # Chat-mode fact checks (M8): answers with checkable facts
+    "falsify": True,                         # after a passing check, Qwen runs the judge's falsification tests (free, local)
+    "effort": {},                            # per call kind, e.g. {"final check": "high"}; defaults in EFFORT
 }
 DEFAULT_EXCLUDES = [".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", "*.kdbx",
                     "secrets/*", "**/secrets/*", "credentials*.json", "*.sqlite", "*.db"]
@@ -99,9 +101,12 @@ def save_settings(new):
                     cur["models"][prov][t] = tiers[t]
     if new.get("routing") in ("learn", "fixed"):
         cur["routing"] = new["routing"]
-    for k in ("openrouter_no_data_collection", "openrouter_zdr", "chat_checks"):
+    for k in ("openrouter_no_data_collection", "openrouter_zdr", "chat_checks", "falsify"):
         if isinstance(new.get(k), bool):
             cur[k] = new[k]
+    for k, v in (new.get("effort") or {}).items():
+        if k in EFFORT and v in ("low", "medium", "high", "xhigh", "max", ""):
+            cur.setdefault("effort", {})[k] = v or None
     os.makedirs(DIR, exist_ok=True)
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(cur, f, indent=1)
@@ -240,7 +245,21 @@ def price(provider, model):
     return (0.0, 0.0)                                         # Claude CLI: counts against your Claude plan, not dollars
 
 
-def call_openrouter(model, system, user, max_tokens, json_mode):
+# How hard the judge thinks, per kind of call. Hidden reasoning is billed as output (5x the input price), and on routine
+# checks it was about half of every answer, so routine calls think less. Settings "effort" can override any of these.
+EFFORT = {"final check": "medium", "re-check": "low", "fact check": "medium", "rescue": "high", "plan": "high",
+          "risk check": "low", "connection test": "low"}
+
+
+def effort_for(purpose, difficulty=None):
+    base = purpose.split(" ")[0] if purpose.startswith("re-check") else purpose
+    e = (settings().get("effort") or {}).get(base) or EFFORT.get(base, "medium")
+    if difficulty == "hard" and base in ("final check", "fact check") and e in ("low", "medium"):
+        e = "high"                                       # hard work gets a careful judge
+    return e
+
+
+def call_openrouter(model, system, user, max_tokens, json_mode, effort=None):
     key = K.get_key("openrouter")
     if not key:
         raise RuntimeError("no OpenRouter key saved; add it in the Frontier panel")
@@ -256,6 +275,8 @@ def call_openrouter(model, system, user, max_tokens, json_mode):
         body["provider"] = prov
     if json_mode:
         body["response_format"] = {"type": "json_object"}
+    if effort:
+        body["reasoning"] = {"effort": effort}            # OpenRouter's unified reasoning control
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
                                           "X-Title": "Strata"})
@@ -289,11 +310,11 @@ def anthropic_client():
     return _anthropic_client["client"]
 
 
-def call_anthropic(model, system, user, max_tokens, json_mode, tier):
+def call_anthropic(model, system, user, max_tokens, json_mode, tier, effort=None):
     import anthropic
     client = anthropic_client()
     kw = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": user}],
-          "output_config": {"effort": "high" if tier == "judge" else "low"}}
+          "output_config": {"effort": effort or ("high" if tier == "judge" else "low")}}
     if system:
         kw["system"] = system
     if model in FALLBACK_OK:                                  # on a policy decline the API re-runs on a fallback model
@@ -360,7 +381,7 @@ class Refused(Exception):
 
 
 def call(purpose, user, system="", tier="judge", project=None, pdir=None, session=None, max_tokens=2000,
-         json_mode=False, on_demand=False, model=None):
+         json_mode=False, on_demand=False, model=None, effort=None):
     """Ask the frontier model. Returns {id, text, cost, in, out, model, provider, removed}. Raises Refused or RuntimeError."""
     s = settings()
     level = s["level"]
@@ -394,9 +415,9 @@ def call(purpose, user, system="", tier="judge", project=None, pdir=None, sessio
     t0 = time.time()
     try:
         if provider == "openrouter":
-            r = call_openrouter(model, sys_clean, clean, max_tokens, json_mode)
+            r = call_openrouter(model, sys_clean, clean, max_tokens, json_mode, effort or effort_for(purpose))
         elif provider == "anthropic":
-            r = call_anthropic(model, sys_clean, clean, max_tokens, json_mode, tier)
+            r = call_anthropic(model, sys_clean, clean, max_tokens, json_mode, tier, effort or effort_for(purpose))
         else:
             r = call_claude_cli(model, sys_clean, clean, max_tokens, json_mode)
     except Exception as e:      # noqa: BLE001
@@ -405,7 +426,8 @@ def call(purpose, user, system="", tier="judge", project=None, pdir=None, sessio
         raise RuntimeError(str(e))
     row = {"id": cid, "time": time.time(), "purpose": purpose, "provider": provider, "model": model, "project": project,
            "session": session, "cost": round(r["cost"], 6), "in": r["in"], "out": r["out"], "ok": True,
-           "secs": round(time.time() - t0, 1), "served_by": r.get("served_by", ""), "removed": len(removed)}
+           "secs": round(time.time() - t0, 1), "served_by": r.get("served_by", ""), "removed": len(removed),
+           "effort": effort or effort_for(purpose), "chars": len(clean) + len(sys_clean)}
     _write_ledger(row)
     sent["answer"] = r["text"][:50000]
     with open(os.path.join(SENT, cid + ".json"), "w", encoding="utf-8") as f:
@@ -428,7 +450,92 @@ def status(pdir=None):
             "project": project_settings(pdir) if pdir else None, "prices": ANTHROPIC_PRICES}
 
 
+def learning():
+    """The learning loop at a glance, for the Frontier panel."""
+    cs = cases()
+    by_kind, by_out = {}, {}
+    for c in cs:
+        by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
+        by_out[c.get("outcome") or "open"] = by_out.get(c.get("outcome") or "open", 0) + 1
+    weeks = {}
+    try:
+        with open(os.path.join(DIR, "runs.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if "frontier-eval" in str(r.get("project", "")):
+                    continue                                   # evaluation runs are not your work
+                wk = time.strftime("%Y-W%W", time.localtime(r.get("time", 0)))
+                w = weeks.setdefault(wk, {"week": wk, "tasks": 0, "calls": 0, "cost": 0.0})
+                w["tasks"] += 1
+                w["calls"] += r.get("frontier_calls", 0)
+                w["cost"] += r.get("frontier_cost", 0)
+    except OSError:
+        pass
+    trend = sorted(weeks.values(), key=lambda w: w["week"])[-8:]
+    for w in trend:
+        w["calls_per_task"] = round(w["calls"] / max(1, w["tasks"]), 2)
+        w["cost"] = round(w["cost"], 3)
+    reused = 0
+    try:
+        with open(os.path.join(DIR, "decisions.jsonl"), encoding="utf-8") as f:
+            reused = sum(1 for line in f if "reused a past hint" in line)
+    except OSError:
+        pass
+    per = {}
+    for r in ledger(time.time() - 30 * 86400):
+        k = str(r.get("purpose", "")).split(" ")[0] if str(r.get("purpose", "")).startswith("re-check") else r.get("purpose")
+        a = per.setdefault(k, {"purpose": k, "calls": 0, "in": 0, "out": 0, "cost": 0.0})
+        a["calls"] += 1
+        a["in"] += r.get("in", 0)
+        a["out"] += r.get("out", 0)
+        a["cost"] += r.get("cost", 0)
+    for a in per.values():
+        n = max(1, a["calls"])
+        a.update(avg_in=round(a["in"] / n), avg_out=round(a["out"] / n), avg_cost=round(a["cost"] / n, 4), effort=EFFORT.get(a["purpose"], ""))
+    gl = []
+    try:
+        gl = json.load(open(os.path.join(DIR, "global_lessons.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    return {"cases": len(cs), "by_kind": by_kind, "by_outcome": by_out, "trend": trend, "reused_hints": reused,
+            "calibration": [check_calibration(d) for d in ("easy", "medium", "hard")],
+            "global_lessons": gl, "chat_lessons": chat_lessons(), "per_purpose": sorted(per.values(), key=lambda a: -a["calls"]),
+            "falsify": settings().get("falsify", True)}
+
+
 def handle(method, path, one, body, pdir_of):
+    if path == "/frontier/learning" and method == "GET":
+        return 200, learning()
+    if path == "/frontier/chat-lessons" and method == "GET":
+        return 200, {"lessons": chat_lessons(active_only=True)}
+    if path in ("/frontier/chat-lessons", "/frontier/global-lessons") and method == "POST":
+        f = CHAT_LESSONS if path.endswith("chat-lessons") else os.path.join(DIR, "global_lessons.json")
+        try:
+            items = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            items = []
+        act, lid = body.get("action"), body.get("id")
+        for l in items:
+            if l["id"] == lid:
+                if act == "activate":
+                    l["active"], l["retired"] = True, None
+                elif act == "deactivate":
+                    l["active"] = False
+        if act == "delete":
+            items = [l for l in items if l["id"] != lid]
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(items, fh, indent=1)
+        return 200, {"ok": True}
+    if path == "/frontier/export" and method == "GET":
+        return 200, {"rows": export_cases()}
+    if path == "/frontier/case-outcome" and method == "POST":
+        if body.get("outcome") not in ("fixed", "helped", "not_helpful", "disputed"):
+            return 400, {"error": "bad outcome"}
+        case_outcome(str(body.get("case") or ""), body["outcome"], via="you")
+        return 200, {"ok": True}
     if path == "/frontier/status" and method == "GET":
         root = one("project")
         return 200, status(pdir_of(root) if root and os.path.isdir(root) else None)
@@ -592,6 +699,31 @@ def judge_stats(days=90):
     return stats
 
 
+def check_calibration(difficulty="medium", days=120):
+    """How often a first-round check on this difficulty found something real (an issue Qwen then fixed): the check gate
+    blends its own estimate with this, so Alter asks less where checks keep coming back clean."""
+    since = time.time() - days * 86400
+    first, good = {}, set()
+    try:
+        with open(JUDGING, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("time", 0) < since:
+                    continue
+                if r.get("type") == "outcome" and r.get("good"):
+                    good.add(r["fe"])
+                elif r.get("type") == "check" and r.get("round", 1) == 1 and (r.get("difficulty") or "medium") == difficulty:
+                    first[r["fe"]] = r
+    except OSError:
+        pass
+    n = len(first)
+    found = sum(1 for fe in first if fe in good)
+    return {"difficulty": difficulty, "n": n, "found": found, "rate": (found + 1) / (n + 4)}
+
+
 def value(st):
     """Value per call: issues that turned out real count 1, wrong ones -0.7, passes 0.25; minus cost (1 dollar = 3 points)."""
     n = st["checks"]
@@ -628,6 +760,145 @@ def record_judging(**kw):
 
 
 # ---------------------------------------------------------------- M8: fact-checking Chat mode answers
+# ---------------------------------------------------------------- the learning loop: every intervention becomes a case
+# cases.jsonl: one line per frontier intervention (a check's issues, a rescue hint, a plan, a fact check's corrections)
+# and later "outcome" lines for it (fixed / tests passed / not helpful). Secrets are scrubbed before writing. The file is
+# the memory Alter learns from: lessons, reuse of past fixes before paying again, the check gate's calibration, and a
+# training-ready export (Frontier panel) for teaching a local model later.
+CASES = os.path.join(DIR, "cases.jsonl")
+METRIC_SAVED = []          # times a past case was reused instead of a paid call (this run of the host; the decisions log keeps them)
+_case_lock = threading.Lock()
+
+
+def loads_lenient(text):
+    """JSON from a model answer; a reply cut off by the token limit keeps its complete parts (closes what is open)."""
+    t = text.strip()
+    m = re.search(r"\{[\s\S]*", t)
+    t = m.group(0) if m else t
+    try:
+        return json.loads(t[:t.rfind("}") + 1] if t.rfind("}") > 0 else t)
+    except ValueError:
+        pass
+    for cut in range(len(t), 0, -1):                 # back off to the last complete value, then close the brackets
+        ch = t[cut - 1]
+        if ch not in "]}\"0123456789elu":
+            continue
+        frag = t[:cut]
+        stack, instr, esc = [], False, False
+        for c in frag:
+            if instr:
+                esc = (c == "\\" and not esc)
+                if c == '"' and not esc:
+                    instr = False
+                continue
+            if c == '"':
+                instr = True
+            elif c in "[{":
+                stack.append("]" if c == "[" else "}")
+            elif c in "]}" and stack:
+                stack.pop()
+        if instr:
+            continue
+        try:
+            return json.loads(frag + "".join(reversed(stack)))
+        except ValueError:
+            continue
+    raise ValueError("no JSON in the answer")
+
+
+def record_case(kind, **kw):
+    cid = "c" + uuid.uuid4().hex[:10]
+    row = {"id": cid, "time": time.time(), "kind": kind}
+    for k, v in kw.items():
+        row[k] = scrub(v)[0][:6000] if isinstance(v, str) else v
+    with _case_lock:
+        with open(CASES, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    return cid
+
+
+def case_outcome(cid, outcome, **kw):
+    """outcome: "fixed" | "passed" | "helped" | "not_helpful" | "disputed" | "falsified" | "held"."""
+    if not cid:
+        return
+    with _case_lock:
+        with open(CASES, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": cid, "time": time.time(), "kind": "outcome", "outcome": outcome, **kw}) + "\n")
+
+
+def cases(days=365, kind=None):
+    """Cases with their latest outcome merged in, newest first."""
+    since = time.time() - days * 86400
+    out, order = {}, []
+    try:
+        with open(CASES, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("time", 0) < since:
+                    continue
+                if r.get("kind") == "outcome":
+                    if r["id"] in out:
+                        out[r["id"]]["outcome"] = r.get("outcome")
+                        out[r["id"]]["outcome_info"] = {k: v for k, v in r.items() if k not in ("id", "kind", "time", "outcome")}
+                    continue
+                out[r["id"]] = r
+                order.append(r["id"])
+    except OSError:
+        pass
+    rows = [out[i] for i in reversed(order)]
+    return [r for r in rows if not kind or r.get("kind") == kind]
+
+
+def _stems(t):
+    return {w[:5] for w in re.findall(r"[a-z_][a-z0-9_]{2,}", str(t).lower())}
+
+
+def similar_cases(text, kind=None, project=None, good_only=True, limit=3):
+    """Past cases like this one (word overlap, free and local), best first: [(score, case)]."""
+    q = _stems(text)
+    if not q:
+        return []
+    hits = []
+    for c in cases(kind=kind):
+        if good_only and c.get("outcome") not in ("fixed", "passed", "helped"):
+            continue
+        w = _stems(" ".join(str(c.get(k, "")) for k in ("task", "signal", "finding", "hint")))
+        if not w:
+            continue
+        score = len(q & w) / max(1, min(len(q), len(w)))
+        if project and c.get("project") == project:
+            score += 0.1
+        if score >= 0.45:
+            hits.append((round(score, 2), c))
+    hits.sort(key=lambda x: -x[0])
+    return hits[:limit]
+
+
+def export_cases():
+    """Training-ready pairs (chat format): what the local model did -> what the frontier model said -> the outcome."""
+    rows = []
+    for c in cases():
+        if c.get("outcome") not in ("fixed", "passed", "helped"):
+            continue
+        if c["kind"] == "check":
+            prompt = f"Task: {c.get('task', '')}\n\nChange:\n{c.get('attempt', '')}\n\nReview this change."
+            reply = c.get("finding", "")
+        elif c["kind"] == "rescue":
+            prompt = f"Task: {c.get('task', '')}\n\nStuck because: {c.get('signal', '')}\n\nWhat should be done next?"
+            reply = c.get("hint", "")
+        elif c["kind"] == "factcheck":
+            prompt = f"Question: {c.get('task', '')}\n\nCheck these claims against the sources."
+            reply = c.get("finding", "")
+        else:
+            continue
+        rows.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}],
+                     "meta": {"case": c["id"], "kind": c["kind"], "outcome": c.get("outcome"), "project": os.path.basename(c.get("project") or "")}})
+    return rows
+
+
 FACTS = os.path.join(DIR, "factchecks")
 FACT_SYSTEM = (
     "You fact-check an answer written by a smaller local model. You get the user's question, the answer, and the SOURCES "
@@ -661,37 +932,196 @@ def fact_put(fid, d):
             json.dump(d, f)
 
 
-def factcheck(fid, question, answer, sources, on_demand=False):
-    """Runs in a thread; the page polls fact_get(fid)."""
-    fact_put(fid, {"id": fid, "status": "checking", "time": time.time()})
-    srcs = []
-    total = 0
-    for k, s in enumerate(sources[:8], 1):
-        t = str(s.get("text") or "")[:8000]
-        if total + len(t) > 40000:
+FACT_SYSTEM2 = (
+    "You independently challenge an answer written by a smaller local model. Do not just agree with it.\n"
+    "You get the QUESTION, the ANSWER, its checkable CLAIMS (numbered), and EVIDENCE: passages from the sources the "
+    "model read, labelled [S1], [S2]...\n"
+    "1. Each claim: judge ONLY by the evidence (never your memory for prices, rates or anything that changes). "
+    "c = contradicted (evidence says otherwise), u = unsupported (no evidence covers it), o = outdated (time-sensitive and the "
+    "evidence is older, or sources disagree). Claims the evidence supports are just listed by number in ok.\n"
+    "2. The conclusion: work out yourself what the evidence supports, then say whether the answer's main conclusion holds, "
+    "partly holds or fails. Give up to 2 assumptions that, if false, would make it wrong; a counterexample or alternative "
+    "explanation if one exists; and what evidence is missing for a confident answer.\n"
+    "Be terse. Never restate supported claims. JSON only:\n"
+    '{"ok":[1,2],"bad":[[3,"c|u|o","the right value or what is wrong","S2","short note"]],'
+    '"concl":"holds|partly|fails","why":"one line","assume":["..."],"counter":"... or empty","gap":"... or empty"}')
+
+
+def local_ask(prompt, max_tokens=600):
+    """One question to the local model (free). Returns its text, or "" when Strata is not answering."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/v1/models", timeout=10) as r:
+            model = (json.loads(r.read()).get("data") or [{}])[0].get("id")
+        body = {"model": model, "max_tokens": max_tokens, "reasoning_effort": "none",
+                "messages": [{"role": "user", "content": prompt}]}
+        req = urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return json.loads(r.read())["choices"][0]["message"].get("content") or ""
+    except Exception:      # noqa: BLE001
+        return ""
+
+
+def number_claims(answer):
+    """The answer's checkable claims, numbered by the local model (free). [] when it cannot."""
+    txt = local_ask("List the checkable factual claims in the text below: numbers, prices, percentages, dates, names, "
+                    "quantities, and medical, legal or financial statements. At most 12, the most important first. Keep each "
+                    "short and self-contained (include what the number is about). One per line as 'N. claim'. Nothing else."
+                    "\n\nTEXT:\n" + answer[:10000], 700)
+    claims = []
+    for line in txt.splitlines():
+        m = re.match(r"\s*(\d{1,2})[.)]\s+(.{6,300})", line)
+        if m:
+            claims.append(m.group(2).strip())
+    return claims[:12]
+
+
+def evidence_snippets(claims, sources, per_claim=2, width=480, budget=6000):
+    """For each claim, the source passages that share its numbers and words (local, free), without overlaps, within a
+    character budget. -> (text, n_passages)."""
+    windows = []
+    for k, src in enumerate(sources[:8], 1):
+        t = re.sub(r"\s+", " ", str(src.get("text") or ""))
+        title = str(src.get("title") or src.get("name") or "")[:90]
+        for i in range(0, max(1, len(t)), width // 2):
+            w = t[i:i + width]
+            if len(w) > 40:
+                windows.append((k, i, title, w))
+    stop = {"about", "which", "their", "there", "would", "these", "current", "according"}
+    def keys(x):
+        nums = set(re.findall(r"\d[\d,.]*%?", x))
+        words = {w[:6] for w in re.findall(r"[A-Za-z]{4,}", x.lower())} - stop
+        return nums, words
+    wkeys = [keys(w[3]) for w in windows]
+    chosen = []
+    def overlaps(idx):
+        k, i = windows[idx][0], windows[idx][1]
+        return any(windows[j][0] == k and abs(windows[j][1] - i) < width for j in chosen)
+    for c in claims:
+        cn, cw = keys(c)
+        scored = sorted(((3 * len(cn & wn) + len(cw & ww), idx) for idx, (wn, ww) in enumerate(wkeys)), reverse=True)
+        took = 0
+        for score, idx in scored:
+            if score < 3 or took >= per_claim:
+                break
+            if overlaps(idx):
+                if any(windows[j][0] == windows[idx][0] and abs(windows[j][1] - windows[idx][1]) < width for j in chosen):
+                    took += 1                      # this claim is already covered by a chosen passage
+                continue
+            chosen.append(idx)
+            took += 1
+    out, size = [], 0
+    for idx in sorted(chosen, key=lambda j: (windows[j][0], windows[j][1])):
+        k, _, title, w = windows[idx]
+        if size + len(w) > budget:
             break
-        srcs.append(f"[Source {k}] {s.get('title') or s.get('name') or ''}\n{t}")
-        total += len(t)
-    user = (f"QUESTION:\n{question[:4000]}\n\nANSWER:\n{answer[:12000]}\n\nSOURCES ({len(srcs)}):\n" +
-            ("\n\n".join(srcs) if srcs else "(none: the model answered from its own knowledge)") +
-            f"\n\nToday is {time.strftime('%Y-%m-%d')}.")
+        out.append(f"[S{k}] {title}: …{w}…")
+        size += len(w)
+    return "\n".join(out), len(out)
+
+
+CHAT_LESSONS = os.path.join(DIR, "chat_lessons.json")
+
+
+def chat_lessons(active_only=False):
+    try:
+        items = json.load(open(CHAT_LESSONS, encoding="utf-8"))
+    except (OSError, ValueError):
+        items = []
+    return [l for l in items if l.get("active") and not l.get("retired")] if active_only else items
+
+
+def learn_chat(finding):
+    """A fact check that caught a wrong or outdated claim becomes a chat lesson candidate (phrased by the local model, free);
+    it turns active when a similar finding comes back."""
+    rule = local_ask("A fact check found this problem in a chat answer. Turn it into ONE short, general rule for answering "
+                     "future questions well (max 22 words, imperative, no specific numbers or names). Reply with the rule only."
+                     "\n\nFinding: " + finding[:1500], 120).strip().strip('"').splitlines()
+    rule = rule[0][:240] if rule and rule[0].strip() else ""
+    if len(rule) < 25 or len(rule.split()) < 5:
+        return None
+    items = chat_lessons()
+    q = _stems(rule)
+    for l in items:
+        w = _stems(l["text"])
+        if q and w and len(q & w) / max(1, min(len(q), len(w))) >= 0.6:
+            l["count"] = l.get("count", 1) + 1
+            l["last"] = time.time()
+            l["active"] = l["count"] >= 2 or l.get("active", False)
+            break
+    else:
+        items.insert(0, {"id": "h" + uuid.uuid4().hex[:7], "text": rule, "count": 1, "active": False, "created": time.time(),
+                         "last": time.time()})
+    with open(CHAT_LESSONS, "w", encoding="utf-8") as f:
+        json.dump(items[:60], f, indent=1)
+    return rule
+
+
+def factcheck(fid, question, answer, sources, on_demand=False):
+    """Runs in a thread; the page polls fact_get(fid). Compact and adversarial: Qwen numbers the claims and Alter picks the
+    source passages for them (both free, local); the judge returns only the problem claims plus a challenge of the
+    conclusion. Falls back to sending whole pages when the local model cannot number the claims."""
+    fact_put(fid, {"id": fid, "status": "checking", "time": time.time()})
     st = settings()
     try:
+        claims = number_claims(answer)
+        titles = {k: str(s.get("title") or s.get("name") or "")[:120] for k, s in enumerate(sources[:8], 1)}
+        if claims and sources:
+            ev, n_snip = evidence_snippets(claims, sources)
+            mode = "compact"
+        else:
+            parts, total = [], 0
+            for k, src in enumerate(sources[:8], 1):
+                t = str(src.get("text") or "")[:6000]
+                if total + len(t) > 30000:
+                    break
+                parts.append(f"[S{k}] {titles.get(k, '')}\n{t}")
+                total += len(t)
+            ev, n_snip, mode = "\n\n".join(parts), len(parts), "pages"
+        if not claims:
+            claims_txt = "(not numbered: pick the answer's up to 12 checkable claims yourself and number them)"
+        else:
+            claims_txt = "\n".join(f"{i}. {c}" for i, c in enumerate(claims, 1))
+        user = (f"QUESTION:\n{question[:3000]}\n\nANSWER:\n{answer[:8000]}\n\nCLAIMS:\n{claims_txt}\n\nEVIDENCE"
+                f" ({n_snip} passages):\n{ev or '(none: the model answered from its own knowledge)'}\n\nToday is {time.strftime('%Y-%m-%d')}.")
         model, why = choose_judge("medium", "fact check")
-        r = call("fact check", user, system=FACT_SYSTEM, tier="judge", session=None, max_tokens=2500, json_mode=True,
+        r = call("fact check", user, system=FACT_SYSTEM2, tier="judge", session=None, max_tokens=6000, json_mode=True,
                  on_demand=on_demand, model=model)
-        m = re.search(r"\{[\s\S]*\}", r["text"])
-        d = json.loads(m.group(0) if m else r["text"])
-        claims = []
-        for c in (d.get("claims") or [])[:12]:
-            if not isinstance(c, dict):
-                continue
-            v = c.get("verdict") if c.get("verdict") in ("supported", "contradicted", "unsupported", "outdated") else "unsupported"
-            claims.append({"claim": str(c.get("claim") or "")[:300], "verdict": v, "correction": str(c.get("correction") or "")[:300],
-                           "source": str(c.get("source") or "")[:200], "note": str(c.get("note") or "")[:300]})
-        fact_put(fid, {"id": fid, "status": "done", "time": time.time(), "claims": claims, "summary": str(d.get("summary") or "")[:400],
-                       "model": model, "why": why, "provider": st["provider"], "cost": r["cost"], "sent": r["id"],
-                       "sources": len(srcs)})
+        d = loads_lenient(r["text"])
+        names = {"c": "contradicted", "u": "unsupported", "o": "outdated"}
+        bad = {}
+        for b in d.get("bad") or []:
+            if isinstance(b, list) and b and str(b[0]).isdigit():
+                n = int(b[0])
+                bad[n] = {"verdict": names.get(str(b[1] if len(b) > 1 else "u")[:1], "unsupported"),
+                          "correction": str(b[2] if len(b) > 2 else "")[:300], "source": str(b[3] if len(b) > 3 else "")[:60],
+                          "note": str(b[4] if len(b) > 4 else "")[:300]}
+        out = []
+        count = len(claims) or max([0] + [int(x) for x in d.get("ok") or [] if str(x).isdigit()] + list(bad))
+        for i in range(1, count + 1):
+            text = claims[i - 1] if i <= len(claims) else f"Claim {i}"
+            if i in bad:
+                src = bad[i]["source"]
+                k = int(src[1:]) if re.fullmatch(r"S\d+", src) else None
+                out.append({"claim": text, **bad[i], "source": titles.get(k, src) if k else src})
+            else:
+                out.append({"claim": text, "verdict": "supported", "correction": "", "source": "", "note": ""})
+        challenge = {"conclusion": d.get("concl") if d.get("concl") in ("holds", "partly", "fails") else "",
+                     "why": str(d.get("why") or "")[:300], "assumptions": [str(a)[:200] for a in (d.get("assume") or [])][:2],
+                     "counterexample": str(d.get("counter") or "")[:300], "gap": str(d.get("gap") or "")[:300]}
+        rec = {"id": fid, "status": "done", "time": time.time(), "claims": out, "challenge": challenge,
+               "summary": challenge["why"], "model": model, "why": why, "provider": st["provider"], "cost": r["cost"],
+               "sent": r["id"], "sources": len(titles), "mode": mode, "tokens": {"in": r["in"], "out": r["out"]}}
+        if bad:
+            try:
+                learn_chat("; ".join(f"claim '{out[n - 1]['claim']}' was {b['verdict']}: {b['correction'] or b['note']}"
+                                     for n, b in bad.items() if 0 < n <= len(out)))
+            except Exception as e:      # noqa: BLE001
+                log(f"chat lesson: {e!r}")
+        if bad or challenge["conclusion"] in ("partly", "fails"):
+            rec["case"] = record_case("factcheck", task=question[:1500], finding=json.dumps({"bad": d.get("bad"), "concl": d.get("concl"),
+                                      "why": d.get("why"), "gap": d.get("gap")})[:3000], model=model, cost=r["cost"])
+        fact_put(fid, rec)
     except Refused as e:
         fact_put(fid, {"id": fid, "status": "not_run", "time": time.time(), "reason": str(e)})
     except Exception as e:      # noqa: BLE001

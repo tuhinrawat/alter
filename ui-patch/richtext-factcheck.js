@@ -83,19 +83,25 @@
     if (r.status === "checking") { box.className = "rt-fc rt-fc--live"; box.innerHTML = `<span class="rt-fc__dot"></span> Checking the facts against Qwen's sources…`; return; }
     if (r.status !== "done") { box.className = "rt-fc rt-fc--off"; box.innerHTML = `◍ Not fact-checked: ${E(r.reason || r.status)}`; return; }
     const c = r.claims || [], n = (v) => c.filter((x) => x.verdict === v).length;
-    const bad = n("contradicted") + n("outdated");
+    const ch = r.challenge || {};
+    const weak = ch.conclusion === "partly" || ch.conclusion === "fails";
+    const bad = n("contradicted") + n("outdated") + (weak ? 1 : 0);
     const parts = [`✓ ${n("supported")} verified`];
     if (n("contradicted")) parts.push(`${n("contradicted")} wrong`);
     if (n("outdated")) parts.push(`${n("outdated")} outdated`);
     if (n("unsupported")) parts.push(`${n("unsupported")} not in the sources`);
+    if (ch.conclusion) parts.push(ch.conclusion === "holds" ? "conclusion holds" : ch.conclusion === "partly" ? "conclusion partly holds" : "conclusion fails");
     box.className = "rt-fc " + (bad ? "rt-fc--warn" : "rt-fc--ok");
     box.innerHTML = `<button type="button" class="rt-fc__head" data-fc-toggle aria-expanded="${open}"><b>◍ Fact check</b> ${E(parts.join(" · "))} <span>${open ? "▾" : "▴"}</span></button>
       <div class="rt-fc__body"${open ? "" : " hidden"}>
-        ${r.summary ? `<div class="rt-fc__sum">${E(r.summary)}</div>` : ""}
+        ${ch.conclusion ? `<div class="rt-fc__chal"><b>Challenge</b> - the conclusion ${E({holds: "holds", partly: "partly holds", fails: "does not hold"}[ch.conclusion] || ch.conclusion)}${ch.why ? `: ${E(ch.why)}` : ""}
+          ${(ch.assumptions || []).length ? `<div><i>Would be wrong if:</i> ${ch.assumptions.map(E).join("; ")}</div>` : ""}
+          ${ch.counterexample ? `<div><i>Counterexample:</i> ${E(ch.counterexample)}</div>` : ""}
+          ${ch.gap ? `<div><i>Missing evidence:</i> ${E(ch.gap)}</div>` : ""}</div>` : (r.summary ? `<div class="rt-fc__sum">${E(r.summary)}</div>` : "")}
         ${c.map((x) => { const [k, l] = VERD[x.verdict] || ["off", x.verdict]; return `<div class="rt-fc__claim"><span class="rt-fc__v rt-fc__v--${k}">${E(l)}</span>
           <div><div>${E(x.claim)}</div>${x.correction && x.verdict !== "supported" ? `<div class="rt-fc__fix">Correct: ${E(x.correction)}</div>` : ""}
           ${x.source ? `<div class="rt-fc__src">${E(x.source)}</div>` : ""}${x.note ? `<div class="rt-fc__src">${E(x.note)}</div>` : ""}</div></div>`; }).join("")}
-        <div class="rt-fc__foot">${E((r.model || "").split("/").pop())} · ${r.sources || 0} source(s) · $${(r.cost || 0).toFixed(4)}
+        <div class="rt-fc__foot">${E((r.model || "").split("/").pop())} · ${r.sources || 0} source(s)${r.mode === "compact" ? " (relevant passages only)" : ""} · $${(r.cost || 0).toFixed(4)}
           ${r.sent ? `<button type="button" class="rt-code__btn" data-fc-sent="${E(r.sent)}">See exactly what was sent</button>` : ""}
           ${bad ? `<button type="button" class="rt-code__btn" data-fc-fix>Ask Qwen to correct it</button>` : ""}</div>
       </div>`;
@@ -126,11 +132,16 @@
     else if (e.target.closest("[data-fc-ask]")) { results.set(id, {status: "checking"}); redraw(m); start(m, true); }
     else if (e.target.closest("[data-fc-sent]")) { if (W.StrataFrontier) W.StrataFrontier.openSent(e.target.closest("[data-fc-sent]").dataset.fcSent); }
     else if (e.target.closest("[data-fc-fix]")) {
-      const r = results.get(id), wrong = (r.claims || []).filter((x) => x.verdict === "contradicted" || x.verdict === "outdated");
+      const r = results.get(id), wrong = (r.claims || []).filter((x) => x.verdict === "contradicted" || x.verdict === "outdated" || x.verdict === "unsupported");
       const box = document.querySelector("#composer textarea");
       if (!box) return;
+      const ch = r.challenge || {};
       box.value = "A fact check of your last answer found these problems:\n" + wrong.map((x) => `- "${x.claim}"` + (x.correction ? ` should be: ${x.correction}` : "") + (x.source ? ` (source: ${x.source})` : "")).join("\n") +
+        (ch.conclusion === "partly" || ch.conclusion === "fails" ? `\nThe reviewer says your conclusion ${ch.conclusion === "fails" ? "does not hold" : "only partly holds"}: ${ch.why || ""}` +
+          (ch.counterexample ? `\nCounterexample: ${ch.counterexample}` : "") + (ch.gap ? `\nMissing evidence: ${ch.gap}` : "") : "") +
         "\nPlease correct your answer. If you can, check the current figures again with a web search.";
+      if (r.case) fetch(W.StrataHostBase + "/frontier/case-outcome", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({case: r.case, outcome: "fixed"})}).catch(() => {});
       box.dispatchEvent(new Event("input", {bubbles: true}));
       document.getElementById("composer").requestSubmit();
     }
