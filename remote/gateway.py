@@ -35,6 +35,7 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "upgrade", "host", "origin", "referer", "content-length", "accept-encoding"}
 APP = os.path.join(HERE, "app")              # home-screen app files: manifest, icons, service worker, offline page
 APP_TYPES = {".webmanifest": "application/manifest+json", ".png": "image/png", ".js": "text/javascript; charset=utf-8",
+             ".woff2": "font/woff2",
              ".html": "text/html; charset=utf-8"}
 ID_HEADERS = ("Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info")
 _allowed = {"mtime": None, "logins": set()}

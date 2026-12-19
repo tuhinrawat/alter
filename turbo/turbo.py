@@ -61,12 +61,18 @@ def check_ui():
         except OSError as e:
             out.append((ver, f"cannot read the page: {e}"))
             continue
-        if P.JS_TAG not in html or P.CSS_TAG not in html or (P.EARLY_ANCHOR in html and P.EARLY_TAG not in html):
+        try:
+            mon = (web / "monitor.html").read_text(encoding="utf-8")
+        except OSError:
+            mon = ""
+        if P.JS_TAG not in html or P.CSS_TAG not in html or (P.EARLY_ANCHOR in html and P.EARLY_TAG not in html) or \
+                (getattr(P, "MONITOR_ANCHOR", None) and P.MONITOR_ANCHOR in mon and P.MONITOR_TAG not in mon):
             out.append((ver, "add-ons not loaded by the page"))
             continue
-        for f in P.FILES:
+        for f in P.FILES + getattr(P, "FONTS", ()):
             name = os.path.basename(f)
-            if _sha(os.path.join(UI, f)) != _sha(str(web / name)):
+            target = P.dest(web, f) if hasattr(P, "dest") else web / name
+            if _sha(os.path.join(UI, f)) != _sha(str(target)):
                 out.append((ver, f"{name} is missing or older"))
                 break
     return out

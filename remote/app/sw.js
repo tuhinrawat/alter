@@ -2,9 +2,10 @@
 // reached, and notifications (Alter Remote R4: an approval waiting, a task finished or failed).
 const OFFLINE = "/_app/offline.html";
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open("strata-remote-v1").then((c) => c.addAll([OFFLINE, "/_app/icon-192.png"])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open("alter-remote-v2").then((c) => c.addAll([OFFLINE, "/_app/icon-192.png", "/_app/font-sans.woff2"])).then(() => self.skipWaiting()));
 });
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== "alter-remote-v2")
+  .map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (e) => {
   if (e.request.mode !== "navigate") return;                       // everything else goes straight to the network
   e.respondWith(fetch(e.request).catch(() => caches.match(OFFLINE)));

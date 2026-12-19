@@ -1,3 +1,4 @@
+@import url("richtext-fonts.css");
 /* richtext.css - local add-on styles for Strata's chat answers (<Alter>\ui-patch). Uses the page's own tokens, so it
    follows the light and dark themes. */
 
@@ -754,3 +755,29 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .rt-learn__l small { grid-column: 1; color: var(--st-ink-muted); font-size: 10.5px; }
 .rt-learn__l--off span:first-child { text-decoration: line-through; color: var(--st-ink-muted); }
 .rt-learn__acts { grid-row: 1 / span 2; grid-column: 2; display: flex; gap: 2px; align-items: center; }
+
+/* ---- Fonts (richtext-fonts.css; chosen in the Appearance panel, richtext-appearance.js) */
+:root {
+  --rt-sans: "Plus Jakarta Sans", "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --rt-serif: "Source Serif 4", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --rt-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --st-font: var(--rt-sans);
+  --st-font-mono: var(--rt-mono);
+}
+/* answers read like an article (serif); your messages, the interface and code stay as they are */
+.st-msg--assistant .st-bubble { font-family: var(--rt-answer, var(--rt-serif)); font-size: 16.5px; line-height: 1.62; font-optical-sizing: auto; }
+.st-msg--assistant .st-bubble h1, .st-msg--assistant .st-bubble h2, .st-msg--assistant .st-bubble h3,
+.st-msg--assistant .st-bubble h4 { font-family: var(--rt-answer, var(--rt-serif)); font-weight: 600; letter-spacing: -0.01em; }
+.st-msg--assistant .st-bubble table, .st-msg--assistant .st-bubble .rt-stats, .st-msg--assistant .st-bubble .rt-c,
+.st-msg--assistant .st-bubble .rt-fc, .st-msg--assistant .st-bubble button { font-family: var(--rt-sans); }
+pre, code, kbd, samp, .hljs, .rt-files__code { font-family: var(--rt-mono) !important; font-variant-ligatures: var(--rt-liga, none); }
+@media (max-width: 720px) { .st-msg--assistant .st-bubble { font-size: 15.5px; line-height: 1.58; } }
+.rt-look { display: flex; flex-direction: column; gap: 6px; }
+.rt-look__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.rt-look__card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line-soft);
+  border-radius: 10px; background: var(--st-surface); color: var(--st-ink); cursor: pointer; font: inherit; }
+.rt-look__card:hover { border-color: var(--st-line); }
+.rt-look__card--on { border-color: var(--st-accent); box-shadow: 0 0 0 1px var(--st-accent) inset; }
+.rt-look__sample { font-size: 16px; line-height: 1.35; color: var(--st-ink); }
+.rt-look__card b { font-size: var(--st-fs-xs); font-family: var(--rt-sans); }
+.rt-look__card small { font-size: 11px; color: var(--st-ink-muted); font-family: var(--rt-sans); }

@@ -1,0 +1,5 @@
+/* richtext-monitor.css - Alter's fonts on Strata's API monitor page (added by apply_ui_patch.py). */
+@import url("richtext-fonts.css");
+:root { --st-font: "Plus Jakarta Sans", "Outfit", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        --st-font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace; }
+pre, code, td.num, .mono { font-family: var(--st-font-mono); }

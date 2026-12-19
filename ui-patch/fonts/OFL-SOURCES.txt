@@ -1,0 +1,10 @@
+Alter's fonts are licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+Downloaded from Google Fonts (fonts.google.com) by ui-patch/tools/fetch_fonts.py:
+  Source Serif 4: https://fonts.google.com/specimen/Source+Serif+4
+  Newsreader: https://fonts.google.com/specimen/Newsreader
+  Lora: https://fonts.google.com/specimen/Lora
+  Plus Jakarta Sans: https://fonts.google.com/specimen/Plus+Jakarta+Sans
+  DM Sans: https://fonts.google.com/specimen/DM+Sans
+  Inter: https://fonts.google.com/specimen/Inter
+  JetBrains Mono: https://fonts.google.com/specimen/JetBrains+Mono
+  Fira Code: https://fonts.google.com/specimen/Fira+Code

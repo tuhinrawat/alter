@@ -233,6 +233,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         if self.path in ("/", "/index.html"):
             return self._send(200, (C.HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path.startswith("/fonts/"):                      # Alter's fonts (the same files Strata serves)
+            name = self.path[len("/fonts/"):]
+            f = Path(AP.UI) / "fonts" / name
+            if "/" in name or "\\" in name or not name.endswith(".woff2") or not f.is_file():
+                return self._send(404, {"error": "not found"})
+            return self._send(200, f.read_bytes(), "font/woff2")
         if self.path == "/api/status":
             return self._send(200, status())
         if self.path == "/api/turbo":
