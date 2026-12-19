@@ -895,7 +895,7 @@ def run(s, user_text):
         task = user_text
         model, ctx = model_info()
         if not model:
-            s.add(kind="error", text="Strata is not running a model. Load one in the switcher (http://127.0.0.1:8090) and try again.")
+            s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
             return
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",

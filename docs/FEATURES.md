@@ -194,7 +194,7 @@ It repairs anything missing and logs to `turbo/turbo.log`. The button is green w
 
 ## Model switcher
 
-<http://127.0.0.1:8090>: installed models with notes, context choices (32K to 1M where the model supports it), start,
+<http://127.0.0.1:8091>: installed models with notes, context choices (32K to 1M where the model supports it), start,
 stop and switch with live progress, and GPU, RAM and commit status. It starts at sign-in, starts the host, and runs
 the self-repair.
 

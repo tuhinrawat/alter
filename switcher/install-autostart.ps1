@@ -1,4 +1,4 @@
-# Registers "Alter switcher" in Task Scheduler: at your sign-in it starts the model switcher page (http://127.0.0.1:8090),
+# Registers "Alter switcher" in Task Scheduler: at your sign-in it starts the model switcher page (http://127.0.0.1:8091),
 # which also starts and repairs Alter's terminal / Code mode host and keeps the page add-ons in place.
 # Only the switcher starts, not a model. Remove it with:  .\install-autostart.ps1 -Remove
 # -NormalPriority: run at Normal priority (Task Scheduler's default is below normal, which the models would inherit).
@@ -20,6 +20,6 @@ $trigger.Delay = 'PT20S'   # let drives and the network come up first
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
 if ($NormalPriority) { $settings.Priority = 4 }
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Starts the Alter model switcher at http://127.0.0.1:8090 (no model).' -Force | Out-Null
+Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Starts the Alter model switcher at http://127.0.0.1:8091 (no model).' -Force | Out-Null
 $t = Get-ScheduledTask -TaskName $Name
 Write-Host "Registered '$Name': state $($t.State), runs at sign-in of $user with $py."

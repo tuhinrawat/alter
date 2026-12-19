@@ -471,7 +471,7 @@ def live():
 
 
 def _switcher(method, path, body=None):
-    req = urllib.request.Request("http://127.0.0.1:8090" + path, method=method,
+    req = urllib.request.Request(AP.SWITCHER_URL + path, method=method,
                                  data=json.dumps(body or {}).encode() if method == "POST" else None,
                                  headers={"Content-Type": "application/json", "X-Strata-Switcher": "1"})
     with urllib.request.urlopen(req, timeout=180) as r:

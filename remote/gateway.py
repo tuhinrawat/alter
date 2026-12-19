@@ -6,7 +6,7 @@ https://<this-pc>.<tailnet>.ts.net with a real certificate; it is never on the p
 Every request must carry the Tailscale identity header that `tailscale serve` adds (Tailscale-User-Login), and that login
 must be in allowed.json (the PC owner's, written by setup). Requests are then passed on as if they came from this PC:
     /th/...        -> terminal host 127.0.0.1:8092 (terminal, approvals, Code mode, frontier, integrations, chat sync)
-    /switcher/...  -> model switcher 127.0.0.1:8090 (its page and /api)
+    /switcher/...  -> model switcher 127.0.0.1:8091 (its page and /api)
     everything else-> Strata 127.0.0.1:8080 (the chat page, /v1, /metrics ...)
 Responses are streamed as they arrive (chat tokens, long tool calls). Standard library only.
 """
@@ -30,7 +30,9 @@ if TEST:
     PORT = 8096
 ALLOWED = os.path.join(HERE, "allowed.json")
 LOG = os.path.join(HERE, "gateway.log")
-UP = {"strata": ("127.0.0.1", 8080), "th": ("127.0.0.1", 8092), "switcher": ("127.0.0.1", 8090)}
+sys.path.insert(0, os.path.dirname(HERE))
+import alter_paths as AP  # noqa: E402
+UP = {"strata": ("127.0.0.1", 8080), "th": ("127.0.0.1", 8092), "switcher": ("127.0.0.1", AP.SWITCHER_PORT)}
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding",
        "upgrade", "host", "origin", "referer", "content-length", "accept-encoding"}
 APP = os.path.join(HERE, "app")              # home-screen app files: manifest, icons, service worker, offline page

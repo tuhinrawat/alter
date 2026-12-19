@@ -1,8 +1,11 @@
 # Starts the switcher if it is not running, starts the last-used model if no model is serving, and opens the page.
 # Add -NoOpen to skip the browser, -NoModel to skip starting a model.
 param([switch]$NoOpen, [switch]$NoModel)
-$base = 'http://127.0.0.1:8090'
 $alter = Split-Path $PSScriptRoot -Parent
+$port = 8091
+$cfg = Join-Path $alter 'alter.json'
+if (Test-Path $cfg) { $j = Get-Content $cfg -Raw | ConvertFrom-Json; if ($j.switcher_port) { $port = [int]$j.switcher_port } }
+$base = "http://127.0.0.1:$port"
 . (Join-Path $PSScriptRoot 'alter-python.ps1')
 
 function Get-SwitcherStatus {

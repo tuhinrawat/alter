@@ -3,7 +3,7 @@ Strata chat terminal (local add-on, not part of Strata)
 terminal_host.py  The persistent terminal: ONE long-lived PowerShell. Folder, variables, functions, $env: settings and
                   loaded modules carry over between commands, like Claude Code's terminal. Background jobs run in their own
                   PowerShell with output logs in jobs\. Every command waits for your Run click in the chat.
-                  Started by the model switcher (POST 127.0.0.1:8090/api/terminal), so it survives model switches.
+                  Started by the model switcher (POST 127.0.0.1:8091/api/terminal), so it survives model switches.
                   Exits after 6 hours with nothing to do; starts again on the next command.
 shell_mcp.py      The MCP server Strata starts (registered as "shell" in every run config). Tools: run_command,
                   read_output, stop_job. It forwards to the terminal host and asks the switcher to start it if needed.

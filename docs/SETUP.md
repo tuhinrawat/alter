@@ -45,7 +45,7 @@ The installer:
    Strata model config;
 5. registers **Alter switcher** to start when you sign in, starts it, and opens Alter.
 
-Then open the switcher at <http://127.0.0.1:8090> and start or switch to a model. A model that was already running gets
+Then open the switcher at <http://127.0.0.1:8091> and start or switch to a model. A model that was already running gets
 Alter's tools at its next load.
 
 **Check it worked:** the chat header says **Alter**, there is a **⚡ Alter** button with a green dot, and a column of
@@ -105,7 +105,7 @@ Turning it off in the panel removes the Tailscale Serve setting.
 | Port | What | Reachable from |
 |---|---|---|
 | 8080 | Strata (chat page, OpenAI- and Anthropic-compatible API) | this PC |
-| 8090 | Model switcher | this PC |
+| 8091 | Model switcher (8090 is left free for NVIDIA NOCA's router) | this PC |
 | 8092 | Alter host (terminal, agent, frontier, integrations, chats, notifications) | this PC (Strata's page only) |
 | 8095 | Alter Remote gateway | this PC; published only to your tailnet by Tailscale Serve |
 
@@ -137,7 +137,7 @@ your chats and project data, so copy anything you want to keep first.
 | Symptom | Look at |
 |---|---|
 | No sidebar icons and no ⚡ Alter button | Refresh the page; click ⚡; run `python -I ui-patch\apply_ui_patch.py --status` |
-| "The terminal is not available" | `shell-tool\shell-tool.log`; is the switcher running (<http://127.0.0.1:8090>)? |
+| "The terminal is not available" | `shell-tool\shell-tool.log`; is the switcher running (<http://127.0.0.1:8091>)? |
 | A new integration does not appear | Integrations → Reload now; then Connected shows "Ready" or "Did not start" with the reason |
 | The phone shows "Can't reach your PC" | Is the PC on and awake? Is Tailscale on on both devices? Does Devices say Remote access is on? |
 | Frontier calls do nothing | Frontier panel: level not Off, a provider key set, the project allowed, budget left |

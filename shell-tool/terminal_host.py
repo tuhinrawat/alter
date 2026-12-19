@@ -29,6 +29,8 @@ from urllib.parse import urlparse, parse_qs
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)            # started with -I (no script folder on the path): load our own modules from here
 sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives here (installed with pip --target)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
@@ -433,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
         """The page's Turbo button: relayed to the model switcher, which runs <Alter>\\turbo\\turbo.py."""
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
-        req = urllib.request.Request("http://127.0.0.1:8090/api/turbo", method=method, data=b"{}" if method == "POST" else None,
+        req = urllib.request.Request(AP.SWITCHER_URL + "/api/turbo", method=method, data=b"{}" if method == "POST" else None,
                                      headers={"Content-Type": "application/json", "X-Strata-Switcher": "1"})
         try:
             with urllib.request.urlopen(req, timeout=120) as r:

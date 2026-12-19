@@ -94,5 +94,5 @@ if (-not $NoAutostart) {
 Step 'Starting'
 & (Join-Path $alter 'switcher\open.ps1') -NoOpen
 if (-not $NoOpen) { Start-Process 'http://127.0.0.1:8080' }
-Write-Host "`nAlter is set up. Chat: http://127.0.0.1:8080   Models: http://127.0.0.1:8090" -ForegroundColor Green
+Write-Host "`nAlter is set up. Chat: http://127.0.0.1:8080   Models: http://127.0.0.1:8091" -ForegroundColor Green
 Write-Host 'Next: add a frontier key (the ◍ Frontier panel), connectors and skills (⊕), and your phone (📱 Devices). See docs\SETUP.md.'

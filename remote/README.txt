@@ -5,7 +5,7 @@ How it works
   gateway.py checks the Tailscale login (allowed.json) and passes requests on as if they came from this PC:
      /            -> Strata 127.0.0.1:8080 (chat page, /v1, metrics)
      /th/...      -> terminal host 127.0.0.1:8092 (terminal, approvals, Code mode, frontier, integrations, chats, notifications)
-     /switcher/   -> model switcher 127.0.0.1:8090
+     /switcher/   -> model switcher 127.0.0.1:8091
      /_app/...    -> home-screen app files in app\ (manifest, icons, service worker, offline page)
   Nothing listens on your network or the internet; only devices signed in to YOUR Tailscale account reach it.
 

@@ -32,7 +32,7 @@ it is sent is logged for you to read.
 | **Alter Remote** | Use Alter from your phone or laptop through [Tailscale](https://tailscale.com) (only your own devices; nothing public). Chats sync to the PC, a phone layout you can add to the Home Screen, and notifications when the model needs your OK or finishes |
 | **Self-repair** | Alter checks every minute that its additions are still in place (after a Strata update, for example) and puts them back: the **⚡ Alter** button |
 | **GPU safety** | A 2 GB VRAM reserve so the desktop and other apps keep working; no overclocking, power or driver changes |
-| **Model switcher** | A small page (127.0.0.1:8090) to pick a model and context length, start, stop and switch |
+| **Model switcher** | A small page (127.0.0.1:8091) to pick a model and context length, start, stop and switch |
 
 Measured on 6 hard coding tasks with hidden tests the agent never sees ([docs/EVALUATION.md](docs/EVALUATION.md)):
 
@@ -57,7 +57,7 @@ Strata server :8080 ── chat page + Alter add-ons (ui-patch/*.js, *.css)
    ▼
 Alter host :8092 (shell-tool/terminal_host.py)
    terminal + approvals · Code mode agent · frontier supervision · integrations · chats · notifications
-Model switcher :8090 (switcher/) ── starts models, runs the self-repair (turbo/) every minute
+Model switcher :8091 (switcher/) ── starts models, runs the self-repair (turbo/) every minute
 Alter Remote gateway :8095 (remote/) ── only behind `tailscale serve`, only for your Tailscale login
 ```
 
@@ -75,7 +75,7 @@ Everything listens on 127.0.0.1 only. The host answers only Strata's page; the t
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-4. Open <http://127.0.0.1:8080>. Reload the model once from the switcher (<http://127.0.0.1:8090>), so it picks
+4. Open <http://127.0.0.1:8080>. Reload the model once from the switcher (<http://127.0.0.1:8091>), so it picks
    up Alter's tools.
 
 Full guide, including frontier keys, integrations, phone access and troubleshooting: **[docs/SETUP.md](docs/SETUP.md)**.

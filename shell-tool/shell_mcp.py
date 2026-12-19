@@ -18,6 +18,12 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
 BASE = f"http://127.0.0.1:{PORT}"
+sys.path.insert(0, os.path.dirname(HERE))
+try:
+    import alter_paths as _AP
+    SWITCHER_URL = _AP.SWITCHER_URL
+except ImportError:
+    SWITCHER_URL = "http://127.0.0.1:8091"
 TOKEN_FILE = os.path.join(HERE, "host.token" if PORT == 8092 else f"host-{PORT}.token")
 HOST_SCRIPT = os.path.join(HERE, "terminal_host.py")
 out_lock = threading.Lock()
@@ -48,7 +54,7 @@ def ensure_host():
             # Ask the model switcher to start it: Strata ends everything its tool servers start at a model switch,
             # and the terminal should outlive that. Only if the switcher is not there, start it here.
             try:
-                req = urllib.request.Request("http://127.0.0.1:8090/api/terminal", data=b"{}", method="POST",
+                req = urllib.request.Request(SWITCHER_URL + "/api/terminal", data=b"{}", method="POST",
                                              headers={"Content-Type": "application/json", "X-Strata-Switcher": "1"})
                 with urllib.request.urlopen(req, timeout=20) as r:
                     if json.loads(r.read()).get("ok") and healthy():

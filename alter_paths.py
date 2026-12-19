@@ -35,7 +35,7 @@ def here(*parts):
 HOST = here("shell-tool")            # terminal / Code mode / frontier / integrations / Remote endpoints (127.0.0.1:8092)
 UI = here("ui-patch")                # the page add-ons
 TURBO = here("turbo")                # the self-repair ("Alter guard")
-SWITCHER = here("switcher")          # the model switcher (127.0.0.1:8090)
+SWITCHER = here("switcher")          # the model switcher (127.0.0.1:SWITCHER_PORT)
 REMOTE = here("remote")              # Alter Remote: gateway, home-screen app, keys (git-ignored)
 INTEGRATIONS = here("integrations")  # catalog (committed) + your installed connectors and skills (git-ignored)
 CHATS = here("chats")
@@ -45,6 +45,11 @@ PROJECTS_DATA = here("projects-data")
 STRATA_HOME = os.path.expandvars(CFG.get("strata_home") or r"%LOCALAPPDATA%\Strata")
 STRATA_DATA = os.path.expandvars(CFG.get("strata_data") or (ROOT if os.path.isdir(here("terminal")) else STRATA_HOME))
 MODEL_ROOTS = [os.path.expandvars(p) for p in (CFG.get("model_roots") or [os.path.join(STRATA_DATA, "models")])]
+
+
+# The model switcher's port. 8091 by default: NVIDIA's NOCA router always uses 8090. "switcher_port" in alter.json overrides.
+SWITCHER_PORT = int(CFG.get("switcher_port") or 8091)
+SWITCHER_URL = f"http://127.0.0.1:{SWITCHER_PORT}"
 
 
 def _python():

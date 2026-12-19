@@ -1,6 +1,6 @@
 """Strata model switcher: a small local page to pick the served model and context.
 
-Runs on 127.0.0.1:8090 next to the Strata server (127.0.0.1:8080). Models from the model folders in alter.json.
+Runs on 127.0.0.1:8091 (alter.json switcher_port) next to the Strata server (127.0.0.1:8080). Models from the model folders in alter.json.
 Official-engine models start with `strata launch` (one preset per model and context); the self-built Q4 entry starts
 with `strata serve` and this switcher tracks its process. Standard library only; started with Strata's bundled Python.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import switcher_core as C
 
-HOST, PORT = "127.0.0.1", 8090
+HOST = "127.0.0.1"   # PORT: alter_paths.SWITCHER_PORT (8091), set below once alter_paths is imported
 
 
 def commit_charge():
@@ -123,6 +123,7 @@ import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import alter_paths as AP  # noqa: E402  where Alter and Strata live (alter.json)
 TERMINAL_HOST = Path(AP.HOST) / "terminal_host.py"
+PORT = AP.SWITCHER_PORT
 
 
 def terminal_up():
