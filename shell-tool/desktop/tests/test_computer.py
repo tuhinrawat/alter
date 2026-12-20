@@ -44,7 +44,8 @@ class FakeHelper:
         if op == "launch":
             self.started.append(kw["name"])
             return {"hwnd": 4 if kw["name"] == "Notes" else 5, "app": kw["name"], "title": "my diary" if kw["name"] == "Notes" else "Calc", "isNew": False, "documents": kw["name"] == "Notes"}
-        if op == "show":
+        if op in ("show", "tuck"):
+            self.asked = [*getattr(self, "asked", []), op]
             return {"shown": True}
         if op == "shape":
             return {"same": self.same}

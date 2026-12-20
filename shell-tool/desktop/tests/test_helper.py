@@ -168,6 +168,22 @@ class HelperTest(unittest.TestCase):
         t.join()
         print("ms in front:", worst, flush=True)
 
+    def test_a_minimized_window_is_read_and_put_back(self):
+        user = ctypes.WinDLL("user32")
+        user.GetForegroundWindow.restype = wintypes.HWND
+        for op in ("show", "read", "look"):
+            user.ShowWindow(wintypes.HWND(self.hwnd), 7)                                   # minimized, without giving the keyboard to it
+            self.assertTrue(user.IsIconic(wintypes.HWND(self.hwnd)))
+            self.ok(op, hwnd=self.hwnd)
+            self.assertFalse(user.IsIconic(wintypes.HWND(self.hwnd)), op)
+            self.assertNotEqual(user.GetForegroundWindow(), self.hwnd, op)
+            self.assertIn("Customer name", [c["name"] for c in self.ok("read", hwnd=self.hwnd)["controls"]])
+            self.assertEqual(self.ok("tuck")["tucked"], 1)
+            self.assertTrue(user.IsIconic(wintypes.HWND(self.hwnd)), op)
+        user.ShowWindow(wintypes.HWND(self.hwnd), 4)
+        self.ok("read", hwnd=self.hwnd)
+        self.assertEqual(self.ok("tuck")["tucked"], 0)                                    # it was open before, so it stays open
+
     def test_scroll(self):
         c = self.controls()
         self.assertNotIn("Item 60", c)

@@ -121,7 +121,13 @@ def _run(t, hwnd):
             finally:
                 b.close()
         else:
-            r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
+            try:
+                r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
+            finally:
+                try:
+                    helper.ask("tuck")                        # what was minimized before is minimized again
+                except D.DesktopError:
+                    pass
     except (D.DesktopError, B.BrowserError) as e:
         r = {"done": False, "verified": False, "summary": str(e), "why": ""}
     except (urllib.error.URLError, TimeoutError, OSError) as e:

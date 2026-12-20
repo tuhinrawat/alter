@@ -256,6 +256,7 @@ checked and opened.
 
 - Some Windows apps, such as WhatsApp, are a frame around a web page. Alter reads that page's own buttons, fields and lists too, so it does
   not have to work from pictures. Only a page that the app itself started and that lies inside its window is read.
+- A minimized window is fine: it comes back behind your other windows, is read, and is minimized again when the task ends.
 - **Sign in** can be pressed for several accounts in a row: each opens as a tab in one window. **Done, close it** closes that window, and
   Alter can use its browser again.
 

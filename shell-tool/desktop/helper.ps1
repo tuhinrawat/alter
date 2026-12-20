@@ -8,7 +8,8 @@
 #   {"id":9,"op":"look","hwnd":123}  "spot"  "click_at"       by sight: the window's picture, what is at a point, a click at a point (fx, fy: 0..1)
 #   {"id":5,"op":"apps"}                                      installed apps Alter may open, by name
 #   {"id":6,"op":"launch","name":"Calculator"}                starts one of those (never a path or arguments) and finds its window
-#   {"id":7,"op":"show","hwnd":123}                           a minimized window comes back, without taking the keyboard
+#   {"id":7,"op":"show","hwnd":123}                           a minimized window comes back, behind the others and without taking the keyboard
+#   {"id":10,"op":"tuck"}                                    windows that came back this way are minimized again, unless the person is using them
 #   {"id":8,"op":"shape","hwnd":123}                          are the controls still the ones of the last read? (values do not count)
 # Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. Acting goes through
 # Windows' newer automation interface with AutoSetFocus off, because the .NET one brings the app to the front and what the person is
@@ -272,9 +273,27 @@ public static class AlterDesk {
         IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return 0;
         try { var i = new PBI(); int got; return NtQueryInformationProcess(p, 0, ref i, Marshal.SizeOf(typeof(PBI)), out got) == 0 ? (uint)i.Parent.ToInt64() : 0; } finally { CloseHandle(p); }
     }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
+    static readonly HashSet<IntPtr> back = new HashSet<IntPtr>(), noPage = new HashSet<IntPtr>();
+    static void Back(IntPtr h) {
+        if (!IsIconic(h)) return;
+        ShowWindow(h, 4); SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x13);       // shown without the keyboard, then behind the others: not moved, sized or activated
+        back.Add(h); noPage.Remove(h);
+    }
+    static object Tuck() {
+        int n = 0; foreach (IntPtr h in back) if (IsWindow(h) && !IsIconic(h) && GetForegroundWindow() != h) { ShowWindow(h, 7); n++; }
+        back.Clear(); return new { tucked = n };
+    }
     static List<IntPtr> Pages(IntPtr h) {
+        var t = Stopwatch.StartNew(); bool shell; List<IntPtr> p;
+        // a window that has just come back needs a moment to put its page in place; one without such a page is waited for only once
+        while ((p = PagesNow(h, out shell)).Count == 0 && shell && !IsIconic(h) && !noPage.Contains(h)) { if (t.ElapsedMilliseconds > 2000) noPage.Add(h); else Thread.Sleep(50); }
+        return p;
+    }
+    static List<IntPtr> PagesNow(IntPtr h, out bool isShell) {
         var pages = new List<IntPtr>(); bool shell = false; uint app = PidOf(h);
         EnumChildWindows(h, delegate(IntPtr c, IntPtr l) { uint q; GetWindowThreadProcessId(c, out q); if (q == app && ClassOf(c) == "chrome_widgetwin_0") shell = true; return !shell; }, IntPtr.Zero);
+        isShell = shell;
         if (!shell || IsIconic(h)) return pages;
         RECT a; GetWindowRect(h, out a);
         EnumWindows(delegate(IntPtr w, IntPtr l) {
@@ -315,6 +334,7 @@ public static class AlterDesk {
     static readonly HashSet<IntPtr> pagesSeen = new HashSet<IntPtr>();
 
     static object Read(IntPtr h) {
+        Back(h);                                                // the person may have minimized it in the meantime
         AutomationElement root = AutomationElement.FromHandle(h);
         string title = Title(h);
         List<AutomationElement> found = Found(h); var shape = new HashSet<string>();
@@ -503,7 +523,7 @@ public static class AlterDesk {
 
     // ---- by sight (sight.py): fx, fy are fractions of the window's picture
     static object Look(IntPtr h, Dictionary<string, object> q) {
-        if (IsIconic(h)) throw new Refuse("minimized", "the window is minimized");
+        Back(h);
         RECT r; GetWindowRect(h, out r); int w = r.R - r.L, t = r.B - r.T; if (w <= 0 || t <= 0) throw new Refuse("empty", "the window has no size");
         using (var bmp = new Bitmap(w, t, PixelFormat.Format32bppArgb)) {
             using (var g = Graphics.FromImage(bmp)) {
@@ -650,7 +670,8 @@ public static class AlterDesk {
                 else if (op == "click_at") res = ClickAt(Window(q["hwnd"]), q);
                 else if (op == "apps") res = new { apps = Apps().ConvertAll(x => x.Name) };
                 else if (op == "launch") res = Launch((string)q["name"]);
-                else if (op == "show") { IntPtr h = new IntPtr(Convert.ToInt64(q["hwnd"])); if (IsIconic(h)) ShowWindow(h, 4); res = new { shown = true }; }
+                else if (op == "show") { IntPtr h = new IntPtr(Convert.ToInt64(q["hwnd"])); Back(h); res = new { shown = true }; }
+                else if (op == "tuck") res = Tuck();
                 else if (op == "shape") res = new { same = SameShape(Window(q["hwnd"])) };
                 else throw new Refuse("bad", "unknown op " + op);
                 output.WriteLine(js.Serialize(new { id = id, ok = true, result = res }));
