@@ -143,6 +143,23 @@ Tasks · Terminal · Changes (git) · Plan · System (GPU, memory, context) · F
 · Files (a read-only tree and viewer; step cards link to files) · Preview (your local dev server in a sandboxed frame,
 found automatically from job output) · Integrations · Devices.
 
+## Computer (native Windows apps)
+
+The **Computer** panel lets the local model work one open Windows app for you. Pick the window, write the goal, press Start.
+
+- **Native:** Windows UI Automation through a small helper (`shell-tool/desktop/helper.ps1`). Nothing to install, no admin
+  rights, no virtual machine. It uses named controls ("the Save button"), not screen positions, and does not move your mouse.
+- **You approve every change:** each press and each text shows on the approval card first. **Stop now** ends the task at
+  once, also while a card is waiting. Declining a step ends the task.
+- **Approval is tied to the control:** if it has changed since the card was shown, nothing is pressed.
+- **Never used:** terminals, code editors, browsers, File Explorer, Windows settings, password managers and Claude.
+  Password fields are never read or filled.
+- **Checked:** after the last step a fresh model call compares the goal with what the window shows.
+- **Not isolated:** it works on your real apps. Apps that do not describe their controls to Windows (many games, some
+  custom-drawn programs) cannot be used.
+
+Tests: `shell-tool/desktop/tests/` (`eval_qwen.py` measures the local model on a dummy window).
+
 ## Integrations and skills
 
 - **Catalog:** Context7, DeepWiki, Hugging Face, GitHub, Notion, Brave Search, folders on this PC, a memory graph,

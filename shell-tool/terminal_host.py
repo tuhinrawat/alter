@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
+import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
 PAGE_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
@@ -240,9 +241,9 @@ denied = {}
 by_call = {}        # the MCP request's call id -> approval id
 
 
-def ask(command, description, background, call_id, sess=None, extra=None):
+def ask(command, description, background, call_id, sess=None, extra=None, key=None):
     sess = sess or session
-    key = " ".join(command.split()).lower()
+    key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
     if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
         entry = transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
                                description=description + " (always allowed)", status="running")
@@ -420,14 +421,14 @@ class Handler(BaseHTTPRequestHandler):
             code, out = 500, {"error": str(e)}
         return self._reply(code, out)
 
-    def _notify(self, method, u, body=None):
+    def _notify(self, method, u, body=None, mod=notify):
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         q = parse_qs(u.query)
         try:
-            code, out = notify.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {})
+            code, out = mod.handle(method, u.path, lambda k: (q.get(k) or [""])[0], body or {})
         except Exception as e:      # noqa: BLE001
-            log(f"notify error on {u.path}: {e!r}")
+            log(f"{mod.__name__} error on {u.path}: {e!r}")
             code, out = 500, {"error": str(e)}
         return self._reply(code, out)
 
@@ -457,6 +458,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._module("remote", "GET", u)
         if u.path.startswith("/notify/"):
             return self._notify("GET", u)
+        if u.path.startswith("/computer/"):
+            return self._notify("GET", u, mod=computer)
         if u.path.startswith("/chats/"):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
@@ -468,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = [{"id": k, "command": v["command"], "cwd": v["cwd"], "description": v["description"],
                           "background": v["background"], "age_s": round(time.time() - v["created"]),
                           "kind": v.get("kind", "command"), "diff": v.get("diff"), "path": v.get("path"),
-                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice")}
+                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal")}
                          for k, v in pending.items() if v["decision"] is None]
             return self._reply(200, {"pending": items, "timeout_s": APPROVAL_TIMEOUT_S})
         if u.path == "/terminal":
@@ -496,6 +499,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._module("remote", "POST", u, body)
         if u.path.startswith("/notify/"):
             return self._notify("POST", u, body)
+        if u.path.startswith("/computer/"):
+            return self._notify("POST", u, body, mod=computer)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
             if not self._page():
                 return self._reply(403, {"error": "not allowed"})
@@ -580,6 +585,7 @@ def main():
     session = Session()
     agent.init(sys.modules[__name__])
     frontier.init(log)
+    computer.init(sys.modules[__name__])
     with open(TOKEN_FILE, "w", encoding="utf-8") as f:
         f.write(TOKEN)
     threading.Thread(target=idle_watch, daemon=True).start()

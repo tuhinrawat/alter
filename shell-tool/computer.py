@@ -1,0 +1,108 @@
+"""computer.py - the Computer panel's backend (/computer/*, served by terminal_host.py): one desktop task at a time.
+
+The person picks an open window and writes a goal; the local model works that window's controls (desktop\\desktop.py). Every
+press and every text goes through the same approval card as a terminal command (terminal_host.ask), and Stop ends the task at
+once, also while a card is waiting. The running task lives in memory, so this module is never hot-reloaded.
+"""
+import json
+import threading
+import time
+import urllib.error
+import uuid
+
+from desktop import desktop as D
+
+H = None                                   # terminal_host, set by init()
+helper = D.Helper()
+lock = threading.Lock()
+task, history = None, []                   # the running or last task; earlier ones, newest first (this run of the host)
+
+
+def init(host):
+    global H
+    H = host
+
+
+def wording(app, action, c, text):
+    """What the approval card shows: exactly what will happen, to which control."""
+    name = f'"{c["name"]}"' if c["name"] else "(unnamed)"
+    if action == "set_text":
+        return f"Type into {name} in {app}:\n{text}"
+    return f"Press {name} ({c['role']}{', now ' + c['value'] if c['value'] else ''}) in {app}"
+
+
+def start(body):
+    global task
+    goal = str(body.get("goal") or "").strip()[:2000]
+    if not goal:
+        return 400, {"error": "say what should be done"}
+    win = next((w for w in helper.ask("windows", timeout=60)["windows"] if w["hwnd"] == body.get("hwnd")), None)
+    if not win or win["blocked"]:
+        return 400, {"error": "that window is closed, or Alter may not use it"}
+    with lock:
+        if task and task["running"]:
+            return 409, {"error": "a task is already running; stop it first"}
+        if task:
+            history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "secs", "steps")})
+            del history[20:]
+        task = {"id": uuid.uuid4().hex[:8], "goal": goal, "app": win["app"], "title": win["title"], "running": True, "steps": [],
+                "done": None, "verified": None, "summary": "", "why": "", "secs": 0, "call": None, "started": time.time(),
+                "stop": threading.Event()}
+        threading.Thread(target=_run, args=(task, win["hwnd"]), daemon=True).start()
+    return 200, status()
+
+
+def _run(t, hwnd):
+    def confirm(app, action, c, text, why):
+        t["call"] = uuid.uuid4().hex
+        # numbered, so a step declined in an earlier task is asked again instead of being declined from memory
+        step = f"step {len(t['steps']) + 1}, task {t['id']}"
+        decision, _ = H.ask(wording(app, action, c, text), why, False, t["call"],
+                            extra={"kind": "desktop", "cwd": f"{app} - {step}", "goal": t["goal"]}, key=f"{t['id']} {uuid.uuid4().hex}")
+        t["call"] = None
+        return decision == "allow"
+    try:
+        r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
+    except D.DesktopError as e:
+        r = {"done": False, "verified": False, "summary": str(e), "why": ""}
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        r = {"done": False, "verified": False, "summary": f"the local model did not answer ({e}); is one loaded?", "why": ""}
+    except Exception as e:      # noqa: BLE001 - the panel must never be left on "running"
+        H.log(f"computer task {t['id']}: {e!r}")
+        r = {"done": False, "verified": False, "summary": f"the task failed: {e}", "why": ""}
+    t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], secs=round(time.time() - t["started"], 1), running=False)
+    H.log(f"computer task {t['id']} in {t['app']}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}")
+
+
+def stop():
+    t = task
+    if t and t["running"]:
+        t["stop"].set()
+        with H.lock:                                          # a card that is waiting goes away: the step does not happen
+            item = H.pending.get(H.by_call.get(t["call"]))
+            if item and item["decision"] is None:
+                item["decision"] = "cancel"
+                item["event"].set()
+    return 200, status()
+
+
+def status():
+    t = task
+    return {"task": None if not t else {k: v for k, v in t.items() if k not in ("stop", "call")}, "history": history}
+
+
+def handle(method, path, q, body):
+    p = path[len("/computer"):]
+    try:
+        if method == "GET" and p == "/windows":
+            wins = helper.ask("windows", timeout=60)["windows"]
+            return 200, {"windows": [w for w in wins if not w["blocked"]], "blocked": sorted({w["app"] for w in wins if w["blocked"]})}
+        if method == "GET" and p == "/status":
+            return 200, status()
+        if method == "POST" and p == "/start":
+            return start(body)
+        if method == "POST" and p == "/stop":
+            return stop()
+    except D.DesktopError as e:
+        return 502, {"error": str(e)}
+    return 404, {"error": "not found"}
