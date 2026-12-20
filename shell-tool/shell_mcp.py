@@ -16,6 +16,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import choose                       # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
 BASE = f"http://127.0.0.1:{PORT}"
@@ -125,6 +128,7 @@ TOOLS = [
     {"name": "stop_job",
      "description": "Stop a background job (and everything it started).",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    choose.TOOL,
     {"name": "price_data", "description": 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.',
      "inputSchema": {"type": "object", "properties": {"symbols": {"type": "array", "items": {"type": "string"}, "description": 'the names as the person said them, such as HDFC Bank; never make up a symbol, because it can be another company. Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'},
                                                       "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"], "description": "default 1y"}}, "required": ["symbols"]}},
@@ -138,16 +142,16 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {'do': {'type': 'string', 'enum': ['read', 'set', 'open']}, 'name': {'type': 'string', 'description': 'the setting or page; leave out with read to see all'}, 'value': {'type': 'string', 'description': 'on, off, a number, left, center, or the path of a picture'}}, "required": ['do']}},
     {"name": "morning_brief", "description": "The person's morning brief: their holdings with moves, headlines about them, and emails that wait for them, as made last. Use it for questions about today's brief, and for the holdings when a recent reading is enough. new: true makes a fresh one, which takes a few minutes; only when they ask for that.",
      "inputSchema": {"type": "object", "properties": {'new': {'type': 'boolean'}}, "required": []}},
-    {"name": "read_long", "description": 'Read a very long text file completely and answer a question about it: months of an exported WhatsApp chat (.txt or .zip), a log, notes. It studies the whole file part by part and counts messages exactly. The person approves the file once. For WhatsApp this is the most complete way: in the phone app, open the chat, menu, More, Export chat, Without media, and save it to the PC.',
+    {"name": "read_long", "description": 'Read a very long text file completely and answer a question about it: months of an exported WhatsApp chat (.txt or .zip), a log, notes. It studies the whole file part by part and counts messages exactly. Not for totals, counts or averages of a data file such as a CSV: work those out with run_command. The person approves the file once. For WhatsApp this is the most complete way: in the phone app, open the chat, menu, More, Export chat, Without media, and save it to the PC.',
      "inputSchema": {"type": "object", "properties": {'path': {'type': 'string', 'description': 'full path, or starting with Downloads, Documents, Desktop'}, 'question': {'type': 'string', 'description': 'everything the person wants to know, complete'}, 'since': {'type': 'string', 'description': 'only from this day on, such as 2026-06-20'}}, "required": ["path", "question"]}},
     {"name": "show_page", "description": 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.',
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "A short name; the same name again replaces the page"},
          "html": {"type": "string", "description": "The complete page"}, "path": {"type": "string", "description": "Instead of html: an existing .html file"},
          "device": {"type": "string", "enum": ["desktop", "phone"], "description": "phone for a mobile app"}}, "required": ["title"]}},
-    {"name": "use_browser", "description": "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster.",
+    {"name": "use_browser", "description": "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. One task takes any number of websites: for the same facts from several sites or pages give all the addresses in one task, never one task for each site. For a general question a web search is faster.",
      "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}, "wait": {'type': 'boolean', 'description': 'false: it goes on by itself while the conversation continues. Use false when the person wants to keep talking, or asks for several things at once; leave it out when the answer needs the result'}}, "required": ["task"]}},
-    {"name": "use_apps", "description": 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files), use run_command instead; for a new Excel or Word file use make_report.',
+    {"name": "use_apps", "description": 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files), use run_command instead; for a new Excel or Word file use make_report. When a form holds a choice you have to work out (which supplier, which date), first check every option against every condition the person gave, and start this only when the choice is final, because a saved form can be an order.',
      "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}, "wait": {'type': 'boolean', 'description': 'false: it goes on by itself while the conversation continues. Use false when the person wants to keep talking, or asks for several things at once; leave it out when the answer needs the result'}}, "required": ["task"]}},
     {"name": "computer_result", "description": 'The result of a use_browser or use_apps task: go on waiting for one that was still working, or get the one that was started with wait: false.', "inputSchema": {"type": "object", "properties": {'task': {'type': 'string', 'description': 'its id; leave out for the last one'}}}},
 ]
@@ -172,6 +176,9 @@ def handle(msg):
                 r = call("/job/read", args, timeout=30)
             elif name == "stop_job":
                 r = call("/job/stop", args, timeout=30)
+            elif name == "compare_options":
+                text, bad = choose.tool(args)                         # only arithmetic on what it was given
+                r = {"text": text, "isError": bad}
             elif name == "price_data":
                 r = call("/price-tool", {"arguments": args, "call_id": str(mid)}, timeout=400)
             elif name == "make_report":

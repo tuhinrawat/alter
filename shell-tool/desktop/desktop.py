@@ -301,7 +301,20 @@ def parts_of(goal):
         if isinstance(x, dict) and str(x.get("part") or "").strip():
             v = x.get("values") if isinstance(x.get("values"), list) else []
             out.append((str(x["part"]).strip()[:300], [str(t) for t in v if flat(t) and flat(t) in flat(goal)]))
-    return out[:12] or [(goal, [])]
+    every = [t for _, v in out for t in v]
+    return [(p, [t for t in v if not is_label(t, every, goal)]) for p, v in out[:12]] or [(goal, [])]
+
+
+def names_window(value, windows):
+    """Whether a value only says which window is meant: the app's name with words of its title, in any order ('Cafe Office: OrderApp')."""
+    words = lambda t: set(re.findall(r"\w+", flat(t)))                # noqa: E731
+    return any(words(v["app"]) and words(v["app"]) <= words(value) <= words(v["app"]) | words(v["title"]) for pair in windows for v in pair if v)
+
+
+def is_label(value, every, goal):
+    """Whether the goal only uses this as the name of a field: without quotes, and right before another value ('supplier name = Oak')."""
+    nexts = "|".join(re.escape(flat(t)) for t in every if flat(t) != flat(value))
+    return bool(nexts and re.search(r"(?<![\w\"'])" + re.escape(flat(value)) + r"\s*(?:=|:|\bto\b|\bis\b)\s*[\"']?(?:" + nexts + r")(?!\w)", flat(goal)))
 
 
 def changes(before, after):
@@ -324,7 +337,7 @@ def happened(step):
     return not step["result"].startswith(("declined", "refused", "not run", "not known")) and "not as asked" not in step["result"]
 
 
-def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=()):
+def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=(), effort="low"):
     """A second look by the local model in a fresh conversation, part by part. It gets evidence, not the worker's word: every window that
     was used ([(before, after or None when closed)]), the differences, and the steps the helper carried out. A part counts as met only
     if it points at evidence that exists, and if the exact names, texts and numbers of the goal stand in the evidence, letter by letter;
@@ -379,7 +392,7 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=()):
         v = re.compile(r"(?<!\w)" + re.escape(flat(value)) + r"(?!\w)")
         return next((i for i in proof if v.search(flat(proof[i]))), None)
     for attempt in range(2):
-        reply = chat(msgs, max_tokens=6000).get("content") or ""
+        reply = chat(msgs, max_tokens=6000, effort=effort).get("content") or ""
         d, wrong, parts = as_json(reply), [], []
         got = {x.get("n"): x for x in d.get("parts") or [] if isinstance(x, dict)} if isinstance(d.get("parts"), list) else {}
         for n, (need, values) in enumerate(needs, 1):
@@ -396,6 +409,8 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=()):
                     state = "not shown"
                 for v in values:
                     at = stands(v)
+                    if at is None and names_window(v, windows):       # not a text to find, only which window was meant
+                        continue
                     if at is None:
                         state, x = "not met", {"why": f"{json.dumps(v, ensure_ascii=False)} does not stand exactly like that in any window or step"}
                         break
@@ -409,6 +424,9 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=()):
                   + ". Look at the evidence again and give the whole JSON again. If there is no evidence for a part, its state is not shown or not met."}]
     for x in extra:
         i = str(x.get("id") or "").strip("[] ")
+        s = steps[int(i[1:]) - 1] if re.fullmatch(r"S[1-9]\d*", i) and int(i[1:]) <= len(steps) else None
+        if s and s["action"] == "open" and re.match(r"https?://", str(s["control"])):
+            continue                                                  # looking at a page, also twice, changes nothing
         if i in proof:
             parts.append({"need": "Nothing is changed that was not asked for", "state": "not met", "proof": [proof[i][:300]], "why": str(x.get("why") or "")[:300]})
     bad = [x for x in parts if x["state"] != "met"]

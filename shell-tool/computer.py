@@ -8,6 +8,7 @@ change goes through the same approval card as a terminal command (terminal_host.
 together, and Stop ends the task at once, also while a card is waiting or between two steps. The running task lives in memory, so this module is never hot-reloaded.
 """
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -198,10 +199,20 @@ def stop(which=None):
 TOOL_WAIT_S = 600                           # Strata ends a chat tool after 660 s; a longer task goes on and is waited for again
 
 
+def same_question(a, b):
+    """Whether two browser tasks differ only in the web address they name."""
+    bare = lambda t: " ".join(re.sub(r"https?://\S+|\b(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", " ", t.casefold()).split())      # noqa: E731
+    return "http" in a + b and len(bare(a)) >= 20 and bare(a) == bare(b) and a.strip() != b.strip()
+
+
 def tool(name, args, by, call, asked, tainted=None):
     """The tools use_browser, use_apps and computer_result. Every card and every rule is the same as for a task started by hand.
     -> (text for the model, failed, whether private things were read)"""
     if name in ("use_browser", "use_apps"):
+        twin = next((x for x in list(active) if x["by"] == by and x["lane"] == "browser" and same_question(x["goal"], str(args.get("task") or ""))), None) if name == "use_browser" else None
+        if twin:
+            return (f"error: task {twin['id']} already asks the same at another address. Browser tasks run one after the other, so one task for each site is slow. Start ONE task that names all the other addresses together; "
+                    "it opens them all and brings the facts back in one table."), True, False
         code, out = start({"goal": args.get("task"), "hwnd": "browser" if name == "use_browser" else 0}, by, asked, call,
                           bool(outbound.foreign(str(args.get("task") or ""))) if tainted is None else tainted)
         if code != 200:

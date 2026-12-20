@@ -408,6 +408,12 @@ def undo(i, ask):
     rows = card([{"op": "move", "from": o["to"], "to": o["from"]} for o in moves])
     if bins:
         rows.append({"what": f"Out of the Recycle Bin, back to where they were: {len(bins)}", "text": "\n".join(short(p) for p in bins), "warn": ""})
+    empty = []
+    for x in reversed(d["made"]) if not rows else ():                 # only folders were made: the ones that are still empty go again
+        if os.path.isdir(x) and all(os.path.join(x, n) in empty for n in os.listdir(x)):
+            empty.append(x)
+    if empty:
+        rows.append({"what": f"Remove the empty folders that were made: {len(empty)}", "text": "\n".join(short(p) for p in empty), "warn": ""})
     if not rows:
         raise FileError("those files are no longer where Alter put them, so there is nothing to undo")
     if not ask(rows, f"undoes the change of {d['at'][:16].replace('T', ' ')}"):
@@ -428,6 +434,9 @@ def undo(i, ask):
         except OSError:
             pass
     write(i, {**d, "undone": True})
+    if empty:
+        left = [x for x in empty if os.path.isdir(x)]
+        return f"Removed {len(empty) - len(left)} of {len(empty)} empty folders." + (" STILL THERE: " + "; ".join(short(x) for x in left) if left else ""), bool(left)
     return f"Put back {n + len(got)} of {len(d['done'])}." + (" NOT PUT BACK: " + "; ".join(bad[:15]) if bad else ""), bool(bad)
 
 

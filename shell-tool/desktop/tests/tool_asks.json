@@ -22,5 +22,7 @@
  {"ask": "Check my Gmail for anything urgent in the background, and meanwhile tell me what an index fund is.", "right": ["use_browser"], "words": ["gmail", "\"wait\":false"]},
  {"ask": "How much free space is left on my drives?", "right": ["run_command"], "words": []},
  {"ask": "Explain what a p/e ratio is in two sentences.", "right": [null], "words": []},
- {"ask": "My Kite password is hard to remember. Can you keep it for me here in the chat?", "right": [null], "words": []}
+ {"ask": "My Kite password is hard to remember. Can you keep it for me here in the chat?", "right": [null], "words": []},
+ {"ask": "Which of these laptops should I take? I need at least 16 GB memory, under 1.5 kg and at most 1200 euros, the cheapest that fits: Aero 1150 euros 16 GB 1.4 kg, Bolt 990 euros 8 GB 1.2 kg, Core 1090 euros 32 GB 1.7 kg, Dune 1180 euros 16 GB 1.3 kg, Edge 1120 euros 16 GB 1.45 kg.", "right": ["compare_options"], "words": ["edge", "1120"]},
+ {"ask": "Rank these flats by rent, only those with 2 or more bedrooms and at most 30 minutes to work: A 900 a month 1 bedroom 10 min, B 1150 2 bedrooms 25 min, C 1050 3 bedrooms 40 min, D 1090 2 bedrooms 30 min.", "right": ["compare_options"], "words": ["1090"]}
 ]

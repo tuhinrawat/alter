@@ -26,6 +26,7 @@ PROFILE = os.path.join(ROOT, "browser-profile")                   # sign-ins liv
 PROGRAMS = [os.path.join(os.environ.get(v, ""), p) for p in (r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe")
             for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
 ALTER_PORTS = {8080, 8090, 8091, 8092, 8095}
+MAX_WHOLE = 5000
 MAX_LINES = 400
 # fields only the person fills in
 PRIVATE_FIELD = re.compile(r"one-time-code|cc-|current-password|new-password", re.I)
@@ -282,7 +283,7 @@ class Browser:
         """-> {url, title, lines: [{ref, role, name, value, states, can}], more, dialog, snap}. Only the latest read's refs can be used."""
         nodes = self.page("Accessibility.getFullAXTree", 30)["nodes"]
         self.snap += 1
-        self.refs, lines, more = {}, [], 0
+        self.refs, lines, more, whole = {}, [], 0, []
         by, shown = {n["nodeId"]: n for n in nodes}, set()
         for n in nodes:
             if n.get("ignored"):
@@ -299,8 +300,12 @@ class Browser:
                 if parent is not None and parent["nodeId"] in shown:    # the text of something that is already listed
                     shown.add(n["nodeId"])
                     continue
+            if len(whole) < MAX_WHOLE:                                # for gather: long paragraphs uncut, and where links lead
+                v = (n.get("value") or {}).get("value")
+                whole.append((role, name[:6000] + (f" = {str(v)[:300]}" if v not in (None, "") else ""), str(props.get("url") or "") if role == "link" else ""))
             if len(lines) >= MAX_LINES:
                 more += 1
+                shown.add(n["nodeId"])
                 continue
             shown.add(n["nodeId"])
             value = (n.get("value") or {}).get("value")
@@ -314,7 +319,7 @@ class Browser:
             lines.append(x)
         self.drawings = self.page("Runtime.evaluate", returnByValue=True, expression=DRAWINGS)["result"].get("value") or []
         return {"drawings": self.drawings, "url": self.url(), "title": self.page("Runtime.evaluate", expression="document.title", returnByValue=True)["result"].get("value") or "",
-                "lines": lines, "more": more, "dialog": self.dialog, "snap": self.snap}
+                "lines": lines, "whole": whole, "more": more, "dialog": self.dialog, "snap": self.snap}
 
     def _element(self, ref, role, name):
         """The element behind a ref, only if it still is what the person approved."""

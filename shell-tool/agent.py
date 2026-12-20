@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 
 import agent_tools as T
+import choose
 
 H = None                                    # the terminal_host module (approvals, terminals, log)
 import os as _os, sys as _sys  # noqa: E401
@@ -585,6 +586,7 @@ TOOLS = [
     fn("read_output", "Read the latest output of a background job and whether it still runs.",
        {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
     fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
+    fn(choose.TOOL["name"], choose.TOOL["description"], choose.TOOL["inputSchema"]["properties"], choose.TOOL["inputSchema"]["required"]),
     fn("price_data", 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.', {"symbols": {"type": "array", "items": S, "description": 'the names as the person said them, such as HDFC Bank; never make up a symbol, because it can be another company. Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'}, "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"]}}, ["symbols"]),
     fn("make_report", 'Make a finished Excel or Word file, which is checked and opened for the person. Use it whenever they want a spreadsheet, a table as a file, a report or a document. Excel: give sheets, with columns and rows. Anything that is worked out gets a formula over column names instead of numbers of your own, for example {"name": "Value", "type": "money", "formula": "={Quantity}*{Price now}", "total": true}. Word: give markdown. It is saved in Alter\'s own reports folder, not in the project.', {'title': {'type': 'string'}, 'sheets': {'type': 'array', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'note': {'type': 'string', 'description': 'one line under the title, such as the source and date'}, 'currency': {'type': 'string', 'description': 'default INR'}, 'columns': {'type': 'array', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'type': {'type': 'string', 'enum': ['text', 'number', 'money', 'percent', 'date'], 'description': 'percent: write values with the sign, 12.5%. date: 2026-12-20'}, 'formula': {'type': 'string', 'description': 'only with column names in curly brackets, numbers, + - * / and SUM, ROUND, ABS, MIN, MAX, AVERAGE, IF. Its type percent: the plain ratio, such as ={Profit}/{Invested}. In formulas a percent column counts as a fraction, 9% is 0.09: never divide it by 100. The sum of a whole column is {total of Amount}, so a share is ={Amount}/{total of Amount}'}, 'total': {'type': 'boolean', 'description': 'a total below the column; true for every column whose sum means something, always when totals are asked for'}, 'signed': {'type': 'boolean', 'description': 'green above zero, red below: for profit and change'}, 'currency': {'type': 'string'}}, 'required': ['name']}}, 'rows': {'type': 'array', 'items': {'type': 'array', 'items': {}}, 'description': 'the values of the columns that have no formula, in order'}, 'chart': {'type': 'object', 'properties': {'type': {'type': 'string', 'enum': ['bar', 'line', 'pie']}, 'labels': {'type': 'string', 'description': 'column name'}, 'values': {'type': 'array', 'items': {'type': 'string'}, 'description': 'column names'}, 'title': {'type': 'string'}}}}, 'required': ['columns', 'rows']}, 'description': 'for Excel'}, 'markdown': {'type': 'string', 'description': 'for Word: headings, lists, tables, bold, links'}}, ["title"]),
     fn("find_files", 'Find files or folders of the person by name, kind, date or size, in their own folders and other drives. Gives names, sizes and dates, never contents. No approval needed. Use it instead of a command to look for files.', {'name': {'type': 'string', 'description': 'words of the name in any order, or a pattern such as *.pdf'}, 'folder': {'type': 'string', 'description': 'Downloads, Desktop, Documents, Pictures, Videos, Music, or a full path; leave out to look in all of these'}, 'kind': {'type': 'string', 'description': 'pictures, videos, music, documents, spreadsheets, presentations, archives, programs, code, folder, or an ending such as pdf'}, 'changed_within_days': {'type': 'number'}, 'older_than_days': {'type': 'number'}, 'larger_than_mb': {'type': 'number'}, 'sort': {'type': 'string', 'enum': ['date', 'size']}}, []),
@@ -805,6 +807,9 @@ def do_tool(s, name, args, call_id):
                 j["stopped"] = True
                 H.kill_tree(j["proc"].pid)
             return f"{j['id']} stopped.", True
+        if name == "compare_options":
+            text, err = choose.tool(args)
+            return text, not err
         if name in COMPUTER:
             if s.kind or s.mode == "plan":
                 return "error: not available to helpers or in plan mode.", False
