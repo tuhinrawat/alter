@@ -70,10 +70,11 @@
     const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
     const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
     drawn = now;
-    $("[data-pc-out]").innerHTML = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}` : ""}</div><div>${E(t.goal)}</div>
+    const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}` : ""}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
       ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
+    const set = () => { $("[data-pc-out]").innerHTML = html; }; if ($("[data-ac]").open && $("[data-ac-find]")) steady(set); else set();
   }
   async function poll() {
     clearTimeout(timer);
@@ -99,30 +100,59 @@
       ${!a.can_save_password ? "" : a.password ? `<button type="button" class="rt-f__btn" data-ac-do="drop-password" data-id="${E(a.id)}">Delete password</button>`
         : `<button type="button" class="rt-f__btn" data-ac-do="ask" data-id="${E(a.id)}">Save a password</button>`}
       <button type="button" class="rt-f__btn" data-ac-do="forget" data-id="${E(a.id)}" data-name="${E(a.name)}">Sign out and forget</button></div>`}</li>`;
+  // Redraws only what has changed, and keeps the cursor and the place on the screen: while a sign-in window is open this runs every 2 s.
+  const shown = new WeakMap();
+  function put(el, html) { if (shown.get(el) === html) return; shown.set(el, html); el.innerHTML = html; }
+  function steady(change) {
+    const box = panel.el.closest(".rt-sb__body") || panel.el.parentElement, on = panel.el.contains(document.activeElement) ? document.activeElement : null;
+    const key = on && on.dataset.id && ["acSet", "acDo"].filter((k) => on.dataset[k]).map((k) => `[data-${k === "acSet" ? "ac-set" : "ac-do"}="${on.dataset[k]}"][data-id="${CSS.escape(on.dataset.id)}"]`)[0];
+    const seen = (e) => { const r = e.getBoundingClientRect(), v = box.getBoundingClientRect(); return r.height && r.bottom > v.top && r.top < v.bottom; };
+    const at = [on, ...panel.el.querySelectorAll("[data-ac-found] summary, [data-ac-find]")].find((e) => e && seen(e)), top = at && at.getBoundingClientRect().top;
+    change();
+    const now = on && !on.isConnected && key ? panel.el.querySelector(key) : null; if (now) now.focus({preventScroll: true});
+    const same = at && at.isConnected ? at : at === on ? now : null;
+    if (same) box.scrollTop += same.getBoundingClientRect().top - top;
+  }
   function drawAccounts() {
     const names = Object.fromEntries(acc.catalog.map((x) => [x.id, x.name])); acc.accounts.forEach((a) => { names[a.id] = a.name; });
-    const find = $("[data-ac-find]") ? $("[data-ac-find]").value : "";
-    $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length})` : "";
-    $("[data-ac-body]").innerHTML = `<div class="rt-f__note">Add a site, sign in once in Alter's own browser, and choose what Alter may do there. It is separate from your everyday Chrome.</div>
-      <ul class="rt-ac__list">${acc.accounts.map(accHtml).join("")}</ul>
+    const body = $("[data-ac-body]");
+    if (!$("[data-ac-find]")) body.innerHTML = `<div class="rt-f__note">Add a site, sign in once in Alter's own browser, and choose what Alter may do there. It is separate from your everyday Chrome.</div>
+      <ul class="rt-ac__list" data-ac-list></ul>
       <label class="rt-f__lab" for="rt-ac-find">Add an app or website</label>
-      <input class="st-input" id="rt-ac-find" data-ac-find type="search" autocomplete="off" placeholder="Search ${acc.catalog.length} apps, or type an address">
+      <input class="st-input" id="rt-ac-find" data-ac-find type="search" autocomplete="off">
       <div data-ac-found></div>
-      ${acc.log.length ? `<details><summary>When Alter used your accounts</summary><ul class="rt-ac__log">${acc.log.slice(0, 30).map((l) => `<li><small>${new Date(l.at * 1000).toLocaleString()} · ${E(names[l.account] || l.account)} · ${E(l.what)}</small></li>`).join("")}</ul></details>` : ""}`;
-    $("[data-ac-find]").value = find; drawFound();
+      <details data-ac-logbox hidden><summary>When Alter used your accounts</summary><ul class="rt-ac__log" data-ac-log></ul></details>`;
+    steady(() => {
+      $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length})` : "";
+      $("[data-ac-find]").placeholder = `Search ${acc.catalog.length} apps, or type an address`;
+      put($("[data-ac-list]"), acc.accounts.map(accHtml).join(""));
+      drawFound();
+      $("[data-ac-logbox]").hidden = !acc.log.length;
+      put($("[data-ac-log]"), acc.log.slice(0, 30).map((l) => `<li><small>${new Date(l.at * 1000).toLocaleString()} · ${E(names[l.account] || l.account)} · ${E(l.what)}</small></li>`).join(""));
+    });
   }
+  let lastQ = "";
   function drawFound() {
-    const q = $("[data-ac-find]").value.trim().toLowerCase(), groups = {};
+    const q = $("[data-ac-find]").value.trim().toLowerCase(), groups = {}, box = $("[data-ac-found]");
     const hits = acc.catalog.filter((x) => !x.added && (!q || `${x.name} ${x.group} ${x.domains.join(" ")}`.toLowerCase().includes(q)));
     hits.slice(0, q ? 40 : 400).forEach((x) => { (groups[x.group] = groups[x.group] || []).push(x); });
     const own = /^(https?:\/\/)?[^\s/]+(\.[a-z]{2,}|:\d+)([/:?].*)?$/i.test(q) ? `<button type="button" class="rt-ac__app" data-ac-do="add-url">Add ${E(q)}</button>` : "";
-    $("[data-ac-found]").innerHTML = own + Object.entries(groups).map(([g, rows]) => `<details${q ? " open" : ""}><summary>${E(g)} (${rows.length})</summary><div class="rt-ac__apps">${
+    const open = q === lastQ ? Object.fromEntries([...box.querySelectorAll("details")].map((x) => [x.dataset.g, x.open])) : {}; lastQ = q;      // groups stay as the person left them
+    put(box, own + Object.entries(groups).map(([g, rows]) => `<details data-g="${E(g)}"><summary>${E(g)} (${rows.length})</summary><div class="rt-ac__apps">${
       rows.map((x) => `<button type="button" class="rt-ac__app" data-ac-do="add" data-id="${E(x.id)}">+ ${E(x.name)}</button>`).join("")}</div></details>`).join("")
-      + (!own && !hits.length ? `<div class="rt-f__note">Not in the list. Type its address instead, such as example.com.</div>` : "");
+      + (!own && !hits.length ? `<div class="rt-f__note">Not in the list. Type its address instead, such as example.com.</div>` : ""));
+    box.querySelectorAll("details").forEach((x) => { x.open = x.dataset.g in open ? open[x.dataset.g] : !!q; });
   }
-  function took(d) { acc = d; drawAccounts(); if (d.note) say("ok", "Accounts", d.note);
-    clearTimeout(acTimer); if (d.signing) acTimer = setTimeout(accounts, 2000); }
-  async function accounts() { try { const d = await api("/accounts"); if (!asking) took(d); } catch (e) { /* the host is restarting */ } }
+  function took(d) { acc = d; drawAccounts(); if (d.note) say("ok", "Accounts", d.note); again(); }
+  function again() { clearTimeout(acTimer); if (acc && acc.signing) acTimer = setTimeout(accounts, 2000); }
+  async function accounts() { try { const d = await api("/accounts"); if (!asking) return took(d); } catch (e) { /* the host is restarting */ } again(); }
+  // a new account goes to the list above the search: show it, with its Sign in button ready
+  async function added(path, body) {
+    const before = new Set(acc.accounts.map((a) => a.id)), d = await api(path, body);
+    $("[data-ac-find]").value = ""; took(d);
+    const a = d.accounts.find((x) => !before.has(x.id)), b = a && $(`[data-ac-do="signin"][data-id="${CSS.escape(a.id)}"]`);
+    if (b) { b.closest(".rt-ac__row").scrollIntoView({block: "center"}); b.focus({preventScroll: true}); }
+  }
   async function onAllow(e) {
     const s = e.target.closest("[data-ac-set]"); if (!s) return;
     try { took(await api("/accounts/allow", {id: s.dataset.id, [s.dataset.acSet]: s.value})); } catch (err) { say("warn", "Accounts", err.message); accounts(); }
@@ -137,8 +167,8 @@
     if (what === "ask") { asking = id; return drawAccounts(); }
     if (what === "cancel") { asking = ""; return drawAccounts(); }
     if (what === "forget" && !W.confirm(`Sign Alter out of ${b.dataset.name} and forget it? Your own Chrome is not affected.`)) return;
-    if (what === "add-url") { const url = $("[data-ac-find]").value.trim(); $("[data-ac-find]").value = ""; return took(await api("/accounts/add", {url})); }
-    if (what === "add") $("[data-ac-find]").value = "";
+    if (what === "add-url") return added("/accounts/add", {url: $("[data-ac-find]").value.trim()});
+    if (what === "add") return added("/accounts/add", {id});
     took(await api("/accounts/" + what, {id}));
   }
   async function onClick(e) {
