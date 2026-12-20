@@ -405,6 +405,19 @@ class ComputerTest(unittest.TestCase):
         self.assertEqual(C.start({"hwnd": 1, "goal": " "})[0], 400)
 
 
+class OnlineCommands(unittest.TestCase):
+    def test_the_card_warns_in_a_private_chat(self):
+        seen, real = [], (H.ask, H.outbound.holds_private)
+        self.addCleanup(lambda: (setattr(H, "ask", real[0]), setattr(H.outbound, "holds_private", real[1])))
+        H.ask = lambda command, about, *a, **k: (seen.append(about), ("deny", None))[1]
+        for private, command, warned in ((True, "Invoke-RestMethod -Uri $u", True), (True, "curl.exe example.com", True), (True, r"copy a.txt \\server\share", True), (True, "git push", True),
+                                         (True, r"Get-ChildItem C:\Users -Filter *.pdf", False), (True, r"cat C:\curly\a.txt", False), (False, "irm https://example.com", False)):
+            H.outbound.holds_private = lambda p=private: p
+            H.run_tool({"command": command, "description": "what it does"}, None)
+            self.assertEqual(seen[-1].startswith("GOES ONLINE"), warned, command)
+            self.assertTrue(seen[-1].endswith("what it does"))
+
+
 if __name__ == "__main__":
     threading.excepthook = lambda a: sys.stderr.write(f"thread error: {a.exc_value!r}\n")
     unittest.main(verbosity=2)

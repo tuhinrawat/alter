@@ -134,6 +134,9 @@ class Tool(unittest.TestCase):
             with self.assertRaises(P.PriceError):
                 P.resolve(bad)
 
+    def test_a_comparison_has_the_closes_for_a_chart(self):
+        self.assertEqual(P.closes([(dt.date(2026, 1, 1) + dt.timedelta(i), 0, 0, 0, 10 + i, 0) for i in range(4)], 2), "CLOSES for a chart: 2026-01-02 11.00, 2026-01-04 13.00")
+
     def test_several_and_bad_ones(self):
         text, failed = P.tool({"symbols": ["NSE:X", "NSE:BAD", "NSE:X"]})
         self.assertFalse(failed)

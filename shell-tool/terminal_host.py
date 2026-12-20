@@ -16,6 +16,7 @@ import base64
 import json
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -283,6 +284,9 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
     return decision, entry
 
 
+ONLINE = re.compile(r"https?:|ftps?:|\\\\\w|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod)|webclient|httpclient|start-bitstransfer|send-mailmessage|ssh|scp|sftp|ftp|nslookup|resolve-dnsname|test-netconnection|git\s+push|gh)\b", re.I)
+
+
 def run_tool(args, call_id, sess=None, extra=None):
     global last_used
     sess = sess or session
@@ -292,7 +296,10 @@ def run_tool(args, call_id, sess=None, extra=None):
         return "error: no command given", True
     background = bool(args.get("background"))
     timeout = max(1, min(int(args.get("timeout_s") or RUN_TIMEOUT_DEFAULT), RUN_TIMEOUT_MAX))
-    decision, entry = ask(command, str(args.get("description") or "")[:300], background, call_id, sess, extra)
+    about = str(args.get("description") or "")[:300]
+    if not (extra or {}).get("session") and outbound.holds_private() and ONLINE.search(command):
+        about = "GOES ONLINE, and this chat has seen something from your accounts or apps: look at what is sent. " + about
+    decision, entry = ask(command, about, background, call_id, sess, extra)
     if decision != "allow":
         why = {"repeat": "The person already declined this exact command a moment ago, so it was not shown again.",
                "deny": "The person declined to run this command.",

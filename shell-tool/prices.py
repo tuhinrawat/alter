@@ -292,10 +292,13 @@ def report(h, period, note=""):
            "AVERAGES: " + ", ".join(f"{n}-day {money(v)}" for n, v in f["averages"].items() if v)
            + (f". RSI(14) {f['rsi']:.0f}" if f["rsi"] is not None else "") + (f". Yearly volatility {f['wobble']:.0f}%" if f["wobble"] else ""),
            f"LARGEST FALL in the period: {f['fall'][0]:.1f}%, {day(f['fall'][1])} to {day(f['fall'][2])}" if f["fall"][0] < 0 else "LARGEST FALL in the period: none"]
-    step = max(1, len(f["part"]) // 26)
-    pts = f["part"][::-1][::step][::-1]
-    out.append("CLOSES for a chart: " + ", ".join(f"{p[0].isoformat()} {p[4]:.2f}" for p in pts))
+    out.append(closes(f["part"], 26))
     return "\n".join(out)
+
+
+def closes(part, about):
+    step = max(1, len(part) // about)
+    return "CLOSES for a chart: " + ", ".join(f"{p[0].isoformat()} {p[4]:.2f}" for p in part[::-1][::step][::-1])
 
 
 def line(h, period):
@@ -303,7 +306,8 @@ def line(h, period):
     f = facts(h, period)
     g = lambda k: pct(f["changes"][k]) if k in f["changes"] else "-"      # noqa: E731
     return (f"{h['symbol']} | {h['name'][:40]} | {h['currency']} {money(f['last'][4])} ({day(f['last'][0])}) | 1 month {g('1 month')} | this year {g('this year')} | 1 year {g('1 year')} | "
-            f"from 52-week high {pct((f['last'][4] / f['year'][0] - 1) * 100)} | volatility {f['wobble'] or 0:.0f}% | RSI {f['rsi'] or 0:.0f} | {f['trend'].split('.')[0]} | latest move: {story(f['turns'][-2:])}")
+            f"from 52-week high {pct((f['last'][4] / f['year'][0] - 1) * 100)} | volatility {f['wobble'] or 0:.0f}% | RSI {f['rsi'] or 0:.0f} | {f['trend'].split('.')[0]} | latest move: {story(f['turns'][-2:])}\n"
+            + closes(f["part"], 13))
 
 
 def tool(args):
