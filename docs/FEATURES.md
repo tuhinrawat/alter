@@ -221,6 +221,21 @@ right: at phone width when it is a phone design, and again by itself when it cha
 shown too. Pages are kept in `designs/`, with earlier versions. They are served from an address of their own, apart from Alter's, and
 cannot read other addresses.
 
+## Share prices and trends
+
+Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and HDFC Bank" in Chat, Code or a browser task.
+
+- **Worked out, not guessed:** Alter fetches the daily prices and works out returns, highs and lows with dates, the moves between turning
+  points, 20/50/200-day averages, RSI, volatility and the largest fall. The trend follows from fixed rules. The model only explains it;
+  it no longer judges a share from the look of a chart.
+- **Covers** Indian and US shares, funds, indices, currencies, commodities and crypto, by name or symbol; Indian listings come first.
+- **Source:** Yahoo Finance's public data, which is unofficial, meant for personal use, and can be late, have gaps or change without notice.
+  For a single NSE share the last close is compared with the exchange's own daily file. Prices are adjusted for splits, not dividends.
+- **Private:** in a chat that has read your accounts, a card shows which names would be looked up first.
+- It describes the past and does not tell you to buy or sell.
+
+`test_prices.py` checks the arithmetic on prices with known answers; `eval_prices.py` checks that the model reports it correctly.
+
 ## Asking from Chat and Code
 
 You do not have to open the Computer panel: ask in the Chat or Code box, for example "find anything I need to follow up on in Gmail"

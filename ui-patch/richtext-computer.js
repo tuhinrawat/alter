@@ -41,7 +41,7 @@
     $("[data-pc-blocked]").textContent = wins.blocked.length ? `Open but never used: ${wins.blocked.join(", ")}` : "";
   }
   const DID = {press: ["Pressed", "Not pressed:"], set_text: ["Typed into", "Not typed into"], set_number: ["Set", "Not set:"],
-               choose: ["Chose in", "Not chosen in"], open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], click: ["Clicked", "Not clicked:"], click_seen: ["Clicked by sight:", "Not clicked:"], see: ["Looked at the picture:", "Not seen:"], type: ["Typed into", "Not typed into"], sign_in: ["Signed in to", "Not signed in to"], use: ["Using", "Not used:"]};
+               choose: ["Chose in", "Not chosen in"], open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], click: ["Clicked", "Not clicked:"], click_seen: ["Clicked by sight:", "Not clicked:"], see: ["Looked at the picture:", "Not seen:"], prices: ["Looked up prices:", "Prices not looked up:"], type: ["Typed into", "Not typed into"], sign_in: ["Signed in to", "Not signed in to"], use: ["Using", "Not used:"]};
   const stepHtml = (s) => { const w = DID[s.action] || [s.action, s.action];
     return `<li><b>${E(/^not known/.test(s.result) ? "Unclear:" : w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])}</b> ${E(s.control)}${s.text != null ? `${s.action === "use" ? " in " + E(s.text) : `: “${E(s.text)}”`}` : ""}
     <small>${s.app && !/^(use|open_app)$/.test(s.action) ? E(s.app) + " · " : ""}${E(s.result)}</small></li>`; };

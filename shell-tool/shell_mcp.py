@@ -125,6 +125,9 @@ TOOLS = [
     {"name": "stop_job",
      "description": "Stop a background job (and everything it started).",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "price_data", "description": 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.',
+     "inputSchema": {"type": "object", "properties": {"symbols": {"type": "array", "items": {"type": "string"}, "description": 'Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'},
+                                                      "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"], "description": "default 1y"}}, "required": ["symbols"]}},
     {"name": "show_page", "description": 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.',
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "A short name; the same name again replaces the page"},
@@ -157,6 +160,8 @@ def handle(msg):
                 r = call("/job/read", args, timeout=30)
             elif name == "stop_job":
                 r = call("/job/stop", args, timeout=30)
+            elif name == "price_data":
+                r = call("/price-tool", {"arguments": args, "call_id": str(mid)}, timeout=400)
             elif name == "show_page":
                 r = call("/page-tool", {"arguments": args}, timeout=30)
             elif name in ("use_browser", "use_apps", "computer_result"):

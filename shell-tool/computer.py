@@ -33,6 +33,8 @@ def wording(x):
     """One line of the approval card: exactly what will happen, to which control. The text itself is shown separately."""
     c, one = x["control"], lambda t: " ".join(str(t).split())                    # app text must not look like another line
     name, now = f'"{one(c["name"])}"' if c["name"] else "(unnamed)", one(c["value"] or "")
+    if x["action"] == "prices":
+        return f"Look up prices at Yahoo Finance for: {c['name']}"
     if c["role"] == "Page" and x["action"] == "open":
         return f"Open {c['name']}"
     if x["action"] == "sign_in":

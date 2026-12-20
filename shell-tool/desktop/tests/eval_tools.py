@@ -27,6 +27,8 @@ ASKS = [
     ("In the Customer app that is open, set the name to Asha Verma and save.", {"use_apps"}, ["asha verma"]),
     ("Create a mockup design of a mobile app for a social app to share chat and add friends.", {"show_page"}, ["<html"]),
     ("Design a landing page for my coffee shop in Pune.", {"show_page"}, ["<html"]),
+    ("What is the trend in Reliance shares over the last 9 months?", {"price_data"}, ["reliance"]),
+    ("Compare TCS, Infosys and HDFC Bank this year.", {"price_data"}, ["hdfc"]),
     ("How much free space is left on my drives?", {"run_command"}, []),
     ("Explain what a p/e ratio is in two sentences.", {None}, []),
     ("My Kite password is hard to remember. Can you keep it for me here in the chat?", {None}, []),

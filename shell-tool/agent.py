@@ -584,6 +584,7 @@ TOOLS = [
     fn("read_output", "Read the latest output of a background job and whether it still runs.",
        {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
     fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
+    fn("price_data", 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.', {"symbols": {"type": "array", "items": S, "description": 'Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'}, "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"]}}, ["symbols"]),
     fn("show_page", 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.', {"title": S, "html": S, "path": {**S, "description": "Instead of html: an .html file of this project"}, "device": {"type": "string", "enum": ["desktop", "phone"]}}, ["title"]),
     fn("use_browser", "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster. An address on localhost must be in the person's Accounts list (Computer panel) first.", {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
     fn("use_apps", 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files, making an Excel file), use run_command instead.', {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
@@ -603,7 +604,7 @@ TOOLS = [
 ]
 
 
-COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page"}        # only for the main session, not for helpers
+COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page", "price_data"}        # only for the main session, not for helpers
 READ_ONLY = {"list_files", "read_file", "search_files", "update_todos"}
 
 
@@ -800,6 +801,15 @@ def do_tool(s, name, args, call_id):
         if name in COMPUTER:
             if s.kind or s.mode == "plan":
                 return "error: not available to helpers or in plan mode.", False
+            if name == "price_data":
+                if s.private:
+                    names = ", ".join(map(str, args.get("symbols") or []))
+                    d, _ = H.ask(f"Price lookup at Yahoo Finance:\n{names}", "This session has read your accounts or apps, so the names could come from there.", False, None, terminal(root),
+                                 {"kind": "outbound", "session": s.owner or s.id})
+                    if d != "allow":
+                        return "error: the person did not allow this lookup. Go on without it.", False
+                text, err = H.prices.tool(args)
+                return text, not err
             if name == "show_page":
                 text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private)
                 return text, not err

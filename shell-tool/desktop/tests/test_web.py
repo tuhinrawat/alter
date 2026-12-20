@@ -211,6 +211,16 @@ class Loop(Base):
         b, r = self.go({}, call("read_pages", urls=[leak]), self.DONE, tainted=True)
         self.assertEqual([x for x in b.did if x[0] == "open"], [])
 
+    def test_prices_ask_only_after_something_private(self):
+        real, asked = W.P.tool, []
+        self.addCleanup(lambda: setattr(W.P, "tool", real))
+        W.P.tool = lambda a: asked.append(a["symbols"]) or ("PRICE FACTS\n\nINFY fell", False)
+        b, r = self.go({}, call("prices", symbols=["INFY"]), self.DONE)
+        self.assertEqual((self.cards, asked), ([], [["INFY"]]))
+        self.assertIn("INFY fell", self.seen[1])
+        b, r = self.go({KITE: []}, call("open", url=KITE), call("prices", symbols=["INFY", "TCS"]), self.DONE, yes=lambda *_: False)
+        self.assertEqual(([c[1:3] for c in self.cards], len(asked), r["done"]), ([("prices", "INFY, TCS")], 1, True))      # not looked up, and the task goes on
+
     def test_own_app_on_this_pc_is_not_private(self):
         A.add({"url": "http://localhost:5173/", "name": "My app"})
         b, r = self.go({"http://localhost:5173/": []}, call("open", url="http://localhost:5173/"), self.DONE, asked="test the form")
