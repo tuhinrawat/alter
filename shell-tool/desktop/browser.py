@@ -141,6 +141,7 @@ class Browser:
             self.call("Browser.getVersion", timeout=30)
             self.call("Browser.setDownloadBehavior", behavior="deny")
             self._attach(self.call("Target.createTarget", url="about:blank")["targetId"])
+            self.tidy()
         except BrowserError:
             self.close()
             raise BrowserError("start", "Alter's browser did not start; if its sign-in window is open, close that first")
@@ -225,6 +226,20 @@ class Browser:
                 ("Page.enable", {}), ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}),
                 ("Runtime.runIfWaitingForDebugger", {})):
             self._send(method, session, params)
+
+    def tabs(self):
+        return [t["targetId"] for t in self.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+
+    def tidy(self):
+        """Closes every tab but Alter's own. The browser brings back its last session at each start, because sign-ins that last only for a
+        session would be lost otherwise; the tabs of that session would pile up."""
+        for t in self.tabs():
+            if t != self.target:
+                try:
+                    self.call("Target.closeTarget", timeout=5, targetId=t)
+                except BrowserError as e:
+                    if e.code == "closed":
+                        raise
 
     def _attach(self, target):
         self.target = target
@@ -437,6 +452,12 @@ class Browser:
         return moved
 
     def close(self):
+        try:
+            if self.session:
+                self.tidy()
+                self.page("Page.navigate", 5, url="about:blank")    # what is open now is what the next start brings back
+        except BrowserError:
+            pass
         try:
             self.call("Browser.close", timeout=5)                   # the proper way out: the sign-ins are written to disk
             self.p.wait(10)

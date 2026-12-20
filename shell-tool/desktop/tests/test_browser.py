@@ -27,6 +27,7 @@ PAGES = {
     "/login": "<!doctype html><title>Sign in</title><form method=post action=/two onsubmit=\"event.preventDefault(); document.title = user.value + '/' + (pw.value === 'the secret' ? 'right' : 'wrong')\">"
               "<label>Email <input id=user type=email></label><label>Password <input id=pw type=password></label><button>Sign in</button></form>",
     "/cookie": "<!doctype html><title>c</title><script>document.cookie = 'session=1; max-age=9999'; document.title = document.cookie</script>",
+    "/session": "<!doctype html><title>s</title><script>document.cookie = 'only=this-session'; document.title = document.cookie</script>",
     "/cookie-left": "<!doctype html><title>c</title><script>document.title = document.cookie || 'none'</script>",
     "/canvas": "<!doctype html><title>Chart</title><body style='margin:0'><canvas id=c width=400 height=300></canvas><button style='position:absolute;left:500px;top:100px;width:100px;height:40px'>Buy now</button><div style='height:3000px'></div>"
                "<script>c.onclick = (e) => { document.title = 'at ' + e.offsetX + ',' + e.offsetY }</script>",
@@ -62,6 +63,43 @@ class AddressTest(unittest.TestCase):
         self.assertEqual(B.allowed_url("http://localhost:3000/a", [("localhost", 3000)]), "localhost")
         with self.assertRaises(B.BrowserError):                       # Alter's own pages stay shut, even when somebody added them
             B.allowed_url("http://127.0.0.1:8092/", [("127.0.0.1", 8092)])
+
+
+class TabsTest(unittest.TestCase):
+    def test_tabs_do_not_pile_up_and_the_sign_in_stays(self):
+        site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        port = site.server_address[1]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            def start():
+                return B.Browser(local=[("127.0.0.1", port)], profile=tmp, headless=True)
+            b = start()
+            try:
+                b.open(f"http://127.0.0.1:{port}/session")
+                for _ in range(4):
+                    b.call("Target.createTarget", url=f"http://127.0.0.1:{port}/two")
+                self.assertEqual(len(b.tabs()), 5)
+                b.tidy = lambda: None                                   # left behind, as by the person's sign-in window
+            finally:
+                b.close()
+            real, found = B.Browser.tidy, []
+            B.Browser.tidy = lambda me: (found.append(len(me.tabs())), real(me))[1]
+            self.addCleanup(lambda: setattr(B.Browser, "tidy", real))
+            for _ in range(3):
+                b = start()
+                try:
+                    end = time.monotonic() + 5
+                    while len(b.tabs()) > 1 and time.monotonic() < end:
+                        time.sleep(.05)
+                    self.assertEqual(b.tabs(), [b.target])
+                    b.open(f"http://127.0.0.1:{port}/cookie-left")
+                    self.assertIn("only=this-session", b.read()["title"])                # a sign-in that lasts for a session is still there
+                finally:
+                    b.close()
+            self.assertGreater(found[0], 4, "the old tabs did not come back, so this proves nothing")
+            self.assertLessEqual(max(found[1:]), 3, found)
 
 
 class BrowserTest(unittest.TestCase):
