@@ -930,3 +930,12 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .rt-pc__parts code { display: block; margin-top: 2px; font: 400 var(--st-fs-xs)/1.5 var(--st-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rt-pc__part--ok b { color: var(--st-accent, #1f9d6b); } .rt-pc__part--bad b { color: var(--rt-down); }
 .rt-pc__steps small { color: var(--st-ink-muted); }
+
+/* morning brief */
+.rt-br { display: flex; flex-direction: column; gap: 10px; } .rt-br h4 { margin: 14px 0 6px; font-size: var(--st-fs-md); } .rt-br small { display: block; color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
+.rt-br ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; } .rt-br__mail, .rt-br__news { list-style: none; padding-left: 0 !important; } .rt-br__news a { color: var(--st-accent-text, inherit); text-decoration: underline; text-underline-offset: 2px; }
+.rt-br__set { border: 1px solid var(--st-line, #8883); border-radius: var(--st-r-md); padding: 8px 10px; } .rt-br__set summary { cursor: pointer; font-weight: 600; font-size: var(--st-fs-sm); }
+.rt-br__tick { display: block; padding: 4px 0; font-size: var(--st-fs-sm); } .rt-br__tick small { display: inline; } .rt-br__time { width: auto; display: inline-block; padding: 2px 6px; } .rt-br__days { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--st-fs-sm); padding: 4px 0; }
+.rt-br__scroll { overflow-x: auto; } .rt-br table { width: 100%; border-collapse: collapse; font-size: var(--st-fs-sm); } .rt-br th, .rt-br td { padding: 6px 5px; border-bottom: 1px solid var(--st-line, #8883); text-align: left; vertical-align: top; }
+.rt-br th:not(:first-child), .rt-br__n { text-align: right !important; white-space: nowrap; font-variant-numeric: tabular-nums; } .rt-br td small { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-br--up { color: var(--rt-up); } .rt-br--down { color: var(--rt-down); } .rt-br__bad { border-left: 3px solid var(--st-warn, #d90); padding: 6px 10px 6px 24px !important; font-size: var(--st-fs-sm); } div.rt-br__bad { padding-left: 10px !important; }

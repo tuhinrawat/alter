@@ -102,6 +102,55 @@ class TabsTest(unittest.TestCase):
             self.assertLessEqual(max(found[1:]), 3, found)
 
 
+class MinimizedTest(unittest.TestCase):
+    def test_works_without_coming_to_the_front(self):
+        import ctypes
+        from ctypes import wintypes as wt
+        user = ctypes.WinDLL("user32")
+        user.GetForegroundWindow.restype = wt.HWND
+        site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        self.addCleanup(site.server_close)
+        self.addCleanup(site.shutdown)
+        base, local = f"http://127.0.0.1:{site.server_address[1]}", [("127.0.0.1", site.server_address[1])]
+        front, over = set(), threading.Event()
+
+        def look():
+            while not over.is_set():
+                pid = wt.DWORD()
+                user.GetWindowThreadProcessId(wt.HWND(user.GetForegroundWindow() or 0), ctypes.byref(pid))
+                front.add(pid.value)
+                time.sleep(.005)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            b = B.Browser(local=local, profile=tmp, headless=True)
+            try:
+                b.open(base + "/session")
+            finally:
+                b.close()
+            threading.Thread(target=look, daemon=True).start()
+            self.addCleanup(over.set)
+            for _ in range(2):
+                b = B.Browser(local=local, profile=tmp, minimized=True)
+                try:
+                    windows, kind = [], ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+                    b.open(base + "/cookie-left")
+                    self.assertIn("only=this-session", b.read()["title"])                    # a sign-in that lasts for a session is there too
+
+                    def see(h, _):
+                        pid, name = wt.DWORD(), ctypes.create_unicode_buffer(64)
+                        user.GetWindowThreadProcessId(wt.HWND(h), ctypes.byref(pid))
+                        user.GetClassNameW(wt.HWND(h), name, 64)
+                        if pid.value == b.p.pid and name.value == "Chrome_WidgetWin_1" and user.IsWindowVisible(wt.HWND(h)):
+                            windows.append(bool(user.IsIconic(wt.HWND(h))))
+                        return True
+                    user.EnumWindows(kind(see), 0)
+                    self.assertTrue(all(windows), windows)
+                    self.assertEqual(b.tabs(), [b.target])
+                    self.assertNotIn(b.p.pid, front)
+                finally:
+                    b.close()
+
+
 class BrowserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -35,6 +35,7 @@ import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
+import brief                        # noqa: E402  the morning brief
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import pages                        # noqa: E402  pages Qwen makes, shown in the Preview panel (the list lives in memory: never hot-reloaded)
@@ -474,6 +475,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u)
         if u.path.startswith("/computer/"):
             return self._notify("GET", u, mod=computer)
+        if u.path.startswith("/brief/"):
+            return self._notify("GET", u, mod=brief)
         if u.path.startswith("/pages/"):
             return self._notify("GET", u, mod=pages)
         if u.path.startswith("/chats/"):
@@ -517,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body)
         if u.path.startswith("/computer/"):
             return self._notify("POST", u, body, mod=computer)
+        if u.path.startswith("/brief/"):
+            return self._notify("POST", u, body, mod=brief)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
             if not self._page():
                 return self._reply(403, {"error": "not allowed"})
@@ -622,6 +627,7 @@ def main():
     agent.init(sys.modules[__name__])
     frontier.init(log)
     computer.init(sys.modules[__name__])
+    brief.init(sys.modules[__name__])
     if not pages.serve():
         log(f"the page preview could not start: port {pages.PORT} is in use")
     with open(TOKEN_FILE, "w", encoding="utf-8") as f:

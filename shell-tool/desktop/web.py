@@ -69,6 +69,21 @@ class Refused(Exception):
     pass
 
 
+# a task nobody watches (the morning brief): it only looks, and whatever needs a yes is not done
+QUIET = {"open", "read_pages", "look", "finish"}                       # no pictures: a minimized window does not draw them reliably
+
+
+def quiet_url(url):
+    """In a mailbox only the list: opening a mail marks it as read."""
+    if A.strictest(url) != "mail":
+        return True
+    u = urlsplit(url)
+    if (u.hostname or "").lower() == "mail.google.com":
+        return bool(not u.query and re.fullmatch(r"/mail/(u/\d+/?)?", u.path) and re.fullmatch(r"(inbox|search/[^/]+)?(/p\d+)?", u.fragment))
+    a = A.for_url(url)
+    return bool(a and url.rstrip("/") == a["url"].rstrip("/"))
+
+
 def site(url):
     return (urlsplit(url).hostname or "").lower()
 
@@ -164,11 +179,13 @@ def pick(page, a):
     return same[0]
 
 
-def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, tainted=False):
+def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, tainted=False, quiet=False, proof=None):
     """confirm(app, steps, why) as in desktop.run_task. log(account, what) records every use of an account.
     asked: None when the person wrote the goal. When a chat wrote it, the person's own words: an account they did not speak of needs
     a yes first, whatever its setting, because the chat may have been talked into it by something it read.
     tainted: the goal itself may hold something private, so every site is asked about as after reading an account.
+    quiet: nobody is there to answer: only QUIET tools, and anything that would ask is refused.
+    proof: what the check has to confirm, when the goal also asks for a judgement or a form that no page can show.
     -> the same result, and private: whether one of the person's accounts was read"""
     t0, steps, seen, older, private = time.monotonic(), [], {}, {}, "https://this-chat.invalid/" if tainted else None
     stop = stop or threading.Event()
@@ -189,6 +206,8 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
 
     def may(target, **kw):
         """judge() for an address, plus the question whether the person spoke of that account."""
+        if quiet and not quiet_url(target):
+            raise Refused("opening an email would mark it as read; go by the list")
         how, reason = judge("open", here(), target=target, cleared=cleared, **kw)
         a = A.for_url(target)
         if how == "go" and asked is not None and a and site(target) not in cleared and not A.is_local(site(target)) and not A.mentioned(a, asked):
@@ -223,6 +242,8 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
         older.pop(key, None)
 
     def ask(action, name, text, reason, role="Page", picture=None):
+        if quiet:
+            raise Refused("this needs the person's yes, and nobody is asked during this task; stay with the account it is about")
         step = {"action": action, "control": {"name": name, "role": role, "value": None}, "text": text, "number": None, "warn": ""}
         if picture:
             step["picture"] = "data:image/png;base64," + base64.b64encode(picture).decode()
@@ -246,7 +267,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
         if stop.is_set():
             return end(False, "stopped by the person")
         D.slim(msgs)
-        m = D.chat(msgs, TOOLS, max_tokens=4000)
+        m = D.chat(msgs, [t for t in TOOLS if t["function"]["name"] in QUIET] if quiet else TOOLS, max_tokens=4000)
         calls = m.get("tool_calls") or []
         msgs.append({"role": "assistant", "content": m.get("content") or "", **({"tool_calls": calls} if calls else {})})
         if not calls:
@@ -266,6 +287,8 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
                     result = "not run: one call at a time, the page may have changed"
                 elif name == "bad":
                     result = "error: the arguments were not a valid JSON object"
+                elif quiet and name not in QUIET:
+                    raise Refused("this task only reads")
                 elif name == "finish":
                     answer = str(a.get("answer") or "")
                     if not a.get("done"):
@@ -273,7 +296,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
                     pictures = []
                     if page and any(x["action"] in ("see", "click_seen") for x in steps):
                         pictures = [sight.now(b.drawing(n)[0]) for n in range(min(2, len(page.get("drawings") or [])))] or [sight.now(b.shot())]
-                    c = D.check(goal, list(seen.values()), steps, answer, None, pictures, [f"{k}: {v}" for k, v in older.items()])
+                    c = D.check(proof or goal, list(seen.values()), steps, answer, None, pictures, [f"{k}: {v}" for k, v in older.items()])
                     if c["ok"] or second or stop.is_set():
                         return end(True, answer, c)
                     second = True

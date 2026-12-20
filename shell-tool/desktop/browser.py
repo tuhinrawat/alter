@@ -116,7 +116,7 @@ def ask_to_close(p):
 
 
 class Browser:
-    def __init__(self, local=(), profile=None, headless=False):
+    def __init__(self, local=(), profile=None, headless=False, minimized=False):
         self.local, self.ids, self.waiting, self.lock = tuple(local), itertools.count(1), {}, threading.Lock()
         self.session = self.target = None
         self.refs, self.snap, self.refused, self.dialog = {}, 0, "", ""
@@ -130,7 +130,7 @@ class Browser:
         if profile:
             args[1] = f"--user-data-dir={profile}"
         self.p = subprocess.Popen([*args, "--remote-debugging-pipe", f"--remote-debugging-io-pipes={theirs[0]},{theirs[1]}",
-                                   *(["--headless=new"] if headless else []), "about:blank"], startupinfo=si, close_fds=True)
+                                   *(["--headless=new"] if headless else []), "--no-startup-window" if minimized else "about:blank"], startupinfo=si, close_fds=True)
         os.close(r1)
         os.close(w2)
         self.out, self.inp = os.fdopen(w1, "wb", 0), os.fdopen(r2, "rb", 0)
@@ -140,7 +140,8 @@ class Browser:
         try:
             self.call("Browser.getVersion", timeout=30)
             self.call("Browser.setDownloadBehavior", behavior="deny")
-            self._attach(self.call("Target.createTarget", url="about:blank")["targetId"])
+            # minimized: no window at the start, then one that is already minimized, so it never comes to the front
+            self._attach(self.call("Target.createTarget", url="about:blank", **({"newWindow": True, "background": True, "windowState": "minimized"} if minimized else {}))["targetId"])
             self.tidy()
         except BrowserError:
             self.close()

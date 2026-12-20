@@ -70,7 +70,7 @@
     const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
     const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
     drawn = now;
-    const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}` : ""}</div><div>${E(t.goal)}</div>
+    const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · ${t.by === "brief" ? "for your morning brief" : `asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}`}` : ""}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
       ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;

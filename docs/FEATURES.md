@@ -236,6 +236,22 @@ Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and H
 
 `test_prices.py` checks the arithmetic on prices with known answers; `eval_prices.py` checks that the model reports it correctly.
 
+## Morning brief
+
+The **Morning brief** panel shows what moved in your holdings, headlines about them, and emails that seem to wait for you. Make one with a
+click, or let it be made every chosen day at a time you set. It is off until you turn it on.
+
+- **Only reads.** It uses the accounts you tick, if their Read setting is Always. It has no tools to click, type or sign in, asks nobody
+  anything, and refuses whatever would need a yes. In Gmail it can open only the list, never an email, so nothing is marked as read.
+- **In the background:** the browser window stays minimized and does not come to the front.
+- **Figures:** Qwen copies names and numbers from what was read; anything that is not in that text is dropped. Moves and totals are worked
+  out in code, and a share's market data is used only if its price fits the price on your page. What could not be read or confirmed is listed.
+- **Prices and headlines** come from Yahoo Finance, which then gets the names of your shares but no amounts. This is a switch of its own.
+- Briefs are kept in `briefs/` on this PC (the last 30). The notification to your phone says only that a brief is ready.
+- It needs the PC on and a model loaded; if it was off or busy, a brief is made up to 4 hours late. It does not tell you to buy or sell.
+
+`test_brief.py` checks the rules; `eval_brief.py` makes whole briefs with the local model from a made-up broker and inbox.
+
 ## Excel and Word files
 
 Ask "put my holdings in an Excel file with profit and totals" or "write this up as a Word document" in Chat or Code. The file is made,

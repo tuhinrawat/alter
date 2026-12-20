@@ -94,17 +94,37 @@ def start(body, by=None, asked=None, call=None, tainted=False):
     with lock:
         if task and task["running"]:
             return 409, {"error": "a task is already running; stop it first"}
-        if task:
-            history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")})
-            del history[20:]
-        task = {"id": uuid.uuid4().hex[:8], "goal": goal, "app": win["app"], "title": win["title"], "running": True, "steps": [],
-                "by": by, "done": None, "verified": None, "summary": "", "why": "", "parts": [], "secs": 0, "call": None, "started": time.time(),
-                "stop": threading.Event(), "ended": threading.Event(), "tool_call": call, "asked": asked, "tainted": tainted, "private": False}
+        remember_last()
+        task = new_task(goal, win["app"], win["title"], by, call, asked, tainted)
         threading.Thread(target=_run, args=(task, win["hwnd"]), daemon=True).start()
     return 200, status()
 
 
-def _run(t, hwnd):
+def run_quiet(goal, by, proof=None):
+    """One browser task that only reads, with the window minimized and nobody asked (the morning brief). Waits for its end. -> the task"""
+    global task
+    with lock:
+        if signing_in() or (task and task["running"]):
+            return {"done": False, "verified": False, "summary": "Alter's browser was in use", "why": ""}
+        remember_last()
+        t = task = new_task(goal, "Alter's browser", "", by, None, None, False)
+    _run(t, "browser", quiet=True, proof=proof)
+    return t
+
+
+def remember_last():
+    if task:
+        history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")})
+        del history[20:]
+
+
+def new_task(goal, app, title, by, call, asked, tainted):
+    return {"id": uuid.uuid4().hex[:8], "goal": goal, "app": app, "title": title, "running": True, "steps": [],
+            "by": by, "done": None, "verified": None, "summary": "", "why": "", "parts": [], "secs": 0, "call": None, "started": time.time(),
+            "stop": threading.Event(), "ended": threading.Event(), "tool_call": call, "asked": asked, "tainted": tainted, "private": False}
+
+
+def _run(t, hwnd, quiet=False, proof=None):
     def confirm(app, steps, why):
         t["call"] = uuid.uuid4().hex
         rows, flat = card(steps)
@@ -115,9 +135,9 @@ def _run(t, hwnd):
         return decision == "allow"
     try:
         if hwnd == "browser":
-            b = B.Browser(local=A.local_pairs())
+            b = B.Browser(local=A.local_pairs(), **({"minimized": True} if quiet else {}))
             try:
-                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"])
+                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"], **({"quiet": True, "proof": proof} if quiet else {}))
             finally:
                 note_logins(b)
                 b.close()
