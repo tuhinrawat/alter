@@ -119,6 +119,7 @@ def _run(t, hwnd):
             try:
                 r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"])
             finally:
+                note_logins(b)
                 b.close()
         else:
             try:
@@ -238,8 +239,38 @@ def sign_in(aid):
                 A.signed_in(x)
             except A.AccountError:
                 pass                                          # removed meanwhile
+        look_at_logins()
     if first:
         threading.Thread(target=wait, daemon=True).start()
+
+
+def note_logins(b):
+    """Which accounts are signed in, seen from the names of the cookies. It must never get in the way of a task."""
+    try:
+        A.note_logins(b.cookie_names())
+    except Exception as e:      # noqa: BLE001
+        H.log(f"sign-ins not checked: {type(e).__name__}")
+
+
+looked = 0                                  # when the sign-ins were last looked at
+
+
+def look_at_logins():
+    """Opens Alter's browser unseen for under a second, only when nothing else uses it."""
+    global looked
+    with lock:
+        if signing_in() or (task and task["running"]):
+            return
+        looked = time.time()
+        try:
+            b = B.Browser(headless=True)
+        except B.BrowserError as e:
+            H.log(f"sign-ins not checked: {e}")
+            return
+        try:
+            note_logins(b)
+        finally:
+            b.close()
 
 
 def signing_ids(rows):
@@ -274,6 +305,8 @@ def forget(aid):
 
 def accounts(method, p, body):
     if method == "GET" and p == "":
+        if A.overview()["accounts"] and time.time() - looked > 3 * 3600 and not signing_in():       # some sites end a sign-in by themselves
+            look_at_logins()
         return 200, {**A.overview(), "signing": signing_in(), "signing_all": signing_all()}
     if method != "POST":
         return 404, {"error": "not found"}

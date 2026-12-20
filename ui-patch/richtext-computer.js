@@ -87,16 +87,20 @@
   const day = (t) => t ? new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "";
   const opts = (now, rows) => rows.map(([v, l]) => `<option value="${v}"${v === now ? " selected" : ""}>${l}</option>`).join("");
   const KIND = {money: "Money site: Alter only reads here. It never trades, pays or moves money.", mail: "Main email or Google/Microsoft sign-in: no password is saved."};
-  const accHtml = (a) => `<li class="rt-ac__row"><div class="rt-ac__h"><b>${E(a.name)}</b><small>${E(a.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</small></div>
+  const openNow = (a) => (acc.signing_all || []).includes(a.id);
+  const loginOf = (a) => (a.login && a.login.state) || "unchecked";
+  const LOGIN = {yes: ["ok", "✓ Signed in"], no: ["dim", "Not signed in"], unchecked: ["dim", "Not checked yet"]};
+  const pill = (a) => { const p = openNow(a) ? ["wait", "Sign-in window open"] : LOGIN[loginOf(a)] || (a.signed_in ? ["dim", "Sign-in opened, can't confirm"] : LOGIN.no); return `<span class="rt-int__pill rt-int__pill--${p[0]}">${p[1]}</span>`; };
+  const accHtml = (a) => `<li class="rt-ac__row"><div class="rt-ac__h"><b>${E(a.name)}</b>${pill(a)}<small>${E(a.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</small></div>
     <div class="rt-ac__set"><label>Read <select class="rt-f__sel" data-ac-set="read" data-id="${E(a.id)}">${opts(a.read, [["allow", "Always"], ["ask", "Ask first"]])}</select></label>
       ${a.kind === "money" ? "" : `<label>Make changes <select class="rt-f__sel" data-ac-set="change" data-id="${E(a.id)}">${opts(a.change, [["ask", "Ask each time"], ["allow", "Allow"], ["never", "Never"]])}</select></label>`}</div>
     ${KIND[a.kind] ? `<small>${KIND[a.kind]}</small>` : a.change === "allow" ? `<small>Sending, posting, paying and deleting still ask every time.</small>` : ""}
-    <small>${(acc.signing_all || []).includes(a.id) ? "Open in the sign-in window now." : a.signed_in ? `Sign-in window last used ${day(a.signed_in)}` : "Not signed in yet"}${a.used ? ` · used by Alter ${day(a.used)}` : ""}${a.password ? " · password saved" : ""}</small>
+    <small>${openNow(a) ? "Checked once that window is closed." : loginOf(a) === "unknown" && a.signed_in ? `This site does not show Alter whether you are signed in. You opened its sign-in on ${day(a.signed_in)}.` : a.login && loginOf(a) !== "unknown" ? `Checked ${new Date(a.login.at * 1000).toLocaleString(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})}` : loginOf(a) === "unchecked" ? "Alter looks at this when nothing else is using its browser." : "Not signed in yet"}${a.used ? ` · used by Alter ${day(a.used)}` : ""}${a.password ? " · password saved" : ""}</small>
     ${asking === a.id ? `<form class="rt-ac__pw" data-id="${E(a.id)}"><input class="st-input" name="user" placeholder="User name or email" autocomplete="off" required>
       <input class="st-input" name="password" type="password" placeholder="Password" autocomplete="new-password" required>
       <small>Kept in Windows Credential Manager and filled in only on ${E(a.url.split("/")[2])}. Qwen never sees it. Codes sent to your phone stay with you.</small>
       <div class="rt-pv__acts"><button class="rt-f__btn rt-f__btn--main">Save password</button><button type="button" class="rt-f__btn" data-ac-do="cancel">Cancel</button></div></form>` : `<div class="rt-pv__acts">
-      <button type="button" class="rt-f__btn" data-ac-do="signin" data-id="${E(a.id)}">Sign in</button>
+      <button type="button" class="rt-f__btn" data-ac-do="signin" data-id="${E(a.id)}">${loginOf(a) === "yes" ? "Open again" : a.signed_in && loginOf(a) !== "no" ? "Open sign-in again" : "Sign in"}</button>
       ${!a.can_save_password ? "" : a.password ? `<button type="button" class="rt-f__btn" data-ac-do="drop-password" data-id="${E(a.id)}">Delete password</button>`
         : `<button type="button" class="rt-f__btn" data-ac-do="ask" data-id="${E(a.id)}">Save a password</button>`}
       <button type="button" class="rt-f__btn" data-ac-do="forget" data-id="${E(a.id)}" data-name="${E(a.name)}">Sign out and forget</button></div>`}</li>`;
@@ -123,7 +127,7 @@
       <div data-ac-found></div>
       <details data-ac-logbox hidden><summary>When Alter used your accounts</summary><ul class="rt-ac__log" data-ac-log></ul></details>`;
     steady(() => {
-      $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length})` : "";
+      $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length}, ${acc.accounts.filter((a) => loginOf(a) === "yes").length} signed in)` : "";
       $("[data-ac-find]").placeholder = `Search ${acc.catalog.length} apps, or type an address`;
       const on = acc.signing_all || [];
       put($("[data-ac-open]"), on.length ? `<div class="rt-ac__open" role="status"><div><b>Sign-in window open:</b> ${E(on.map((x) => names[x] || x).join(", "))}. Sign in there. Other sites open as a tab in the same window. Alter can use its browser again once that window is closed.</div>

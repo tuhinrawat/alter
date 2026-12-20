@@ -366,6 +366,11 @@ class Browser:
         both = self._on(r["objectId"], put, user, password)
         return "user name and password" if both else "password"
 
+    def cookie_names(self):
+        """[(name, domain)] of the cookies that still count. Their contents are never handed on."""
+        now = time.time()
+        return [(c["name"], c["domain"].lstrip(".")) for c in self.call("Storage.getCookies")["cookies"] if c.get("session") or c.get("expires", 0) > now]
+
     def forget(self, domains):
         """Signs out of sites by deleting their cookies and stored data from Alter's profile. -> how many cookies"""
         gone = [c for c in self.call("Storage.getCookies")["cookies"] if any(c["domain"].lstrip(".") == d or c["domain"].endswith("." + d) for d in domains)]

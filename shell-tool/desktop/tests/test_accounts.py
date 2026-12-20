@@ -67,6 +67,13 @@ class AccountsTest(unittest.TestCase):
         self.assertIsNone(A.for_url("https://github.com.evil.test/"))
         self.assertIsNone(A.for_url("https://evilgithub.com/"))
 
+    def test_who_is_signed_in(self):
+        ac = lambda *d: {"domains": list(d)}      # noqa: E731
+        got = [("SID", "google.com"), ("li_at", "www.linkedin.com"), ("auth_token", "notx.com"), ("at-acbin", "amazon.in"), ("_ga", "naukri.com")]
+        for a, want in ((ac("google.com"), "yes"), (ac("youtube.com", "google.com"), "yes"), (ac("linkedin.com"), "yes"), (ac("x.com", "twitter.com"), "no"), (ac("naukri.com"), "no"), (ac("amazon.in"), "yes"),
+                        (ac("primevideo.com", "amazon.com", "amazon.in"), "unknown"), (ac("livemint.com"), "unknown"), (ac("office.com", "live.com"), "no"), (ac(), "unknown")):
+            self.assertEqual(A.login_state(a, got), want, a)
+
     def test_the_password_never_comes_back_out(self):
         A.add({"id": "github"})
         shown = A.set_password({"id": "github", "user": "me", "password": "s3cret-value"})

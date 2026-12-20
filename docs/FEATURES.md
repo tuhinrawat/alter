@@ -259,6 +259,8 @@ checked and opened.
 - Such apps can answer late, so Alter waits up to 3 s for a press to show and for lists to fill. A picture the app has not drawn yet is
   never taken for what the app shows.
 - A minimized window is fine: it comes back behind your other windows, is read, and is minimized again when the task ends.
+- Each account says whether Alter is **signed in** there. It goes by the name of the cookie a site sets only for someone who is signed in,
+  looks after the sign-in window closes and after a browser task, and says so when a site gives no sign it knows.
 - **Sign in** can be pressed for several accounts in a row: each opens as a tab in one window. **Done, close it** closes that window, and
   Alter can use its browser again.
 

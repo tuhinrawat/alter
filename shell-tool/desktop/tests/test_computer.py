@@ -430,7 +430,9 @@ class SignInWindow(unittest.TestCase):
     def setUp(self):
         self.opened, self.marked, self.closed = [], [], []
         first, real = self.P(), (C.B.sign_in, C.B.ask_to_close, C.A.load, C.A.find, C.A.local_pairs, C.A.signed_in, C.A.overview, C.signing)
-        self.first = first
+        self.first, self.looks, look = first, [], C.look_at_logins
+        C.look_at_logins = lambda: self.looks.append(1)
+        self.addCleanup(lambda: setattr(C, "look_at_logins", look))
 
         def restore():
             first.over = True
@@ -461,6 +463,9 @@ class SignInWindow(unittest.TestCase):
         while len(self.marked) < 2 and time.monotonic() < end:
             time.sleep(.02)
         self.assertEqual(self.marked, ["gmail", "kite"])                                       # both were signed in to in that window
+        while not self.looks and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertEqual(len(self.looks), 1)                                                   # then it is looked at which of them really are
 
 
 if __name__ == "__main__":

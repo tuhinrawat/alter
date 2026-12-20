@@ -274,6 +274,29 @@ def signed_in(aid):
         save(d)
 
 
+# the cookie a site sets only for someone who is signed in. A site that is not here cannot be judged, and the page says so
+LOGIN = {"google.com": ("SID",), "linkedin.com": ("li_at",), "x.com": ("auth_token",), "naukri.com": ("nauk_at",), "tradingview.com": ("sessionid",), "zerodha.com": ("enctoken",),
+         "indmoney.com": ("refresh_token",), "microsoftonline.com": ("ESTSAUTH", "ESTSAUTHPERSISTENT"), "live.com": ("WLSSC", "MSPAuth"), "github.com": ("user_session",),
+         "spotify.com": ("sp_dc",), "amazon.in": ("at-acbin",), "amazon.com": ("at-main",)}
+
+
+def login_state(a, cookies):
+    """-> "yes", "no" or "unknown" (this site shows no sign Alter knows). cookies: [(name, domain)]"""
+    first = a["domains"][0] if a["domains"] else ""
+    ask = {d: LOGIN[d] for d in a["domains"] if d in LOGIN} if first in LOGIN or first in ("office.com", "youtube.com") else {}       # Prime Video is not signed in because Amazon is
+    if not ask:
+        return "unknown"
+    return "yes" if any(n in names and (c == d or c.endswith("." + d)) for n, c in cookies for d, names in ask.items()) else "no"
+
+
+def note_logins(cookies):
+    with lock:
+        d = load()
+        for a in d["accounts"]:
+            a["login"] = {"state": login_state(a, cookies), "at": time.time()}
+        save(d)
+
+
 def remove(aid):
     """-> (the account, its domains that no other account still uses). The browser then clears those sign-ins."""
     with lock:
