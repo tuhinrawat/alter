@@ -1,5 +1,5 @@
 // richtext-computer.js - the Computer panel (local add-on): the local model works one of your open Windows apps.
-// You pick a window and write a goal. Every press and every text shows up on the approval card above the message box first.
+// You pick a window and write a goal. Every change shows up on the approval card above the message box first.
 // Terminals, browsers, File Explorer, Windows settings, password managers and Claude are never offered or touched.
 "use strict";
 (function (W) {
@@ -35,9 +35,11 @@
     if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
     $("[data-pc-blocked]").textContent = wins.blocked.length ? `Open but never used: ${wins.blocked.join(", ")}` : "";
   }
-  const stepHtml = (s) => `<li><b>${/^(declined|refused)/.test(s.result) ? (s.action === "set_text" ? "Not typed into" : "Not pressed:")
-    : s.action === "set_text" ? "Typed into" : s.action === "press" ? "Pressed" : E(s.action)}</b> ${E(s.control)}${s.text != null ? `: “${E(s.text)}”` : ""}
-    <small>${E(s.result)}</small></li>`;
+  const DID = {press: ["Pressed", "Not pressed:"], set_text: ["Typed into", "Not typed into"], set_number: ["Set", "Not set:"],
+               open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"]};
+  const stepHtml = (s) => { const w = DID[s.action] || [s.action, s.action];
+    return `<li><b>${E(/^not known/.test(s.result) ? "Unclear:" : w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])}</b> ${E(s.control)}${s.text != null ? `: “${E(s.text)}”` : ""}
+    <small>${E(s.result)}</small></li>`; };
   function draw(d) {
     const t = d.task, run = !!(t && t.running);
     $('[data-pc="start"]').disabled = run;

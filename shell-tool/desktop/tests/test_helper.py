@@ -100,6 +100,79 @@ class HelperTest(unittest.TestCase):
         self.assertEqual((s["name"], s["urgent"], s["high"], s["saves"]), (text, True, True, 1))
         self.assertEqual(self.controls()["Customer name"]["value"], text)
 
+    def test_every_change_is_read_back(self):
+        c = self.controls()
+        r = self.act(c["Customer name"], "set_text", text="Asha")["result"]
+        self.assertEqual((r["as_asked"], r["now"]), (True, "Asha"))
+        r = self.act(c["Code"], "set_text", text="abc")["result"]                    # the app changes it to capitals
+        self.assertEqual((r["as_asked"], r["now"]), (False, "ABC"))
+        self.assertEqual(self.act(c["Urgent"])["result"]["now"], "On")
+        self.assertTrue(self.act(c["High priority"])["result"]["as_asked"])
+        r = self.act(c["Ping"])["result"]                                            # nothing to read: never claimed as checked
+        self.assertEqual((r["finished"], r["as_asked"], r["now"]), (True, None, None))
+
+    def test_number(self):
+        v = self.controls()["Volume"]
+        self.assertEqual((v["value"], v["range"], v["actions"]), ("30", "0 to 100", ["set_number"]))
+        self.assertEqual(self.act(v, "set_number", number=101)["code"], "range")
+        r = self.act(v, "set_number", number=70)["result"]
+        self.assertEqual((r["as_asked"], r["now"]), (True, "70"))
+        self.assertTrue(self.act(self.controls()["Save"])["ok"])
+        end = time.monotonic() + 10
+        while not os.path.exists(self.state) and time.monotonic() < end:
+            time.sleep(0.02)
+        with open(self.state, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["volume"], 70)
+
+    def test_open_choose_close(self):
+        s = self.controls()["Size"]
+        self.assertEqual((s["state"], "open" in s["actions"]), ("closed", True))
+        self.assertTrue(self.act(s, "open")["result"]["as_asked"])
+        end = time.monotonic() + 10
+        while "Large" not in (now := self.controls()):
+            self.assertLess(time.monotonic(), end)
+        self.assertTrue(self.act(now["Large"])["ok"])
+        s = self.controls()["Size"]
+        if s["state"] == "open":
+            self.assertTrue(self.act(s, "close")["result"]["as_asked"])
+        self.assertEqual(self.controls()["Size"]["value"], "Large")
+
+    def test_scroll(self):
+        c = self.controls()
+        self.assertNotIn("Item 60", c)
+        self.assertEqual(self.act(c["Items"], "scroll", dir="up")["code"], "end")
+        for _ in range(20):
+            r = self.act(self.controls()["Items"], "scroll", dir="down")
+            if not r["ok"]:
+                break
+        self.assertEqual(r["code"], "end")
+        self.assertIn("Item 60", self.controls())
+
+    def test_the_app_is_told_about_every_change(self):
+        """A value that only looks changed is worthless: the app's own change events must fire, as they do for a person."""
+        self.assertTrue(self.act(self.controls()["Customer name"], "set_text", text="A")["ok"])
+        self.assertTrue(self.act(self.controls()["Volume"], "set_number", number=70)["ok"])
+        for name in ("Urgent", "High priority", "Item 3"):
+            self.assertTrue(self.act(self.controls()[name])["ok"])
+        self.assertTrue(self.act(self.controls()["Size"], "open")["ok"])
+        self.assertTrue(self.act(self.controls()["Large"])["ok"])
+        self.assertTrue(self.act(self.controls()["Save"])["ok"])
+        end = time.monotonic() + 10
+        while not os.path.exists(self.state) and time.monotonic() < end:
+            time.sleep(0.02)
+        with open(self.state, encoding="utf-8") as f:
+            s = json.load(f)
+        self.assertEqual((s["item"], s["size"], s["volume"]), ("Item 3", "Large", 70))
+        self.assertEqual(s["told"], "name volume urgent high items size")
+
+    def test_value_changed_by_the_person_is_kept(self):
+        c = self.controls()
+        self.assertTrue(self.act(c["Customer name"], "set_text", text="typed meanwhile")["ok"])
+        self.assertEqual(self.act(c["Customer name"], "set_text", text="from the card")["code"], "changed")
+        self.assertTrue(self.act(c["Urgent"])["ok"])
+        self.assertEqual(self.act(c["Urgent"])["code"], "changed")                   # a second press would undo the first
+        self.assertEqual(self.controls()["Customer name"]["value"], "typed meanwhile")
+
     def test_password_is_hidden_and_never_filled(self):
         raw = self.ask("read", hwnd=self.hwnd)
         self.assertNotIn("hunter2", json.dumps(raw))

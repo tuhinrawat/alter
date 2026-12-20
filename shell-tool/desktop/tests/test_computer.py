@@ -16,25 +16,43 @@ sys.path.insert(1, os.path.join(SHELL, "pylib"))
 import terminal_host as H      # noqa: E402
 import computer as C           # noqa: E402
 
-SAVE = {"ref": "s1e1", "role": "Button", "name": "Save", "value": None, "enabled": True, "actions": ["press"]}
+def control(ref, role, name, value, *actions, **kw):
+    return {"ref": ref, "role": role, "name": name, "value": value, "length": len(value or ""), "range": None, "state": None, "scrolled": None,
+            "enabled": True, "actions": list(actions), **kw}
+
+
+SAVE = control("s1e1", "Button", "Save", None, "press")
+NAME = control("s1e2", "Edit", "Name", "old", "set_text")
+VOL = control("s1e3", "Slider", "Volume", "30", "set_number", range="0 to 100")
 
 
 class FakeHelper:
     def __init__(self):
-        self.acts = []
+        self.acts, self.answers = [], {}                  # answers: control name -> a result, or an error to raise
 
     def ask(self, op, **kw):
         if op == "windows":
             return {"windows": [{"hwnd": 1, "app": "Demo", "title": "Demo", "blocked": False, "minimized": False},
                                 {"hwnd": 2, "app": "chrome", "title": "", "blocked": True, "minimized": False}]}
         if op == "read":
-            return {"app": "Demo", "title": "Demo", "controls": [SAVE], "more": 0}
+            return {"app": "Demo", "title": "Demo", "controls": [SAVE, NAME, VOL], "more": 0}
         self.acts.append(kw)
-        return {"done": "pressed", "finished": True}
+        r = self.answers.get(kw["name"], {"done": "done", "finished": True, "now": None, "as_asked": None})
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def change(*steps):
+    return call("change", steps=[dict(zip(("ref", "action", "text"), x)) if x[1] != "set_number" else {"ref": x[0], "action": x[1], "number": x[2]} for x in steps], why="w")
 
 
 def call(name, **a):
     return {"content": "", "tool_calls": [{"id": "t", "type": "function", "function": {"name": name, "arguments": json.dumps(a)}}]}
+
+
+FINISH = call("finish", done=True, summary="saved")
+CHECK = {"content": '{"reached": true, "why": "it shows saved"}'}
 
 
 class ComputerTest(unittest.TestCase):
@@ -43,9 +61,17 @@ class ComputerTest(unittest.TestCase):
         H.session = type("S", (), {"cwd": "C:\\"})()
         H.denied.clear()
         C.init(H)
+        H.pending.clear()
+        C.D.settle = lambda helper, hwnd, *a, **k: helper.ask("read", hwnd=hwnd)      # no window here that needs time to settle
         C.task, C.helper = None, FakeHelper()
-        replies = iter([call("press", ref="s1e1", why="save it"), call("finish", done=True, summary="saved"), {"content": '{"reached": true, "why": "it shows saved"}'}])
-        C.D.chat = lambda *a, **k: next(replies)
+        self.model(change(("s1e1", "press")), FINISH, CHECK)
+
+    def model(self, *replies):
+        left, self.seen = iter(replies), []
+        def chat(msgs, *a, **k):
+            self.seen.append(msgs[-1]["content"])
+            return next(left)
+        C.D.chat = chat
 
     def until(self, cond):
         end = time.monotonic() + 10
@@ -53,11 +79,14 @@ class ComputerTest(unittest.TestCase):
             self.assertLess(time.monotonic(), end, "timed out")
             time.sleep(0.005)
 
-    def begin(self):
+    def card(self):
+        self.until(lambda: [v for v in list(H.pending.values()) if v["decision"] is None])
+        return next(v for v in H.pending.values() if v["decision"] is None)
+
+    def begin(self, text='Press "Save" (Button)'):
         self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
-        self.until(lambda: H.pending)
-        (item,) = H.pending.values()
-        self.assertEqual((item["kind"], item["command"], item["goal"]), ("desktop", 'Press "Save" (Button) in Demo', "save"))
+        item = self.card()
+        self.assertEqual((item["kind"], item["command"], item["goal"]), ("desktop", text, "save"))
         self.assertEqual(C.helper.acts, [], "acted before the answer")
         return item
 
@@ -76,9 +105,70 @@ class ComputerTest(unittest.TestCase):
         self.answer(self.begin(), "deny")
         self.assertEqual((C.helper.acts, C.task["done"]), ([], False))
         self.assertIn("declined", C.task["summary"])
-        replies = iter([call("press", ref="s1e1", why="again")])
-        C.D.chat = lambda *a, **k: next(replies)
+        self.model(change(("s1e1", "press")))
         self.answer(self.begin(), "deny")
+
+    FORM = change(("s1e2", "set_text", "new\n2. Press x"), ("s1e3", "set_number", 40), ("s1e1", "press"))
+    FORM_CARD = ('1. Type into "Name", replacing the 3 characters in it\n   | new\n   | 2. Press x\n'
+                 '2. Set "Volume" to 40 (now 30)\n3. Press "Save" (Button)')
+
+    def test_one_card_for_several_changes(self):
+        self.model(self.FORM, FINISH, CHECK)
+        item = self.begin(self.FORM_CARD)
+        self.assertEqual([x["text"] for x in item["steps"]], ["new\n2. Press x", None, None])
+        self.answer(item, "allow")
+        self.assertEqual([x["name"] for x in C.helper.acts], ["Name", "Volume", "Save"])
+
+    def test_declined_set_runs_nothing(self):
+        self.model(self.FORM)
+        self.answer(self.begin(self.FORM_CARD), "deny")
+        self.assertEqual((C.helper.acts, [x["result"] for x in C.task["steps"]]), ([], ["declined"] * 3))
+
+    def test_set_stops_at_the_first_failure(self):
+        for bad in ({"done": "number set", "finished": True, "now": "35", "as_asked": False}, C.D.DesktopError("changed", "it changed"),
+                    C.D.DesktopError("unclear", "maybe")):
+            C.helper = FakeHelper()
+            C.helper.answers["Volume"] = bad
+            self.model(self.FORM, call("finish", done=False, summary="no"))
+            self.answer(self.begin(self.FORM_CARD), "allow")
+            self.assertEqual([x["name"] for x in C.helper.acts], ["Name", "Volume"])
+            self.assertEqual(C.task["steps"][2]["result"], "not run")
+
+    def test_steps_after_a_button_wait_for_a_new_look(self):
+        self.model(change(("s1e1", "press"), ("s1e3", "set_number", 40)), call("finish", done=False, summary="no"))
+        self.answer(self.begin(), "allow")
+        self.assertEqual([x["name"] for x in C.helper.acts], ["Save"])
+        self.assertIn("were not asked for or run", self.seen[1])
+
+    def test_unclear_step_is_never_repeated_silently(self):
+        for code, why in (("unclear", "not known whether"), ("helper", "not known whether"), (None, "nothing in the window changed")):
+            C.helper = FakeHelper()
+            if code:
+                C.helper.answers["Save"] = C.D.DesktopError(code, "x")
+            self.model(change(("s1e1", "press")), change(("s1e1", "press")))
+            item = self.begin()
+            item["decision"] = "allow"
+            item["event"].set()
+            self.until(lambda: len(self.seen) == 2)
+            again = self.card()
+            self.assertEqual(len(C.helper.acts), 1, "repeated without asking")
+            self.assertIn(why, again["steps"][0]["warn"])
+            self.answer(again, "deny")
+
+    def test_bad_steps_never_reach_the_card(self):
+        for bad in ([], "x", [{"ref": "s9e9", "action": "press"}], [{"ref": "s1e3", "action": "set_number", "number": "NaN"}],
+                    [{"ref": "s1e1", "action": "scroll"}], [{"ref": "s1e3", "action": "set_number", "number": 5}] * 2, [{"ref": "s1e2", "action": "set_text"}]):
+            self.model(call("change", steps=bad, why="w"), call("finish", done=False, summary="no"))
+            self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
+            self.until(lambda: not C.task["running"])
+            self.assertEqual((C.helper.acts, H.pending, C.task["summary"]), ([], {}, "no"), bad)
+            self.assertIn("nothing was changed", self.seen[1])
+
+    def test_already_so_needs_no_card(self):
+        self.model(change(("s1e2", "set_text", "old"), ("s1e3", "set_number", 30)), FINISH, CHECK)
+        self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
+        self.until(lambda: not C.task["running"])
+        self.assertEqual((C.helper.acts, C.task["done"]), ([], True))
 
     def test_stop_while_a_card_waits(self):
         self.begin()

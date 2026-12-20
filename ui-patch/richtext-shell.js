@@ -42,11 +42,13 @@
         ${i.description && !i.diff ? `<div class="rt-approve__why">${E(i.description)}</div>` : ""}
         ${i.advice ? `<div class="rt-approve__advice rt-approve__advice--${E(i.advice.advice)}"><b>${{go: "Frontier check: looks fine", caution: "Frontier check: be careful", stop: "Frontier check: advises against this"}[i.advice.advice] || "Frontier check"}</b> ${E(i.advice.reason)} <span>${E((i.advice.model || "").split("/").pop())}</span></div>` : ""}
         ${i.diff ? `<div class="rt-approve__path">${E(i.path)}</div><pre class="rt-approve__diff">${diffHtml(i.diff)}</pre>`
+                 : i.steps ? `<ol class="rt-approve__steps${i.steps.length > 1 ? "" : " rt-approve__steps--one"}">${i.steps.map((s) => `<li>${E(s.what)}${s.text == null ? "" : `<pre class="rt-approve__cmd">${E(s.text) || "(empty)"}</pre>`}${
+                     s.warn ? `<div class="rt-approve__warn">${E(s.warn)}</div>` : ""}</li>`).join("")}</ol>`
                  : `<pre class="rt-approve__cmd"><code class="hljs">${i.kind === "desktop" ? E(i.command) : codeHtml(i.command)}</code></pre>`}
         <div class="rt-approve__foot"><span class="rt-approve__cwd">in ${E(i.cwd)}</span>
           <span class="rt-approve__btns"><button type="button" class="st-btn rt-approve__deny" data-shell-decide="deny" data-id="${E(i.id)}">Deny</button>
           ${mine(i) && i.session && !i.diff ? `<button type="button" class="st-btn rt-approve__always" data-shell-always data-session="${E(i.session)}" data-id="${E(i.id)}" title="Run it now, and run this exact command without asking in this project from now on">Always allow</button>` : ""}
-          ${mine(i) ? `<button type="button" class="st-btn st-btn--primary rt-approve__run" data-shell-decide="allow" data-id="${E(i.id)}">${i.diff ? "Apply" : i.kind === "desktop" ? "Allow" : "Run"}</button>` : ""}</span></div>
+          ${mine(i) ? `<button type="button" class="st-btn st-btn--primary rt-approve__run" data-shell-decide="allow" data-id="${E(i.id)}">${i.diff ? "Apply" : i.kind === "desktop" ? (i.steps && i.steps.length > 1 ? `Allow all ${i.steps.length}` : "Allow") : "Run"}</button>` : ""}</span></div>
         ${mine(i) ? "" : `<div class="rt-approve__other">Asked by a reply in another Strata tab or window, so it can only be run from there.</div>`}
       </div>`).join("");
     if (items.length && document.hidden === false) bar.querySelector(".rt-approve__run").scrollIntoView({block: "nearest"});

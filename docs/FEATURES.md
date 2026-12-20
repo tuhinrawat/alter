@@ -149,9 +149,17 @@ The **Computer** panel lets the local model work one open Windows app for you. P
 
 - **Native:** Windows UI Automation through a small helper (`shell-tool/desktop/helper.ps1`). Nothing to install, no admin
   rights, no virtual machine. It uses named controls ("the Save button"), not screen positions, and does not move your mouse.
-- **You approve every change:** each press and each text shows on the approval card first. **Stop now** ends the task at
-  once, also while a card is waiting. Declining a step ends the task.
-- **Approval is tied to the control:** if it has changed since the card was shown, nothing is pressed.
+- **What it can do:** press buttons, tick boxes, choose options, fill in text, set sliders and other numbers, open and close
+  menus and drop-down lists, and scroll.
+- **You approve every change:** changes that belong together (a whole form, then Save) come on one card that lists each one
+  exactly, up to 10. Scrolling only looks, so it does not ask. **Stop now** ends the task, also while a card is waiting or
+  between two steps. Declining ends the task.
+- **Approval is tied to the control:** if the control or its value has changed since the card was shown, nothing happens, so
+  something you typed meanwhile is not overwritten.
+- **Read back:** after each change the value is read from the app again. The first step that fails, or does not hold what was
+  asked, ends the set. A plain button has nothing to read back, so it is never reported as checked.
+- **No blind repeats:** nothing is retried by itself. If it is not known whether a step happened, the model must look again,
+  and proposing the same step once more puts a warning on the card.
 - **Never used:** terminals, code editors, browsers, File Explorer, Windows settings, password managers and Claude.
   Password fields are never read or filled.
 - **One document:** in apps with document tabs (Notepad and similar) only the tab in front exists for the model; the others are

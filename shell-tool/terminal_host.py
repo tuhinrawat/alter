@@ -471,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = [{"id": k, "command": v["command"], "cwd": v["cwd"], "description": v["description"],
                           "background": v["background"], "age_s": round(time.time() - v["created"]),
                           "kind": v.get("kind", "command"), "diff": v.get("diff"), "path": v.get("path"),
-                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal")}
+                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal"), "steps": v.get("steps")}
                          for k, v in pending.items() if v["decision"] is None]
             return self._reply(200, {"pending": items, "timeout_s": APPROVAL_TIMEOUT_S})
         if u.path == "/terminal":

@@ -1,8 +1,8 @@
 """computer.py - the Computer panel's backend (/computer/*, served by terminal_host.py): one desktop task at a time.
 
 The person picks an open window and writes a goal; the local model works that window's controls (desktop\\desktop.py). Every
-press and every text goes through the same approval card as a terminal command (terminal_host.ask), and Stop ends the task at
-once, also while a card is waiting. The running task lives in memory, so this module is never hot-reloaded.
+change goes through the same approval card as a terminal command (terminal_host.ask), one card for changes that belong
+together, and Stop ends the task at once, also while a card is waiting or between two steps. The running task lives in memory, so this module is never hot-reloaded.
 """
 import json
 import threading
@@ -23,12 +23,26 @@ def init(host):
     H = host
 
 
-def wording(app, action, c, text):
-    """What the approval card shows: exactly what will happen, to which control."""
-    name = f'"{c["name"]}"' if c["name"] else "(unnamed)"
-    if action == "set_text":
-        return f"Type into {name} in {app}:\n{text}"
-    return f"Press {name} ({c['role']}{', now ' + c['value'] if c['value'] else ''}) in {app}"
+def wording(x):
+    """One line of the approval card: exactly what will happen, to which control. The text itself is shown separately."""
+    c, one = x["control"], lambda t: " ".join(str(t).split())                    # app text must not look like another line
+    name, now = f'"{one(c["name"])}"' if c["name"] else "(unnamed)", one(c["value"] or "")
+    if x["action"] == "set_text":
+        return f"Type into {name}" + (f", replacing the {c.get('length') or len(now)} characters in it" if now else "")
+    if x["action"] == "set_number":
+        return f"Set {name} to {x['text']} (now {now})"
+    return f"{x['action'].capitalize()} {name} ({c['role']}{', now ' + now if now else ''})"
+
+
+def card(steps):
+    """-> (the card as structured steps, the same as plain text)"""
+    rows = [{"what": wording(x), "text": x["text"] if x["action"] == "set_text" else None, "warn": x["warn"]} for x in steps]
+    flat = []
+    for n, r in enumerate(rows, 1):
+        flat.append((f"{n}. " if len(rows) > 1 else "") + r["what"] + (f" - {r['warn']}" if r["warn"] else ""))
+        if r["text"] is not None:
+            flat += ["   | " + t for t in (r["text"].splitlines() or ["(empty)"])]
+    return rows, "\n".join(flat)
 
 
 def start(body):
@@ -53,12 +67,12 @@ def start(body):
 
 
 def _run(t, hwnd):
-    def confirm(app, action, c, text, why):
+    def confirm(app, steps, why):
         t["call"] = uuid.uuid4().hex
-        # numbered, so a step declined in an earlier task is asked again instead of being declined from memory
-        step = f"step {len(t['steps']) + 1}, task {t['id']}"
-        decision, _ = H.ask(wording(app, action, c, text), why, False, t["call"],
-                            extra={"kind": "desktop", "cwd": f"{app} - {step}", "goal": t["goal"]}, key=f"{t['id']} {uuid.uuid4().hex}")
+        rows, flat = card(steps)
+        # the key is new every time, so a step declined in an earlier task is asked again instead of being declined from memory
+        decision, _ = H.ask(flat, why, False, t["call"],
+                            extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows}, key=f"{t['id']} {uuid.uuid4().hex}")
         t["call"] = None
         return decision == "allow"
     try:

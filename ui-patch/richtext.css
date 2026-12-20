@@ -192,6 +192,10 @@
 .rt-approve__why { font-size: var(--st-fs-sm); color: var(--st-ink-soft); margin-top: 4px; }
 .rt-approve__cmd { margin: 8px 0; padding: 10px 12px; max-height: 180px; overflow: auto; border-radius: var(--st-r-md);
   background: var(--st-code-bg); color: #e6edf3; font: 400 13px/1.5 var(--st-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rt-approve__steps { margin: 8px 0; padding-left: 24px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; font-size: var(--st-fs-sm); display: flex; flex-direction: column; gap: 6px; }
+.rt-approve__steps--one { list-style: none; padding-left: 0; }
+.rt-approve__steps .rt-approve__cmd { margin: 4px 0 0; padding: 6px 10px; max-height: none; }
+.rt-approve__warn { color: var(--rt-down); font-weight: 600; }
 .rt-approve__cmd .hljs-keyword, .rt-approve__cmd .hljs-built_in { color: #ff7b72; }
 .rt-approve__cmd .hljs-string { color: #a5d6ff; }
 .rt-approve__cmd .hljs-variable { color: #ffa657; }

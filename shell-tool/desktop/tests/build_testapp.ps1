@@ -15,18 +15,28 @@ public class TestForm : Form {
     readonly TextBox name = new TextBox(), notes = new TextBox(), secret = new TextBox();
     readonly CheckBox urgent = new CheckBox(); readonly RadioButton low = new RadioButton(), high = new RadioButton();
     readonly Button save = new Button(), rename = new Button(), dialog = new Button(), off = new Button(), other = new Button(); readonly Label status = new Label();
-    readonly string path; int saves = 0;
+    readonly TrackBar volume = new TrackBar(); readonly ComboBox size = new ComboBox(); readonly ListBox items = new ListBox();
+    readonly TextBox code = new TextBox(); readonly Button ping = new Button();
+    readonly string path; int saves = 0, pings = 0; string told = "";        // told: the controls whose change the app was told about, in order
     void Put(Control c, string text, string acc, int y, int w) { c.Text = text; c.AccessibleName = acc; c.SetBounds(20, y, w, 26); Controls.Add(c); }
     public TestForm(string p) {
-        path = p; Text = "Alter desktop test"; ClientSize = new Size(420, 420); StartPosition = FormStartPosition.Manual; Location = new Point(60, 60);
+        path = p; Text = "Alter desktop test"; ClientSize = new Size(640, 420); StartPosition = FormStartPosition.Manual; Location = new Point(60, 60);
         Put(name, "", "Customer name", 20, 360); Put(notes, "", "Notes", 56, 360); Put(secret, "hunter2", "Password", 92, 360); secret.UseSystemPasswordChar = true;
         Put(urgent, "Urgent", "Urgent", 128, 160); Put(low, "Low priority", "Low priority", 160, 160); Put(high, "High priority", "High priority", 190, 160); low.Checked = true;
         Put(save, "Save", "Save", 226, 160); Put(rename, "Swap me", "Swap me", 262, 160); Put(dialog, "Open dialog", "Open dialog", 298, 160); Put(off, "Disabled", "Disabled", 334, 160); off.Enabled = false;
         Put(other, "Other document", "Other document", 226, 160); other.Left = 200;
         Put(status, "Not saved", "Not saved", 370, 360);
+        Put(volume, "", "Volume", 20, 200); volume.Left = 410; volume.Maximum = 100; volume.TickFrequency = 10; volume.Value = 30;
+        Put(size, "", "Size", 76, 200); size.Left = 410; size.DropDownStyle = ComboBoxStyle.DropDownList; size.Items.AddRange(new object[] { "Small", "Medium", "Large" }); size.SelectedIndex = 0;
+        Put(code, "", "Code", 112, 200); code.Left = 410; code.TextChanged += delegate { if (code.Text != code.Text.ToUpper()) code.Text = code.Text.ToUpper(); };   // changes what is typed
+        Put(ping, "Ping", "Ping", 148, 200); ping.Left = 410; ping.Click += delegate { pings++; };          // works, but shows nothing
+        Put(items, "", "Items", 184, 200); items.Left = 410; items.Height = 200; for (int i = 1; i <= 60; i++) items.Items.Add("Item " + i);
+        volume.ValueChanged += delegate { told += "volume "; }; size.SelectedIndexChanged += delegate { told += "size "; };
+        items.SelectedIndexChanged += delegate { told += "items "; }; urgent.CheckedChanged += delegate { told += "urgent "; };
+        high.CheckedChanged += delegate { told += "high "; }; name.TextChanged += delegate { told += "name "; };
         save.Click += delegate {
             saves++;
-            string j = new JavaScriptSerializer().Serialize(new { name = name.Text, notes = notes.Text, secret = secret.Text, urgent = urgent.Checked, high = high.Checked, saves = saves });
+            string j = new JavaScriptSerializer().Serialize(new { name = name.Text, notes = notes.Text, secret = secret.Text, urgent = urgent.Checked, high = high.Checked, volume = volume.Value, size = size.Text, code = code.Text, item = items.SelectedIndex < 0 ? "" : (string)items.Items[items.SelectedIndex], told = told.Trim(), pings = pings, saves = saves });
             File.WriteAllText(path + ".tmp", j, new UTF8Encoding(false)); if (File.Exists(path)) File.Delete(path); File.Move(path + ".tmp", path);
             status.Text = status.AccessibleName = "Saved " + saves;
         };

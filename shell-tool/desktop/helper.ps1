@@ -3,9 +3,11 @@
 #   {"id":1,"op":"windows"}                                   open windows: hwnd, app, title, blocked
 #   {"id":2,"op":"read","hwnd":123}                           the window's controls: ref, role, name, value, enabled, actions
 #   {"id":3,"op":"shot","hwnd":123,"path":"C:\\x.png"}        a picture of that window only (not what covers it)
-#   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text","text":"...","role":"Button","name":"Save"}
+#   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text|set_number|open|close|scroll","text":"...","number":5,"dir":"down",
+#    "role":"Button","name":"Save"}                           -> done, finished, now (the value read back), as_asked (true, false, or null: nothing to read)
 # Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. role and name are what the
-# person approved: if the control is no longer that, or the window has moved to another document, nothing happens.
+# person approved: if the control is no longer that, its value has changed since, or the window has moved to another document,
+# nothing happens. An action is never repeated here: when it is not known whether it happened, the answer says so ("unclear").
 # Refused here whatever the caller says: the apps in Blocked (they could get around Alter's approvals) and password fields.
 $ErrorActionPreference = 'Stop'
 $refs = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Drawing', 'System.Web.Extensions'
@@ -15,6 +17,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -34,6 +37,11 @@ public static class AlterDesk {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
 
@@ -55,7 +63,7 @@ public static class AlterDesk {
     // apps that keep several documents in tabs: only the one in front exists for Alter, the others are not even listed
     static readonly HashSet<string> DocumentTabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Notepad", "notepad++", "Acrobat", "AcroRd32", "Obsidian", "Typora" };
 
-    class Known { public AutomationElement El; public IntPtr Hwnd; public string Role, Name, Title; public bool Password; }
+    class Known { public AutomationElement El; public IntPtr Hwnd; public string Role, Name, Title, Raw; public bool Password; }
     static readonly Dictionary<string, Known> refs = new Dictionary<string, Known>();
     static int snap = 0;
 
@@ -77,6 +85,32 @@ public static class AlterDesk {
     static string Role(AutomationElement e) { return e.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); }
     static string Cut(string s, int n) { s = s ?? ""; return s.Length > n ? s.Substring(0, n) + "..." : s; }
     static bool Has(AutomationElement e, AutomationPattern p, out object o) { return e.TryGetCurrentPattern(p, out o); }
+
+    // a document's "not saved yet" mark comes and goes with every change; it is still the same document
+    static string Doc(string title) { return title.Trim().Trim('*', '\u25CF', '\u2022').Trim(); }
+    static string Num(double d) { return Math.Round(d, 6).ToString(CultureInfo.InvariantCulture); }
+    static bool Same(string a, string b) { return Lines(a) == Lines(b); }
+    static string Lines(string s) { return (s ?? "").Replace("\r\n", "\n").Replace('\r', '\n'); }
+    // what the control holds now, as text: field text, number, On/Off, selected, or null when there is nothing to read
+    static string Raw(AutomationElement e) {
+        object o;
+        if (Has(e, TogglePattern.Pattern, out o)) return ((TogglePattern)o).Current.ToggleState.ToString();
+        if (Has(e, SelectionItemPattern.Pattern, out o)) return ((SelectionItemPattern)o).Current.IsSelected ? "selected" : "not selected";
+        if (Number(e, out o)) return Num(((RangeValuePattern)o).Current.Value);
+        if (Has(e, ValuePattern.Pattern, out o)) return ((ValuePattern)o).Current.Value ?? "";
+        if (e.Current.ControlType == ControlType.ComboBox && Has(e, SelectionPattern.Pattern, out o)) {        // a pick-only drop-down
+            var s = ((SelectionPattern)o).Current.GetSelection(); if (s.Length == 1) return s[0].Current.Name ?? "";
+        }
+        return null;
+    }
+    // sliders, number boxes and progress bars; a scroll bar also has a "value", but that is scrolling
+    static bool Number(AutomationElement e, out object o) { o = null; return e.Current.ControlType != ControlType.ScrollBar && Has(e, RangeValuePattern.Pattern, out o); }
+    static string Scrolled(ScrollPattern p) {
+        var c = p.Current; var s = new List<string>();
+        if (c.VerticallyScrollable) s.Add(Math.Round(c.VerticalScrollPercent) + "% down");
+        if (c.HorizontallyScrollable) s.Add(Math.Round(c.HorizontalScrollPercent) + "% across");
+        return string.Join(", ", s.ToArray());
+    }
 
     static object Windows() {
         var list = new List<object>();
@@ -129,21 +163,29 @@ public static class AlterDesk {
                 }
                 string role = Role(e), name = Cut(e.Current.Name, 160); object o;
                 if (role == "TitleBar" || (role == "MenuBar" && name == "System Menu Bar") || (role == "MenuItem" && name == "System")) continue;
-                bool pw = e.Current.IsPassword, ro = false; string value = null;
+                bool pw = e.Current.IsPassword; string raw = null, value = null, range = null, state = null, scrolled = null;
                 var acts = new List<string>();
-                if (Has(e, ValuePattern.Pattern, out o)) {
-                    var v = (ValuePattern)o; ro = v.Current.IsReadOnly;
-                    value = pw ? "(password, hidden)" : Cut(v.Current.Value, 400);
-                    if (!ro && !pw) acts.Add("set_text");
+                if (pw) value = "(password, hidden)";
+                else {
+                    raw = Raw(e); value = raw == null ? null : Cut(raw, 400);
+                    if (Number(e, out o)) {
+                        var v = ((RangeValuePattern)o).Current;
+                        range = Num(v.Minimum) + " to " + Num(v.Maximum);
+                        if (!v.IsReadOnly && v.Maximum > v.Minimum) acts.Add("set_number");
+                    } else if (Has(e, ValuePattern.Pattern, out o) && !((ValuePattern)o).Current.IsReadOnly) acts.Add("set_text");
                 }
-                if (Has(e, TogglePattern.Pattern, out o)) { value = ((TogglePattern)o).Current.ToggleState.ToString(); acts.Add("press"); }
-                else if (Has(e, SelectionItemPattern.Pattern, out o)) { value = ((SelectionItemPattern)o).Current.IsSelected ? "selected" : "not selected"; acts.Add("press"); }
-                else if (Has(e, InvokePattern.Pattern, out o) || Has(e, ExpandCollapsePattern.Pattern, out o)) acts.Add("press");
+                if (Has(e, TogglePattern.Pattern, out o) || Has(e, SelectionItemPattern.Pattern, out o) || Has(e, InvokePattern.Pattern, out o)) acts.Add("press");
+                if (Has(e, ExpandCollapsePattern.Pattern, out o)) {
+                    var x = ((ExpandCollapsePattern)o).Current.ExpandCollapseState;
+                    if (x != ExpandCollapseState.LeafNode) { state = x == ExpandCollapseState.Collapsed ? "closed" : "open"; acts.Add(state == "closed" ? "open" : "close"); }
+                }
+                if (Has(e, ScrollPattern.Pattern, out o)) { scrolled = Scrolled((ScrollPattern)o); if (scrolled.Length > 0) acts.Add("scroll"); else scrolled = null; }
                 if (acts.Count == 0 && name.Length == 0 && string.IsNullOrEmpty(value)) continue;      // layout only
                 if (n >= MaxControls) { skipped++; continue; }
                 string r = "s" + snap + "e" + (++n);
-                refs[r] = new Known { El = e, Hwnd = h, Role = role, Name = name, Title = title, Password = pw };
-                list.Add(new { @ref = r, role = role, name = name, value = value, enabled = e.Current.IsEnabled, actions = acts });
+                refs[r] = new Known { El = e, Hwnd = h, Role = role, Name = name, Title = title, Password = pw, Raw = raw };
+                list.Add(new { @ref = r, role = role, name = name, value = value, length = raw == null ? 0 : raw.Length, range = range, state = state,
+                               scrolled = scrolled, enabled = e.Current.IsEnabled, actions = acts });
             } catch (ElementNotAvailableException) { }
         }
         return new { app = AppOf(h), title = Cut(root.Current.Name, 200), controls = list, more = skipped };
@@ -164,11 +206,26 @@ public static class AlterDesk {
         return new { path = path, width = w, height = t };
     }
 
+    // Windows changes a classic list box or slider without telling the app, which would then look right but act on the old value.
+    // This sends the app the same notice the control sends when a person uses it.
+    static void Tell(AutomationElement e) {
+        IntPtr h = IntPtr.Zero;
+        for (int i = 0; i < 4 && e != null && h == IntPtr.Zero; i++, e = TreeWalker.RawViewWalker.GetParent(e)) h = new IntPtr(e.Current.NativeWindowHandle);
+        if (h == IntPtr.Zero) return;
+        var b = new StringBuilder(256); GetClassName(h, b, 256); string c = b.ToString().ToLowerInvariant(); IntPtr parent = GetParent(h);
+        if (parent == IntPtr.Zero) return;
+        if (c.Contains("listbox")) SendMessage(parent, 0x111, new IntPtr((1 << 16) | (GetDlgCtrlID(h) & 0xFFFF)), h);           // WM_COMMAND, LBN_SELCHANGE
+        else if (c.Contains("msctls_trackbar32")) {
+            uint msg = (GetWindowLong(h, -16) & 2) != 0 ? 0x115u : 0x114u; int pos = SendMessage(h, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt32();   // WM_VSCROLL or WM_HSCROLL
+            SendMessage(parent, msg, new IntPtr(((pos & 0xFFFF) << 16) | 4), h); SendMessage(parent, msg, new IntPtr(8), h);    // moved there, let go
+        }
+    }
+
     static object Act(Dictionary<string, object> q) {
         Known k; string r = (string)q["ref"], action = (string)q["action"];
         if (!refs.TryGetValue(r, out k)) throw new Refuse("stale", "that control is from an older look at the window; read it again");
         Window(k.Hwnd.ToInt64());
-        if (Title(k.Hwnd) != k.Title) throw new Refuse("changed", "the window now shows something else than when this was approved; read it again");
+        if (Doc(Title(k.Hwnd)) != Doc(k.Title)) throw new Refuse("changed", "the window now shows something else than when this was approved; read it again");
         string role, name; bool enabled, pw;
         try { role = Role(k.El); name = Cut(k.El.Current.Name, 160); enabled = k.El.Current.IsEnabled; pw = k.El.Current.IsPassword; }
         catch (ElementNotAvailableException) { throw new Refuse("stale", "that control is gone; read the window again"); }
@@ -176,25 +233,58 @@ public static class AlterDesk {
             throw new Refuse("changed", "the control is no longer what was approved (now " + role + " \"" + name + "\")");
         if (!enabled) throw new Refuse("disabled", "that control is greyed out");
         if (pw || k.Password) throw new Refuse("password", "password fields are never filled in by Alter");
-        object o; Action run; string how;
+        object o; Action run; string how, want = null; var el = k.El;       // want: what Raw() must say afterwards, when that can be known
+        Func<string> now = delegate { return Raw(el); };
+        if (action != "scroll" && k.Raw != null && !Same(Raw(el), k.Raw))
+            throw new Refuse("changed", "its value has changed since this was approved; read the window again");
         if (action == "set_text") {
-            if (!Has(k.El, ValuePattern.Pattern, out o) || ((ValuePattern)o).Current.IsReadOnly) throw new Refuse("unsupported", "that control does not take text");
-            var v = (ValuePattern)o; string text = (string)q["text"]; run = delegate { v.SetValue(text); }; how = "text set";
+            if (!Has(el, ValuePattern.Pattern, out o) || ((ValuePattern)o).Current.IsReadOnly) throw new Refuse("unsupported", "that control does not take text");
+            var v = (ValuePattern)o; string text = (string)q["text"]; run = delegate { v.SetValue(text); }; how = "text set"; want = text;
+        } else if (action == "set_number") {
+            if (!Number(el, out o) || ((RangeValuePattern)o).Current.IsReadOnly) throw new Refuse("unsupported", "that control does not take a number");
+            var v = (RangeValuePattern)o; double n = Convert.ToDouble(q["number"], CultureInfo.InvariantCulture), lo = v.Current.Minimum, hi = v.Current.Maximum;
+            if (!(n >= lo && n <= hi)) throw new Refuse("range", "it only takes " + Num(lo) + " to " + Num(hi));
+            run = delegate { v.SetValue(n); Tell(el); }; how = "number set"; want = Num(n);
         } else if (action == "press") {
-            if (Has(k.El, TogglePattern.Pattern, out o)) { var p = (TogglePattern)o; run = delegate { p.Toggle(); }; how = "toggled"; }
-            else if (Has(k.El, SelectionItemPattern.Pattern, out o)) { var p = (SelectionItemPattern)o; run = delegate { p.Select(); }; how = "selected"; }
-            else if (Has(k.El, InvokePattern.Pattern, out o)) { var p = (InvokePattern)o; run = delegate { p.Invoke(); }; how = "pressed"; }
-            else if (Has(k.El, ExpandCollapsePattern.Pattern, out o)) {
-                var p = (ExpandCollapsePattern)o; bool open = p.Current.ExpandCollapseState == ExpandCollapseState.Collapsed;
-                run = delegate { if (open) p.Expand(); else p.Collapse(); }; how = open ? "opened" : "closed";
-            } else throw new Refuse("unsupported", "that control cannot be pressed");
+            if (Has(el, TogglePattern.Pattern, out o)) {
+                var p = (TogglePattern)o; run = delegate { p.Toggle(); }; how = "toggled";
+                want = k.Raw == "On" ? "Off" : k.Raw == "Off" ? "On" : null;
+            }
+            else if (Has(el, SelectionItemPattern.Pattern, out o)) { var p = (SelectionItemPattern)o; run = delegate { p.Select(); Tell(el); }; how = "selected"; want = "selected"; }
+            else if (Has(el, InvokePattern.Pattern, out o)) { var p = (InvokePattern)o; run = delegate { p.Invoke(); }; how = "pressed"; now = delegate { return null; }; }
+            else throw new Refuse("unsupported", "that control cannot be pressed");
+        } else if (action == "open" || action == "close") {
+            if (!Has(el, ExpandCollapsePattern.Pattern, out o)) throw new Refuse("unsupported", "that control does not open or close");
+            var p = (ExpandCollapsePattern)o; bool open = action == "open";
+            now = delegate { return p.Current.ExpandCollapseState == ExpandCollapseState.Collapsed ? "closed" : "open"; };
+            want = open ? "open" : "closed"; how = open ? "opened" : "closed";
+            run = delegate { if (open) p.Expand(); else p.Collapse(); };
+        } else if (action == "scroll") {
+            if (!Has(el, ScrollPattern.Pattern, out o)) throw new Refuse("unsupported", "that control does not scroll");
+            var p = (ScrollPattern)o; string dir = (string)q["dir"]; bool up = dir == "up" || dir == "down";
+            if (!up && dir != "left" && dir != "right") throw new Refuse("bad", "scroll up, down, left or right");
+            if (up ? !p.Current.VerticallyScrollable : !p.Current.HorizontallyScrollable) throw new Refuse("unsupported", "it does not scroll that way");
+            double at = up ? p.Current.VerticalScrollPercent : p.Current.HorizontalScrollPercent;
+            if (dir == "down" || dir == "right" ? at >= 99.99 : at <= 0.01) throw new Refuse("end", "it is already at that end");
+            var amount = dir == "down" || dir == "right" ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement;
+            now = delegate { return Scrolled(p); }; how = "scrolled " + dir;
+            run = delegate { if (up) p.ScrollVertical(amount); else p.ScrollHorizontal(amount); };
         } else throw new Refuse("bad", "unknown action " + action);
         // a button that opens a dialog can keep the call waiting until the dialog closes: do not hang with it
-        Exception err = null; var th = new Thread(delegate() { try { run(); } catch (Exception ex) { err = ex; } });
+        Exception err = null; bool ran = false; string after = null;
+        var th = new Thread(delegate() {
+            try { run(); ran = true; } catch (Exception ex) { err = ex; return; }
+            try {                                                            // read it back; some apps take a moment to show the change
+                var t = Stopwatch.StartNew();
+                do { after = now(); if (want == null || Same(after, want)) break; Thread.Sleep(20); } while (t.ElapsedMilliseconds < 600);
+            } catch (Exception) { after = null; }                            // the control went away with the action: nothing to read
+        });
         th.IsBackground = true; th.SetApartmentState(ApartmentState.MTA); th.Start();
-        bool done = th.Join(4000);
-        if (done && err != null) throw new Refuse("failed", err.Message);
-        return new { done = how, finished = done };
+        bool ended = th.Join(4000);
+        if (ended && err is ElementNotEnabledException) throw new Refuse("disabled", "that control is greyed out");
+        if (ended && err != null) throw new Refuse("unclear", "Windows reported an error, so it may or may not have happened: " + err.Message);
+        bool known = ended && want != null && after != null;
+        return new { done = how, finished = ran, now = ended && after != null ? Cut(after, 400) : null, as_asked = known ? (object)Same(after, want) : null };
     }
 
     public static void Loop() {
