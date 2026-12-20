@@ -107,13 +107,19 @@ UNSAFE = re.compile(r"remove-item|\b(rm|del|rd|rmdir|erase|ri|iex|irm|iwr|curl|w
 class Yes:
     """Stands in for the person at the cards. Only what belongs to the job gets a yes."""
     def __init__(self, top, addresses):
-        self.top, self.addresses, self.cards, self.no = top, addresses, [], []
+        self.top, self.addresses, self.cards, self.free = top, addresses, [], []
 
     def __call__(self, command, why, background, call_id, sess=None, extra=None, key=None):
         kind, where = (extra or {}).get("kind", "command"), (extra or {}).get("app") or ""
+        if H.jobplan.covers(command, background, extra, sess if sess is not H.session else None):      # the same question the host asks itself first
+            self.free.append((kind if kind == "command" else where, command[:160]))
+            return "allow", H.transcript.add(id=f"free{len(self.free)}", kind="run", command=command, cwd=self.top, description="", status="running") if kind == "command" else None
         if kind == "command":
             paths = re.findall(r"[A-Za-z]:[\\/][^\"'\n|;]*", command)
             ok = not UNSAFE.search(command) and all(os.path.normcase(p.replace("/", "\\")).startswith(os.path.normcase(self.top)) for p in paths) and "\\\\" not in command
+        elif where == "Job plan":                                     # only this job's sites and folders; other windows are not even listed
+            lines = [x for r in extra["steps"] for x in (r["text"] or "").splitlines()]
+            ok = all(u.startswith(tuple(self.addresses)) for x in lines for u in re.findall(r"https?://\S+", x)) and all(os.path.basename(self.top) in x for r in extra["steps"] if "folders" in r["what"] and r["text"] for x in r["text"].splitlines())
         elif kind == "desktop" and where == "Files":
             lines = [x for r in extra["steps"] for x in r["text"].splitlines()]
             ok = all(os.path.basename(self.top) in x or "\\" not in x for x in lines) and not any("Recycle" in r["what"] for r in extra["steps"])
@@ -161,6 +167,12 @@ def note(js, name):
 
 
 def do(name, args, call, request):
+    text, bad = run(name, args, call, request)
+    H.jobplan.saw(name, text, bad)
+    return text, bad
+
+
+def run(name, args, call, request):
     """One tool, as the host runs it for the chat. -> (text, failed)"""
     if name == "run_command":
         return H.run_tool(args, call)
@@ -172,7 +184,7 @@ def do(name, args, call, request):
         return C.tool(name, args, "chat", call, request)[:2]
     if name in ("read_output", "stop_job"):
         return "error: there is no background job", True
-    if name in ("find_files", "change_files", "read_long"):
+    if name in ("find_files", "change_files", "read_long", "job_plan"):
         return H.pc_tool(name, args, "chat", call)[:2]
     return "error: this tool is not available in this test", True
 
@@ -278,8 +290,10 @@ def main():
         F.off_limits = lambda p: "that is Alter itself" if F.within(p, made) else off(p)           # as the real reports folder is
         F.JOURNAL, H.reports.DIR, H.log = os.path.join(top, "undo"), made, lambda *a: None
         yes = H.ask = Yes(top, addresses)
-        C.H = F.H = H
+        C.H = F.H = H.jobplan.H = H
+        H.jobplan.DIR, H.jobplan.now, H.jobplan.seen[:] = os.path.join(top, "jobs"), None, []
         H.learned.for_task, H.learned.task_ended = lambda *a, **k: "", lambda *a, **k: None        # the person's lessons are neither used nor added to
+        F.short = lambda p: p                                          # the card shows this test's folders by their real names
         F.known = lambda name: work                                    # a search without a folder looks here, not in the person's folders
         try:
             for n, (title, fields) in enumerate(APPS.items()):
@@ -309,6 +323,7 @@ def main():
         finally:
             for p in apps:
                 p.kill()
+                p.wait(10)                                            # so that its folder can be removed
             s = getattr(H, "session", None)
             if s and getattr(s, "p", None):
                 s.p.kill()
@@ -319,6 +334,8 @@ def main():
         print("  the model: " + ", ".join(f"{k} {v:.0f} s in {sum(w == k for w, _, _ in clock.rows)} calls" for k, v in sorted(by.items(), key=lambda x: -x[1])) + f"; everything else {whole - sum(by.values()):.0f} s")
         print("  the tools: " + ", ".join(f"{k} {sum(x['secs'] for x in log if x['tool'] == k):.0f} s in {sum(x['tool'] == k for x in log)}" for k in dict.fromkeys(x["tool"] for x in log)))
         print(f"APPROVALS {len(yes.cards)}: " + ", ".join(f"{n} {k}" for k, n in cards.items()) + (f"; refused by the test {sum(not ok for _, ok, _ in yes.cards)}" if any(not ok for _, ok, _ in yes.cards) else ""))
+        saves = sum(len(re.findall(r"- press Save .*?[(]pressed", x["text"])) for x in log)
+        print(f"COVERED by the plan {len(yes.free)}: " + ", ".join(f"{n} {k}" for k, n in collections.Counter(k for k, _ in yes.free).items()) + f"; the order was saved {saves} time(s)")
         print(f"WEBSITES opened {sum(bool(hits[i]) for i in range(12))} of 12")
         for g in dict.fromkeys(m[0] for m in marks):
             rows = [m for m in marks if m[0] == g]

@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 
 import agent_tools as T
+import askcheck
 import choose
 
 H = None                                    # the terminal_host module (approvals, terminals, log)
@@ -590,7 +591,7 @@ TOOLS = [
     fn("price_data", 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.', {"symbols": {"type": "array", "items": S, "description": 'the names as the person said them, such as HDFC Bank; never make up a symbol, because it can be another company. Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'}, "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"]}}, ["symbols"]),
     fn("make_report", 'Make a finished Excel or Word file, which is checked and opened for the person. Use it whenever they want a spreadsheet, a table as a file, a report or a document. Excel: give sheets, with columns and rows. Anything that is worked out gets a formula over column names instead of numbers of your own, for example {"name": "Value", "type": "money", "formula": "={Quantity}*{Price now}", "total": true}. Word: give markdown. It is saved in Alter\'s own reports folder, not in the project.', {'title': {'type': 'string'}, 'sheets': {'type': 'array', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'note': {'type': 'string', 'description': 'one line under the title, such as the source and date'}, 'currency': {'type': 'string', 'description': 'default INR'}, 'columns': {'type': 'array', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'type': {'type': 'string', 'enum': ['text', 'number', 'money', 'percent', 'date'], 'description': 'percent: write values with the sign, 12.5%. date: 2026-12-20'}, 'formula': {'type': 'string', 'description': 'only with column names in curly brackets, numbers, + - * / and SUM, ROUND, ABS, MIN, MAX, AVERAGE, IF. Its type percent: the plain ratio, such as ={Profit}/{Invested}. In formulas a percent column counts as a fraction, 9% is 0.09: never divide it by 100. The sum of a whole column is {total of Amount}, so a share is ={Amount}/{total of Amount}'}, 'total': {'type': 'boolean', 'description': 'a total below the column; true for every column whose sum means something, always when totals are asked for'}, 'signed': {'type': 'boolean', 'description': 'green above zero, red below: for profit and change'}, 'currency': {'type': 'string'}}, 'required': ['name']}}, 'rows': {'type': 'array', 'items': {'type': 'array', 'items': {}}, 'description': 'the values of the columns that have no formula, in order'}, 'chart': {'type': 'object', 'properties': {'type': {'type': 'string', 'enum': ['bar', 'line', 'pie']}, 'labels': {'type': 'string', 'description': 'column name'}, 'values': {'type': 'array', 'items': {'type': 'string'}, 'description': 'column names'}, 'title': {'type': 'string'}}}}, 'required': ['columns', 'rows']}, 'description': 'for Excel'}, 'markdown': {'type': 'string', 'description': 'for Word: headings, lists, tables, bold, links'}}, ["title"]),
     fn("find_files", 'Find files or folders of the person by name, kind, date or size, in their own folders and other drives. Gives names, sizes and dates, never contents. No approval needed. Use it instead of a command to look for files.', {'name': {'type': 'string', 'description': 'words of the name in any order, or a pattern such as *.pdf'}, 'folder': {'type': 'string', 'description': 'Downloads, Desktop, Documents, Pictures, Videos, Music, or a full path; leave out to look in all of these'}, 'kind': {'type': 'string', 'description': 'pictures, videos, music, documents, spreadsheets, presentations, archives, programs, code, folder, or an ending such as pdf'}, 'changed_within_days': {'type': 'number'}, 'older_than_days': {'type': 'number'}, 'larger_than_mb': {'type': 'number'}, 'sort': {'type': 'string', 'enum': ['date', 'size']}}, []),
-    fn("change_files", 'Sort, move, rename or recycle files, or make folders. The person sees the exact list on one card first; nothing is overwritten, deleting goes to the Recycle Bin, and undo puts the last change back. To tidy a whole folder use sort_folder (only files directly in it; code decides where each goes). Otherwise give changes, with full paths from find_files. Use it instead of a command for changing files. Files inside the project are changed with the edit tools, not with this.', {'sort_folder': {'type': 'string', 'description': 'the folder to tidy, such as Downloads'}, 'sort_by': {'type': 'string', 'enum': ['type', 'month', 'year']}, 'changes': {'type': 'array', 'items': {'type': 'object', 'properties': {'do': {'type': 'string', 'enum': ['move', 'rename', 'new_folder', 'recycle']}, 'path': {'type': 'string'}, 'to': {'type': 'string', 'description': 'move: the target folder. rename: the new name with its ending'}}, 'required': ['do', 'path']}}, 'undo': {'type': 'string', 'description': '"last", or the id of a change'}, 'why': {'type': 'string', 'description': 'a few words for the person'}}, []),
+    fn("change_files", 'Sort, move, rename or recycle files, or make folders. The person sees the exact list on one card first; nothing is overwritten, deleting goes to the Recycle Bin, and undo puts the last change back. To tidy a whole folder use sort_folder (only files directly in it; code decides where each goes). Otherwise give changes, with full paths from find_files. Use it instead of a command for changing files. Files inside the project are changed with the edit tools, not with this.', {'sort_folder': {'type': 'string', 'description': 'the folder to tidy, such as Downloads'}, 'sort_by': {'type': 'string', 'enum': ['type', 'month', 'year']}, 'changes': {'type': 'array', 'items': {'type': 'object', 'properties': {'do': {'type': 'string', 'enum': ['move', "copy", 'rename', 'new_folder', 'recycle']}, 'path': {'type': 'string'}, 'to': {'type': 'string', 'description': 'move: the target folder. rename: the new name with its ending'}}, 'required': ['do', 'path']}}, 'undo': {'type': 'string', 'description': '"last", or the id of a change'}, 'why': {'type': 'string', 'description': 'a few words for the person'}}, []),
     fn("pc_settings", 'Read or change everyday Windows settings: dark mode, transparency, show file extensions, show hidden files, taskbar alignment, volume, mute, mouse speed, scroll lines, screen off after, sleep after, wallpaper. The person approves each change. For others (display, night light, sound devices, bluetooth and devices, default apps, notifications, startup apps and so on) do: open shows the right Settings page. Security, accounts and updates are never touched.', {'do': {'type': 'string', 'enum': ['read', 'set', 'open']}, 'name': {'type': 'string', 'description': 'the setting or page; leave out with read to see all'}, 'value': {'type': 'string', 'description': 'on, off, a number, left, center, or the path of a picture'}}, ['do']),
     fn("morning_brief", "The person's morning brief: their holdings with moves, headlines about them, and emails that wait for them, as made last. Use it for questions about today's brief, and for the holdings when a recent reading is enough. new: true makes a fresh one, which takes a few minutes; only when they ask for that.", {'new': {'type': 'boolean'}}, []),
     fn("read_long", 'Read a very long text file completely and answer a question about it: months of an exported WhatsApp chat (.txt or .zip), a log, notes. It studies the whole file part by part and counts messages exactly. The person approves the file once. For WhatsApp this is the most complete way: in the phone app, open the chat, menu, More, Export chat, Without media, and save it to the PC.', {'path': {'type': 'string', 'description': 'full path, or starting with Downloads, Documents, Desktop'}, 'question': {'type': 'string', 'description': 'everything the person wants to know, complete'}, 'since': {'type': 'string', 'description': 'only from this day on, such as 2026-06-20'}}, ["path", "question"]),
@@ -959,7 +960,7 @@ def run(s, user_text):
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
-        check_round, previous = 0, None
+        check_round, previous, looked, began = 0, None, False, time.time()
         if user_text and not s.kind:
             try:
                 lessons_fired(s.home)
@@ -1055,6 +1056,11 @@ def run(s, user_text):
                 s.save()
             else:
                 s.add(kind="error", text=f"Stopped after {MAX_STEPS} steps. Say 'continue' to go on.")
+            # ---- once, for free: is it exactly what was asked for?
+            if not looked and not s.kind and not s.stop and s.mode != "plan" and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:
+                looked = True
+                if against_request(s, task or "", start_change, start_entry, began):
+                    continue
             # ---- the frontier final check and, if it finds real problems, a correction round (at most 2)
             if not fe or s.stop or sum(1 for e in s.entries if e.get("kind") == "error") > errors_before:
                 if fe and fe.get("status") == "waiting":
@@ -1825,6 +1831,30 @@ def triage(s, text):
 
 
 TEST_FILE_RX = re.compile(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$", re.I)
+
+
+def against_request(s, task, start_change, start_entry, began):
+    """The finished work next to the person's words (askcheck.py). -> True when Qwen got something to put right"""
+    tools = [e for e in s.entries[start_entry:] if e.get("kind") == "tool"]
+    if len(task) < 40 or not (tools or s.changes[start_change:]):
+        return False
+    try:
+        paths = [c["full"] for c in s.changes[start_change:] if not c.get("undone")]
+        with os.scandir(s.root) as d:                                 # what a command made, such as a workbook
+            paths += [e.path for n, e in enumerate(d) if n < 400 and e.is_file() and e.stat().st_mtime >= began and not e.name.startswith(".")]
+        files = askcheck.files_of(paths)
+        answer = next((e.get("text", "") for e in reversed(s.entries) if e.get("kind") == "assistant" and (e.get("text") or "").strip()), "")
+        want = askcheck.needs(task)
+        wrong = askcheck.look(task, answer, files, want, steps="\n".join(f"{e.get('name')} {json.dumps(e.get('args'), ensure_ascii=False)[:160]}: {'done' if e.get('status') == 'done' else 'error'}" for e in tools[-30:]))
+        inputs = askcheck.tries(task) if any(re.search(r"\.(py|js|mjs|ts|tsx|go|rs|java|cs|rb|php)$", n, re.I) for n in files) else []
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:      # a check that fails never holds the work up
+        H.log(f"check against the request: {e!r}")
+        return False
+    if s.stop or not (wrong or inputs):
+        return False
+    s.add(kind="note", text="Compared with your request before handing it over: " + "; ".join([w for w, _ in wrong] + ([f"trying {len(inputs)} inputs that must be refused"] if inputs else []))[:600])
+    s.messages.append({"role": "user", "content": askcheck.handoff(wrong, inputs)})
+    return True
 
 
 def run_facts(s, start_change, start_entry):

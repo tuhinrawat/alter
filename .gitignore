@@ -48,6 +48,13 @@ __pycache__/
 # research: only the frontier evaluation harness, tasks and reports
 /research/*
 !/research/frontier-eval/
+# the comparison of Alter and Claude Code: its code and its report, not the raw answers and not the key to the blind pages
+!/research/compare/
+/research/compare/*
+!/research/compare/tasks.py
+!/research/compare/guard.py
+!/research/compare/run_compare.py
+!/research/compare/report.md
 /research/frontier-eval/*
 !/research/frontier-eval/run_ab.py
 !/research/frontier-eval/tools/

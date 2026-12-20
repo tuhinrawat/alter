@@ -230,7 +230,7 @@ def tool(args, by, host, call_id=None):
         if not files.within(path, DIR):                                # what Alter collected itself was allowed already
             path = files.place(args.get("path"))
             rows = [{"what": f"Read the whole file {files.short(path)}", "text": f"{files.size(os.path.getsize(path))}, on this PC only", "warn": ""}]
-            if host.ask(rows[0]["what"], "to answer: " + question[:200], False, call_id, extra={"kind": "desktop", "cwd": "Files", "goal": question[:300], "steps": rows, "app": "Files", "by": by}, key=uuid.uuid4().hex)[0] != "allow":
+            if host.ask(rows[0]["what"], "to answer: " + question[:200], False, call_id, extra={"kind": "desktop", "cwd": "Files", "goal": question[:300], "steps": rows, "app": "Files", "by": by, "grant": ("read", path)}, key=uuid.uuid4().hex)[0] != "allow":
                 return "error: the person declined. Nothing was read. Do not try it another way.", True, False
         elif not os.path.isfile(path):
             raise DigestError("that collected text is no longer there")

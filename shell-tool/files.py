@@ -195,6 +195,15 @@ def good_name(name):
     return name
 
 
+def report(text):
+    """One of the reports Alter made, which may be copied out of its folder. -> (path, what it was like) or None"""
+    p = os.path.realpath(str(text or "").strip().strip('"'))
+    if getattr(H, "reports", None) and within(p, H.reports.DIR) and os.path.isfile(p):
+        st = os.lstat(p)
+        return p, [st.st_size, st.st_mtime_ns]
+    return None
+
+
 def source(text):
     p = place(text)
     st = os.lstat(p)
@@ -237,7 +246,11 @@ def plan(args):
                 continue
             ops.append({"op": "folder", "to": p})
             continue
-        p, was = source(c.get("path"))
+        own = report(c.get("path")) if do in ("copy", "move") else None
+        if own:                                                       # a report Alter made: it goes out as a copy, the original stays
+            do, (p, was) = "copy", own
+        else:
+            p, was = source(c.get("path"))
         if os.path.normcase(p) in used:
             raise FileError(f"{p} is in the list twice")
         used.add(os.path.normcase(p))
@@ -248,6 +261,11 @@ def plan(args):
             if to != p:
                 same = os.path.normcase(to) == os.path.normcase(p)                # only upper and lower case change
                 ops.append({"op": "move", "from": p, "to": to if same else free(to, taken), "was": was})
+        elif do == "copy":
+            folder = place(c.get("to"), must=False)
+            if os.path.isdir(p) or (os.path.lexists(folder) and not os.path.isdir(folder)):
+                raise FileError("copy takes a file, and to is a folder")
+            ops.append({"op": "copy", "from": p, "to": free(os.path.join(folder, os.path.basename(p)), taken), "was": was})
         elif do == "move":
             folder = place(c.get("to"), must=False)
             if os.path.lexists(folder) and not os.path.isdir(folder):
@@ -257,7 +275,7 @@ def plan(args):
             if os.path.normcase(folder) != os.path.normcase(os.path.dirname(p)):
                 ops.append({"op": "move", "from": p, "to": free(os.path.join(folder, os.path.basename(p)), taken), "was": was})
         else:
-            raise FileError("do is move, rename, new_folder or recycle")
+            raise FileError("do is move, copy, rename, new_folder or recycle")
     if len(ops) > MAX_OPS:
         raise FileError(f"that would be {len(ops)} changes; at most {MAX_OPS} at a time")
     return ops, left
@@ -271,6 +289,8 @@ def card(ops):
             groups.setdefault(("New folder", ""), []).append(short(o["to"]))
         elif o["op"] == "recycle":
             groups.setdefault(("To the Recycle Bin", ""), []).append(short(o["from"]) + ("\\ (a folder, with everything in it)" if os.path.isdir(o["from"]) else ""))
+        elif o["op"] == "copy":
+            groups.setdefault(("Save a copy in", short(os.path.dirname(o["to"]))), []).append(os.path.basename(o["to"]))
         elif os.path.dirname(o["from"]) == os.path.dirname(o["to"]):
             groups.setdefault(("Rename in", short(os.path.dirname(o["to"]))), []).append(f"{os.path.basename(o['from'])}  →  {os.path.basename(o['to'])}")
         else:
@@ -317,6 +337,23 @@ def make_dirs(d, made):
         made.append(x)
 
 
+def copy(a, b):
+    """A new file with the same content; a name that is taken is never overwritten. -> what it is like, for the undo"""
+    part = b + ".alter-part"
+    try:
+        with open(a, "rb") as f, open(part, "xb") as g:
+            shutil.copyfileobj(f, g, 4 << 20)
+        if sha(a) != sha(part):
+            raise OSError("the copy was not identical")
+        os.rename(part, b)
+    except OSError:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+    st = os.lstat(b)
+    return [st.st_size, st.st_mtime_ns]
+
+
 def move(a, b):
     if volume(a) == volume(b):
         os.rename(a, b)                                               # on Windows this fails when b exists: nothing is ever overwritten
@@ -353,10 +390,13 @@ def carry_out(ops, stop=lambda: False):
                 raise OSError("it changed after you were asked")
             if o["op"] == "recycle":
                 recycle(o["from"])
+            elif o["op"] == "copy":
+                make_dirs(os.path.dirname(o["to"]), made)
+                o["is"] = copy(o["from"], o["to"])
             else:
                 make_dirs(os.path.dirname(o["to"]), made)
                 move(o["from"], o["to"])
-            done.append({k: o[k] for k in ("op", "from", "to") if k in o})
+            done.append({k: o[k] for k in ("op", "from", "to", "is") if k in o})
         except OSError as e:
             bad.append(f"{os.path.basename(o.get('from') or o['to'])}: " + ("it is open in a program" if getattr(e, "winerror", 0) == 32 else e.strerror or str(e)))
     return done, made, bad
@@ -406,6 +446,9 @@ def undo(i, ask):
     moves = [o for o in reversed(d["done"]) if o["op"] == "move" and os.path.lexists(o["to"]) and (not os.path.lexists(o["from"]) or os.path.normcase(o["from"]) == os.path.normcase(o["to"]))]
     bins = [o["from"] for o in d["done"] if o["op"] == "recycle" and not os.path.lexists(o["from"])]
     rows = card([{"op": "move", "from": o["to"], "to": o["from"]} for o in moves])
+    copies = [o["to"] for o in d["done"] if o["op"] == "copy" and os.path.isfile(o["to"]) and [os.lstat(o["to"]).st_size, os.lstat(o["to"]).st_mtime_ns] == o.get("is")]      # not one that was worked on since
+    if copies:
+        rows.append({"what": f"The copies, to the Recycle Bin: {len(copies)}", "text": "\n".join(short(p) for p in copies), "warn": ""})
     if bins:
         rows.append({"what": f"Out of the Recycle Bin, back to where they were: {len(bins)}", "text": "\n".join(short(p) for p in bins), "warn": ""})
     empty = []
@@ -426,6 +469,12 @@ def undo(i, ask):
             n += 1
         except OSError as e:
             bad.append(f"{os.path.basename(o['to'])}: {e.strerror or e}")
+    for p in copies:
+        try:
+            recycle(p)
+            n += 1
+        except OSError as e:
+            bad.append(f"{os.path.basename(p)}: {e.strerror or e}")
     got = back_from_bin(bins)
     bad += [f"{os.path.basename(p)}: not found in the Recycle Bin" for p in bins if p not in got]
     for x in reversed(d["made"]):
@@ -447,9 +496,9 @@ def read(i):
 
 def tool(name, args, by, call_id=None):
     """find_files and change_files. -> (text for the model, failed, private)"""
-    def ask(rows, why):
+    def ask(rows, why, grant=None):
         flat = "\n".join(r["what"] + "\n" + "\n".join("   | " + t for t in r["text"].splitlines()) for r in rows)
-        return H.ask(flat, why, False, call_id, extra={"kind": "desktop", "cwd": "Files", "goal": str(args.get("why") or "")[:300], "steps": rows, "app": "Files", "by": by}, key=uuid.uuid4().hex)[0] == "allow"
+        return H.ask(flat, why, False, call_id, extra={"kind": "desktop", "cwd": "Files", "goal": str(args.get("why") or "")[:300], "steps": rows, "app": "Files", "by": by, "grant": grant}, key=uuid.uuid4().hex)[0] == "allow"
     try:
         if name == "find_files":
             text = find(args)
@@ -461,9 +510,9 @@ def tool(name, args, by, call_id=None):
         ops, left = plan(args)
         if not ops:
             return "Nothing to change: everything is already as asked." + (f" Left alone: {', '.join(left[:20])}" if left else ""), False, False
-        if not ask(card(ops), f"{len(ops)} changes. Nothing is overwritten, and it can be undone"):
+        if not ask(card(ops), f"{len(ops)} changes. Nothing is overwritten, and it can be undone", ("copies", ops)):
             return "error: the person declined. Nothing was changed. Do not try it another way.", True, False
-        i = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        i = time.strftime("%Y%m%d-%H%M%S-") + f"{time.time_ns() // 1000000 % 1000:03d}" + uuid.uuid4().hex[:4]      # two changes in one second keep their order
         write(i, {"at": dt.datetime.now().isoformat(), "done": ops, "made": [], "unfinished": True})      # if the PC stops now, undo still knows what was meant
         done, made, bad = carry_out(ops)
         write(i, {"at": dt.datetime.now().isoformat(), "done": done, "made": made})

@@ -15,6 +15,7 @@ import urllib.error
 import uuid
 
 import accounts as A
+import jobplan
 import outbound
 from desktop import browser as B
 from desktop import desktop as D
@@ -130,11 +131,30 @@ def new_task(goal, app, title, by, call, asked, tainted):
 def _run(t, hwnd, quiet=False, proof=None):
     def confirm(app, steps, why):
         t["call"] = uuid.uuid4().hex
+        place = f"{steps[0].get('window') or ''} {app}"
+        final = t["by"] == "chat" and app != "Windows" and any(x["action"] not in ("open", "prices") for x in steps)      # something is changed in an app or on a site
+        if final and (wait := jobplan.held(place)):
+            t["held"] = wait
+            return False
+        final = final and bool(jobplan.final_for(place))
+        if final:
+            sure = []
+            for x in steps:
+                if x.get("text"):
+                    if hit := jobplan.about(x["text"]):
+                        sure.append(f"{hit[0]} ({'NOT PROVEN' if hit[1] == 'NOT PROVEN' else 'from ' + hit[1]})")
+                    else:
+                        x["warn"] = "; ".join(filter(None, [x.get("warn"), "this is not among the facts of the plan"]))
+            why = " ".join(filter(None, [why, f"Compared with the facts of the plan: {', '.join(sure)}." if sure else ""]))
         rows, flat = card(steps)
         # the key is new every time, so a step declined in an earlier task is asked again instead of being declined from memory
         decision, _ = H.ask(flat, why, False, t["call"],
-                            extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows, "app": app, "by": t["by"], "stopped": t["stop"]}, key=f"{t['id']} {uuid.uuid4().hex}")
+                            extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows, "app": app, "by": t["by"], "stopped": t["stop"],
+                                   "grant": ("windows", [(x["control"]["name"], x["text"]) for x in steps]) if app == "Windows" and all(x["action"] == "use" for x in steps) else None}, key=f"{t['id']} {uuid.uuid4().hex}")
         t["call"] = None
+        if final and decision == "allow":
+            t["final"] = place
+            jobplan.mark(place, "doing")
         return decision == "allow"
     lane, mine, tips = lanes[t["lane"]], False, ""
     try:
@@ -147,7 +167,7 @@ def _run(t, hwnd, quiet=False, proof=None):
         elif hwnd == "browser":
             b = B.Browser(local=A.local_pairs(), **({"minimized": True} if quiet else {}))
             try:
-                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"], tips=tips, **({"quiet": True, "proof": proof} if quiet else {}))
+                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked="\n".join([t["asked"] or "", *jobplan.addresses()]) if t["by"] == "chat" else t["asked"], tainted=t["tainted"], tips=tips, **({"quiet": True, "proof": proof} if quiet else {}))
             finally:
                 note_logins(b)
                 b.close()
@@ -166,6 +186,10 @@ def _run(t, hwnd, quiet=False, proof=None):
     except Exception as e:      # noqa: BLE001 - the panel must never be left on "running"
         H.log(f"computer task {t['id']}: {e!r}")
         r = {"done": False, "verified": False, "summary": f"the task failed: {e}", "why": ""}
+    if t.get("held"):
+        r = {**r, "done": False, "verified": False, "summary": t["held"] + " Nothing was changed there."}
+    elif t["by"] == "chat" and r["done"] and r["verified"] and (t.get("final") or jobplan.names_final(t["goal"])):
+        jobplan.mark(t.get("final") or t["goal"], "done")
     t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["began"], 1), ended_at=time.time(), running=False)
     with lock:
         active.remove(t)
@@ -213,6 +237,8 @@ def tool(name, args, by, call, asked, tainted=None):
         if twin:
             return (f"error: task {twin['id']} already asks the same at another address. Browser tasks run one after the other, so one task for each site is slow. Start ONE task that names all the other addresses together; "
                     "it opens them all and brings the facts back in one table."), True, False
+        if name == "use_apps" and by == "chat" and jobplan.names_final(args.get("task")) and (wait := jobplan.held(str(args.get("task")))):
+            return f"error: {wait}", True, False
         code, out = start({"goal": args.get("task"), "hwnd": "browser" if name == "use_browser" else 0}, by, asked, call,
                           bool(outbound.foreign(str(args.get("task") or ""))) if tainted is None else tainted)
         if code != 200:

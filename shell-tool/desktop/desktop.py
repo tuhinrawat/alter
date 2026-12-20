@@ -305,6 +305,14 @@ def parts_of(goal):
     return [(p, [t for t in v if not is_label(t, every, goal)]) for p, v in out[:12]] or [(goal, [])]
 
 
+def bare_number(value, windows):
+    """A field that holds exactly the number of a value with a unit: typing it again with the unit would only save twice. -> that line or None"""
+    m = re.fullmatch(r"(?:[^\W\d_]{1,12}|[€$£₹])?\s*(\d+(?:[.,]\d+)*)\s*(?:[^\W\d_]{1,12}|[€$£₹])?", " ".join(str(value).split()))
+    if not m or m[1] == str(value).strip():
+        return None
+    return next((f"{c['role']} {json.dumps(c['name'], ensure_ascii=False)} value={json.dumps(c['value'], ensure_ascii=False)}" for _, w in windows if w for c in w["controls"] if str(c["value"] or "").strip() == m[1]), None)
+
+
 def names_window(value, windows):
     """Whether a value only says which window is meant: the app's name with words of its title, in any order ('Cafe Office: OrderApp')."""
     words = lambda t: set(re.findall(r"\w+", flat(t)))                # noqa: E731
@@ -376,6 +384,7 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=(), ef
              "You check work done in Windows apps, part by part. You get the GOAL, its PARTS, and evidence: each window as it is now, the DIFFERENCES from before the task, and the STEPS. Lines of evidence start with an id in "
              "brackets. Be strict and suspicious: look for what is wrong.\n"
              "- Compare names, texts and numbers letter by letter and digit by digit with the goal. Almost the same is not met.\n"
+             "- A number in a field of its own is right without its unit or currency: 46.10 for EUR 46.10.\n"
              "- Order matters: a change after the last save is not saved. Saved means a saving step was carried out after every change it must include, and the window does not show otherwise.\n"
              "- exactly once means one step, not two.\n"
              "- Steps called see are the worker looking at a picture; a PICTURE line is the independent look.\n"
@@ -409,6 +418,9 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=(), ef
                     state = "not shown"
                 for v in values:
                     at = stands(v)
+                    if at is None and (hit := bare_number(v, windows)):      # "EUR 46.10" asked for, and a field holds exactly 46.10
+                        shown.append(hit[:300])
+                        continue
                     if at is None and names_window(v, windows):       # not a text to find, only which window was meant
                         continue
                     if at is None:
@@ -459,6 +471,8 @@ def run_task(helper, hwnd, goal, confirm, stop=None, on_step=None, tips=""):
         if splitting is None:
             splitting = threading.Thread(target=split, daemon=True)
             splitting.start()
+        for x in a[1]:
+            x.setdefault("window", views[cur]["title"] if cur in views else "")
         return ask_person(*a)
     def end(done, summary, verified=False, why="", parts=()):
         return {"done": done, "verified": verified, "summary": summary, "why": why, "parts": list(parts), "steps": steps, "secs": round(time.monotonic() - t0, 1)}

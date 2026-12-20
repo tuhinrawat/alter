@@ -18,6 +18,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import choose                       # noqa: E402
+import jobplan                      # noqa: E402  only its description; the plan itself lives in the host
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
@@ -128,6 +129,7 @@ TOOLS = [
     {"name": "stop_job",
      "description": "Stop a background job (and everything it started).",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    jobplan.TOOL,
     choose.TOOL,
     {"name": "price_data", "description": 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.',
      "inputSchema": {"type": "object", "properties": {"symbols": {"type": "array", "items": {"type": "string"}, "description": 'the names as the person said them, such as HDFC Bank; never make up a symbol, because it can be another company. Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'},
@@ -137,7 +139,7 @@ TOOLS = [
     {"name": "find_files", "description": 'Find files or folders of the person by name, kind, date or size, in their own folders and other drives. Gives names, sizes and dates, never contents. No approval needed. Use it instead of a command to look for files.',
      "inputSchema": {"type": "object", "properties": {'name': {'type': 'string', 'description': 'words of the name in any order, or a pattern such as *.pdf'}, 'folder': {'type': 'string', 'description': 'Downloads, Desktop, Documents, Pictures, Videos, Music, or a full path; leave out to look in all of these'}, 'kind': {'type': 'string', 'description': 'pictures, videos, music, documents, spreadsheets, presentations, archives, programs, code, folder, or an ending such as pdf'}, 'changed_within_days': {'type': 'number'}, 'older_than_days': {'type': 'number'}, 'larger_than_mb': {'type': 'number'}, 'sort': {'type': 'string', 'enum': ['date', 'size']}}, "required": []}},
     {"name": "change_files", "description": 'Sort, move, rename or recycle files, or make folders. The person sees the exact list on one card first; nothing is overwritten, deleting goes to the Recycle Bin, and undo puts the last change back. To tidy a whole folder use sort_folder (only files directly in it; code decides where each goes). Otherwise give changes, with full paths from find_files. Use it instead of a command for changing files.',
-     "inputSchema": {"type": "object", "properties": {'sort_folder': {'type': 'string', 'description': 'the folder to tidy, such as Downloads'}, 'sort_by': {'type': 'string', 'enum': ['type', 'month', 'year']}, 'changes': {'type': 'array', 'items': {'type': 'object', 'properties': {'do': {'type': 'string', 'enum': ['move', 'rename', 'new_folder', 'recycle']}, 'path': {'type': 'string'}, 'to': {'type': 'string', 'description': 'move: the target folder. rename: the new name with its ending'}}, 'required': ['do', 'path']}}, 'undo': {'type': 'string', 'description': '"last", or the id of a change'}, 'why': {'type': 'string', 'description': 'a few words for the person'}}, "required": []}},
+     "inputSchema": {"type": "object", "properties": {'sort_folder': {'type': 'string', 'description': 'the folder to tidy, such as Downloads'}, 'sort_by': {'type': 'string', 'enum': ['type', 'month', 'year']}, 'changes': {'type': 'array', 'items': {'type': 'object', 'properties': {'do': {'type': 'string', 'enum': ['move', "copy", 'rename', 'new_folder', 'recycle']}, 'path': {'type': 'string'}, 'to': {'type': 'string', 'description': 'move: the target folder. rename: the new name with its ending'}}, 'required': ['do', 'path']}}, 'undo': {'type': 'string', 'description': '"last", or the id of a change'}, 'why': {'type': 'string', 'description': 'a few words for the person'}}, "required": []}},
     {"name": "pc_settings", "description": 'Read or change everyday Windows settings: dark mode, transparency, show file extensions, show hidden files, taskbar alignment, volume, mute, mouse speed, scroll lines, screen off after, sleep after, wallpaper. The person approves each change. For others (display, night light, sound devices, bluetooth and devices, default apps, notifications, startup apps and so on) do: open shows the right Settings page. Security, accounts and updates are never touched.',
      "inputSchema": {"type": "object", "properties": {'do': {'type': 'string', 'enum': ['read', 'set', 'open']}, 'name': {'type': 'string', 'description': 'the setting or page; leave out with read to see all'}, 'value': {'type': 'string', 'description': 'on, off, a number, left, center, or the path of a picture'}}, "required": ['do']}},
     {"name": "morning_brief", "description": "The person's morning brief: their holdings with moves, headlines about them, and emails that wait for them, as made last. Use it for questions about today's brief, and for the holdings when a recent reading is enough. new: true makes a fresh one, which takes a few minutes; only when they ask for that.",
@@ -183,7 +185,7 @@ def handle(msg):
                 r = call("/price-tool", {"arguments": args, "call_id": str(mid)}, timeout=400)
             elif name == "make_report":
                 r = call("/report-tool", {"arguments": args}, timeout=200)
-            elif name in ("find_files", "change_files", "pc_settings", "morning_brief", "read_long"):
+            elif name in ("find_files", "change_files", "pc_settings", "morning_brief", "read_long", "job_plan"):
                 r = call("/pc-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=3600 if name == "read_long" else 650)
             elif name == "show_page":
                 r = call("/page-tool", {"arguments": args}, timeout=30)

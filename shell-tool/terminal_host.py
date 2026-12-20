@@ -38,6 +38,7 @@ import computer                     # noqa: E402  the Computer panel (its runnin
 import brief                        # noqa: E402  the morning brief
 import files                        # noqa: E402  finding and changing files
 import pc_settings                  # noqa: E402  everyday Windows settings
+import jobplan                      # noqa: E402  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import learned                      # noqa: E402  lessons from its own work
@@ -254,6 +255,9 @@ by_call = {}        # the MCP request's call id -> approval id
 
 def ask(command, description, background, call_id, sess=None, extra=None, key=None):
     sess = sess or session
+    if jobplan.covers(command, background, extra, None if sess is session else sess):          # on the card of the job plan the person said yes to
+        log(f"covered by the plan: {command[:300]}")
+        return "allow", None if (extra or {}).get("kind") else transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd, description=description + " (in the plan you approved)", status="running")
     key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
     if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
         entry = transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
@@ -487,6 +491,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=brief)
         if u.path.startswith("/lessons/"):
             return self._notify("GET", u, mod=learned)
+        if u.path.startswith("/plan/"):
+            return self._notify("GET", u, mod=jobplan)
         if u.path.startswith("/replies/"):
             return self._notify("GET", u, mod=replies)
         if u.path.startswith("/pages/"):
@@ -536,6 +542,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=brief)
         if u.path.startswith("/lessons/"):
             return self._notify("POST", u, body, mod=learned)
+        if u.path.startswith("/plan/"):
+            return self._notify("POST", u, body, mod=jobplan)
         if u.path.startswith("/replies/"):
             return self._notify("POST", u, body, mod=replies)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
@@ -572,10 +580,12 @@ class Handler(BaseHTTPRequestHandler):
         last_used = time.time()
         if u.path == "/run":
             text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
+            jobplan.saw("run_command", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/computer-tool":                   # the chat's use_browser, use_apps and computer_result
             heard = computer.said["text"] if time.time() - computer.said["at"] < 3600 else ""
             text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
+            jobplan.saw(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/outbound":                        # asked by mcp_launch.py before every call of an online tool
             ok, text = outbound.check(body, lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": str(body.get("server") or "")}, key="outbound " + shown)[0])
@@ -585,9 +595,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, text = outbound.check({"server": "Yahoo Finance", "tool": "Price lookup", "arguments": {"symbols": args.get("symbols")}, "call_id": body.get("call_id")},
                                       lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": "Yahoo Finance"}, key="outbound " + shown)[0])
             text, err = prices.tool(args) if ok else (f"error: {text}", True)
+            jobplan.saw("price_data", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/pc-tool":                         # files, Windows settings and the morning brief
             text, err, _ = pc_tool(body.get("name"), body.get("arguments") or {}, "chat", body.get("call_id"))
+            jobplan.saw(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/report-tool":
             text, err = reports.tool(body.get("arguments") or {})
@@ -625,6 +637,8 @@ def pc_tool(name, args, by, call_id=None):
     """-> (text for the model, failed, whether private things were read)"""
     if name in ("find_files", "change_files"):
         return files.tool(name, args, by, call_id)
+    if name == "job_plan":
+        return (*jobplan.tool(args, by, call_id), False) if by == "chat" else ("error: the job plan is only for Chat", True, False)
     if name == "pc_settings":
         return pc_settings.tool(args, by, call_id)
     if name == "morning_brief":
@@ -666,6 +680,7 @@ def main():
     learned.init(sys.modules[__name__])
     replies.init(sys.modules[__name__])
     files.init(sys.modules[__name__])
+    jobplan.init(sys.modules[__name__])
     pc_settings.init(sys.modules[__name__])
     if not pages.serve():
         log(f"the page preview could not start: port {pages.PORT} is in use")

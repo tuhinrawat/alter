@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 
+import askcheck
 import learned
 from desktop import desktop as D
 
@@ -37,6 +38,7 @@ class Reply:
         self.id, self.chat, self.user, self.body, self.key, self.goal = uuid.uuid4().hex[:12], chat, user, body, key, goal
         self.lines, self.more = [], threading.Condition()
         self.status, self.refusal, self.done, self.seen, self.rounds = 0, "", False, False, 1
+        self.looked = False                                          # compared with the exact request once
         self.stop, self.at, self.read_at, self.conn = threading.Event(), time.time(), 0.0, None
 
     def put(self, line):
@@ -164,6 +166,21 @@ def verdict(r, rounds):
         return {"met": True, "only_the_user_can": "", "missing": "", "next": ""}
 
 
+def exactly(r, rounds):
+    """-> what in the finished answer or report is not as the person asked (askcheck.py)"""
+    said = [m["content"] if isinstance(m.get("content"), str) else " ".join(p.get("text", "") for p in m.get("content") or [] if isinstance(p, dict)) for m in r.body["messages"] if m.get("role") == "user"]
+    request = re.split(r"\n\n\[(?:Note from the chat app|Lessons from your own)", said[-1])[0] if said else ""
+    if len(request) < 40:
+        return []
+    tools = [t for x in rounds for t in x.tools if t.get("result") is not None]
+    files = {f"{(t.get('arguments') or {}).get('title') or 'report'}": str(t["arguments"]["markdown"]) for t in tools if str(t.get("name") or "").endswith("make_report") and t.get("ok") and (t.get("arguments") or {}).get("markdown")}
+    try:
+        return askcheck.look(request, rounds[-1].text[-12000:], files, steps="\n".join(learned.tool_line(t) for t in tools[-30:]) or "none")
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:      # a check that fails never holds an answer up
+        H.log(f"check against the request: {e!r}")
+        return []
+
+
 def progress(x):
     """Did a round bring anything? A tool that worked, other than waiting, counts."""
     return any(t.get("ok") and not re.match(r"(STARTED|Still working|error|.*NOT DONE)", str(t.get("result") or "")) for t in x.tools)
@@ -183,6 +200,12 @@ def run(r):
             if not r.goal or not any(x.tools for x in rounds):           # a plain answer is not checked
                 return
             v = verdict(r, rounds)
+            if v["met"] and not r.stop.is_set() and not r.looked:        # done, it seems: once more next to the person's exact words
+                r.looked = True
+                if wrong := exactly(r, rounds):
+                    r.say("\n\n*Compared with your request, and putting this right: " + "; ".join(w for w, _ in wrong)[:500] + "*\n\n")
+                    body = {**body, "messages": [*body["messages"], *got.messages(), {"role": "user", "content": askcheck.handoff(wrong, [])}]}
+                    continue
             if v["met"] or r.stop.is_set():
                 return
             if v["only_the_user_can"]:
@@ -247,6 +270,8 @@ def handle(method, path, q, body):
             r.seen = True
         else:
             r.stop.set()
+            import jobplan
+            jobplan.take_back()                                      # what is started later needs a new yes
             if r.conn and r.conn.sock:                               # ends the request at once: the model stops, and with it the tools it started
                 try:
                     r.conn.sock.shutdown(2)
