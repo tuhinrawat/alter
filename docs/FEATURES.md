@@ -236,6 +236,22 @@ Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and H
 
 `test_prices.py` checks the arithmetic on prices with known answers; `eval_prices.py` checks that the model reports it correctly.
 
+## Excel and Word files
+
+Ask "put my holdings in an Excel file with profit and totals" or "write this up as a Word document" in Chat or Code. The file is made,
+checked and opened.
+
+- **Formulas, not typed numbers:** whatever is worked out stays a live formula, so the sheet follows when you change a figure. Totals,
+  filters, red and green for losses and gains, charts, and lakh and crore grouping for rupees are included.
+- **Checked twice:** Alter works out every formula itself, the installed Excel recalculates the file in the background, and both must
+  agree. Word opens its document and the tables are counted. Without Office the answer says that only Alter's own check ran. The check
+  covers the arithmetic, not whether the figures that went in were right.
+- **Ambiguity is refused:** a rate written as 0.09, which could mean 9% or 0.09%, goes back to the model to be written clearly.
+- **Safe:** formulas can only use the sheet's own columns and a few functions, so text from a web page cannot become one. No macros.
+- Files are kept in `reports/`, on this PC only; an existing file is never overwritten.
+
+`test_reports.py` (with `--office`, in the real programs) checks the files; `eval_reports.py` checks what the model asks for.
+
 ## Asking from Chat and Code
 
 You do not have to open the Computer panel: ask in the Chat or Code box, for example "find anything I need to follow up on in Gmail"

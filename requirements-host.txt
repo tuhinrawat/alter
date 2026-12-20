@@ -2,3 +2,4 @@
 # built for the Python that runs the host (Strata's bundled Python). Everything else in Alter uses the standard library.
 anthropic>=2.0        # the "Claude API" frontier provider (optional; OpenRouter and the Claude CLI need nothing)
 cryptography>=44      # Web Push encryption for phone notifications (optional)
+openpyxl>=3.1         # Excel files (reports.py)

@@ -131,7 +131,7 @@
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], search_files: ["🔎", "Search"], edit_file: ["✏️", "Edit"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
-                show_page: ["▣", "Show a page"], price_data: ["📈", "Prices"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
+                show_page: ["▣", "Show a page"], price_data: ["📈", "Prices"], make_report: ["📊", "Make a file"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);

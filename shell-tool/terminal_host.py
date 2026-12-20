@@ -35,6 +35,7 @@ import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
+import reports                      # noqa: E402  Excel and Word files (make_report)
 import pages                        # noqa: E402  pages Qwen makes, shown in the Preview panel (the list lives in memory: never hot-reloaded)
 import outbound                     # noqa: E402  the lock on what online tools may send (its state lives in memory: never hot-reloaded)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
@@ -556,6 +557,9 @@ class Handler(BaseHTTPRequestHandler):
             ok, text = outbound.check({"server": "Yahoo Finance", "tool": "Price lookup", "arguments": {"symbols": args.get("symbols")}, "call_id": body.get("call_id")},
                                       lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": "Yahoo Finance"}, key="outbound " + shown)[0])
             text, err = prices.tool(args) if ok else (f"error: {text}", True)
+            return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/report-tool":
+            text, err = reports.tool(body.get("arguments") or {})
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/page-tool":
             text, err = pages.tool(body.get("arguments") or {}, "chat", private=outbound.holds_private())
