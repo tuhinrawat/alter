@@ -153,6 +153,14 @@ class Record(Base):
         self.assertIn("nothing in the picture changed", rows[0][0])
 
 
+class Outside(Base):
+    def test_outside_the_host_the_store_is_left_alone(self):
+        self.put(L, "H", None)
+        self.put(L, "db", lambda: self.fail("the store was opened"))
+        self.assertEqual(L.for_task("read my holdings", "browser", "task-1"), "")
+        L.task_ended({"id": "a", "by": "chat", "lane": "apps", "goal": "g", "done": False, "verified": False, "summary": "", "steps": []})
+
+
 class Trial(Base):
     def test_used_only_after_it_came_up_twice_and_passed(self):
         self.put(L, "waiting", lambda: [])

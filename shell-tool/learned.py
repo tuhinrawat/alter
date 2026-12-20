@@ -236,6 +236,8 @@ def words_for(rows):
 
 def for_task(goal, area, ref):
     """For a browser or app task. Never stops a task: without lessons it just goes on."""
+    if H is None:                                                     # not inside the running host, such as in a test: the person's store is left alone
+        return ""
     try:
         rows = fitting(goal, ("all", "browser" if area == "browser" else "apps", "brief"))
         note_use(rows, ref)
@@ -384,7 +386,7 @@ def review(text, ref, title, source, project=""):
 
 def task_ended(t):
     """A computer task that did not go well is looked at later, when the model is free. Only actions and Alter's own words are kept."""
-    if not meta("learn", True) or t["by"] is None and not t["steps"]:
+    if H is None or not meta("learn", True) or t["by"] is None and not t["steps"]:
         return
     odd = [s for s in t["steps"] if re.search(r"refused|not seen:|not as asked|not known|nothing in the picture|not found|stale", s["result"])]
     stopped = "by the person" in t["summary"] or "person declined" in t["summary"]
@@ -499,7 +501,7 @@ def one_step():
 
 
 def tell(got, what):
-    H.log(f"lessons from {what}: " + (", ".join(k if k != "dropped" else f"dropped ({v})" for k, v in got) or "none"))
+    H.log(f"lessons from {what}: " + (", ".join(k if k != "dropped" else f"dropped ({v.split(':')[0]})" for k, v in got) or "none"))
 
 
 def watch():
@@ -522,7 +524,7 @@ def bring_over():
     if meta("brought_over"):
         return
     try:
-        old = [("", "chat", "a fact check", H.frontier.CHAT_LESSONS), ("", "code", "a code review", os.path.join(H.frontier.DIR, "global_lessons.json"))]
+        old = [("", "all", "a fact check", H.frontier.CHAT_LESSONS), ("", "code", "a code review", os.path.join(H.frontier.DIR, "global_lessons.json"))]
         for d in os.listdir(H.agent.DATA) if os.path.isdir(H.agent.DATA) else []:
             old.append((d, "code", "a code review", os.path.join(H.agent.DATA, d, "lessons.json")))
         n = 0

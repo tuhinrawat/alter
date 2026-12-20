@@ -1172,7 +1172,7 @@ CHAT_LESSONS = os.path.join(DIR, "chat_lessons.json")
 
 def chat_lessons(active_only=False):
     import learned                                                    # learned.py keeps them all
-    return learned.rows_of("", "chat", 60, active=active_only)
+    return learned.rows_of("", "all", 60, active=active_only)
 
 
 def learn_chat(finding):
@@ -1187,7 +1187,7 @@ def learn_chat(finding):
     import learned
     old = learned.same_as(rule, "", "", "")
     if not old:
-        learned.add(rule, area="chat", source="a fact check")
+        learned.add(rule, area="all", source="a fact check")        # a rule about answering, whatever the question
     else:                                                             # it came up again: learned.py tests it before it is used
         learned.change(old["id"], seen=old["seen"] + 1, tested=0, last=time.time())
     return rule
