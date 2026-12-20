@@ -36,7 +36,7 @@
     bar.hidden = !items.length;
     bar.innerHTML = items.map((i) => `
       <div class="rt-approve__item">
-        <div class="rt-approve__head"><span class="rt-approve__title">${i.agent ? `<span class="rt-approve__agent">${E(i.agent)} helper</span> ` : ""}${i.kind === "edit" ? "Qwen wants to change a file" : i.kind === "write" ? "Qwen wants to create a file" : i.kind === "desktop" ? "Qwen wants to use an app" : "Qwen wants to run a command" + (i.background ? " in the background" : "")}</span>
+        <div class="rt-approve__head"><span class="rt-approve__title">${i.agent ? `<span class="rt-approve__agent">${E(i.agent)} helper</span> ` : ""}${i.kind === "edit" ? "Qwen wants to change a file" : i.kind === "write" ? "Qwen wants to create a file" : i.kind === "desktop" ? (i.app && i.app !== "Windows" ? `Qwen wants to make changes in ${E(i.app)}` : "Qwen wants to use an app") : "Qwen wants to run a command" + (i.background ? " in the background" : "")}</span>
           <span class="rt-approve__age" data-age="${E(i.id)}">${Math.max(0, timeout - i.age_s)} s left</span></div>
         ${i.goal ? `<div class="rt-approve__why">Your goal: ${E(i.goal)}</div>` : ""}
         ${i.description && !i.diff ? `<div class="rt-approve__why">${E(i.description)}</div>` : ""}

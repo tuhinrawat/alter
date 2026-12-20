@@ -27,14 +27,29 @@ VOL = control("s1e3", "Slider", "Volume", "30", "set_number", range="0 to 100")
 
 
 class FakeHelper:
+    """Window 1 is Demo, 3 is Mail; Notes and Calc can be started (as 4 and 5); Notes keeps documents in tabs."""
     def __init__(self):
         self.acts, self.answers = [], {}                  # answers: control name -> a result, or an error to raise
+        self.reads, self.started, self.same = set(), [], True
 
     def ask(self, op, **kw):
         if op == "windows":
             return {"windows": [{"hwnd": 1, "app": "Demo", "title": "Demo", "blocked": False, "minimized": False},
+                                {"hwnd": 3, "app": "Mail", "title": "Inbox", "blocked": False, "minimized": False},
                                 {"hwnd": 2, "app": "chrome", "title": "", "blocked": True, "minimized": False}]}
+        if op == "apps":
+            return {"apps": ["Calc", "Notes"]}
+        if op == "launch":
+            self.started.append(kw["name"])
+            return {"hwnd": 4 if kw["name"] == "Notes" else 5, "app": kw["name"], "title": "my diary" if kw["name"] == "Notes" else "Calc", "isNew": False, "documents": kw["name"] == "Notes"}
+        if op == "show":
+            return {"shown": True}
+        if op == "shape":
+            return {"same": self.same}
         if op == "read":
+            self.reads.add(kw["hwnd"])
+            if kw["hwnd"] != 1:
+                return {"app": "Other", "title": "Other", "controls": [control(f"s{kw['hwnd']}e1", "Button", "Send", None, "press")], "more": 0}
             return {"app": "Demo", "title": "Demo", "controls": [SAVE, NAME, VOL], "more": 0}
         self.acts.append(kw)
         r = self.answers.get(kw["name"], {"done": "done", "finished": True, "now": None, "as_asked": None})
@@ -134,11 +149,61 @@ class ComputerTest(unittest.TestCase):
             self.assertEqual([x["name"] for x in C.helper.acts], ["Name", "Volume"])
             self.assertEqual(C.task["steps"][2]["result"], "not run")
 
-    def test_steps_after_a_button_wait_for_a_new_look(self):
-        self.model(change(("s1e1", "press"), ("s1e3", "set_number", 40)), call("finish", done=False, summary="no"))
-        self.answer(self.begin(), "allow")
-        self.assertEqual([x["name"] for x in C.helper.acts], ["Save"])
-        self.assertIn("were not asked for or run", self.seen[1])
+    def test_buttons_in_a_row_stop_when_the_window_changes(self):
+        for same, want in ((True, ["Save", "Save", "Volume"]), (False, ["Save"])):
+            C.helper = FakeHelper()
+            C.helper.same = same
+            self.model(change(("s1e1", "press"), ("s1e1", "press"), ("s1e3", "set_number", 40)), call("finish", done=False, summary="no"))
+            self.answer(self.begin('1. Press "Save" (Button)\n2. Press "Save" (Button)\n3. Set "Volume" to 40 (now 30)'), "allow")
+            self.assertEqual([x["name"] for x in C.helper.acts], want)
+            self.assertEqual([x["result"] for x in C.task["steps"]].count("not run"), 3 - len(want))
+
+    def free(self, *replies):
+        """A task without a picked window. -> its first card"""
+        self.model(*replies)
+        self.assertEqual(C.start({"hwnd": 0, "goal": "save"})[0], 200)
+        item = self.card()
+        self.assertEqual((C.helper.reads, C.helper.started, C.helper.acts), (set(), [], []), "read or started before the answer")
+        return item
+
+    def allow(self, item, reads=None):
+        item["decision"] = "allow"
+        item["event"].set()
+
+    def test_windows_and_apps_need_a_yes_once(self):
+        item = self.free(call("use_windows", windows=["w2"], open_apps=["calc"], why="w"), change(("s3e1", "press")), call("use_windows", windows=["w2"], why="back"),
+                         change(("s5e1", "press")), FINISH, CHECK)
+        self.assertEqual(item["command"], '1. Read and use the open window "Inbox" (Mail)\n2. Open the app "Calc"')
+        self.allow(item)
+        self.until(lambda: not H.pending or item not in H.pending.values())
+        item = self.card()
+        self.assertEqual((item["command"], C.helper.reads, C.helper.started), ('Press "Send" (Button)', {3, 5}, ["Calc"]))
+        self.allow(item)
+        self.until(lambda: item not in list(H.pending.values()))
+        self.answer(self.card(), "allow")                             # the next card is for the other window: going back asked nothing
+        self.assertEqual([x["ref"] for x in C.helper.acts], ["s3e1", "s5e1"])
+        self.assertTrue(C.task["done"])
+
+    def test_declined_window_is_never_read(self):
+        self.answer(self.free(call("use_windows", windows=["w1"], open_apps=["Notes"], why="w")), "deny")
+        self.assertEqual((C.helper.reads, C.helper.started, C.task["done"]), (set(), [], False))
+
+    def test_a_document_that_came_up_with_the_app_is_asked_for(self):
+        item = self.free(call("use_windows", open_apps=["Notes"], why="w"))
+        self.allow(item)
+        self.until(lambda: item not in list(H.pending.values()))
+        item = self.card()
+        self.assertEqual((item["command"], C.helper.reads), ('Read and use the open window "my diary" (Notes)', set()))
+        self.answer(item, "deny")
+        self.assertEqual(C.helper.reads, set())
+
+    def test_unknown_windows_and_apps_never_reach_the_card(self):
+        for bad in ({"windows": ["w9"]}, {"open_apps": ["cmd"]}, {"open_apps": ["C:\\x.exe"]}, {"windows": [3]}, {}):
+            self.model(call("use_windows", why="w", **bad), change(("s1e1", "press")), call("finish", done=False, summary="no"))
+            self.assertEqual(C.start({"hwnd": 0, "goal": "save"})[0], 200)
+            self.until(lambda: not C.task["running"])
+            self.assertEqual((C.helper.reads, C.helper.started, C.helper.acts, C.task["summary"]), (set(), [], [], "no"), bad)
+            self.assertIn("call use_windows first", self.seen[2])
 
     def test_unclear_step_is_never_repeated_silently(self):
         for code, why in (("unclear", "not known whether"), ("helper", "not known whether"), (None, "nothing in the window changed")):
@@ -163,6 +228,18 @@ class ComputerTest(unittest.TestCase):
             self.until(lambda: not C.task["running"])
             self.assertEqual((C.helper.acts, H.pending, C.task["summary"]), ([], {}, "no"), bad)
             self.assertIn("nothing was changed", self.seen[1])
+
+    def test_the_name_decides_when_ref_and_name_disagree(self):
+        step = lambda ref, name: call("change", steps=[{"name": name, "ref": ref, "action": "press"}], why="w")      # noqa: E731
+        self.model(step("s1e2", " save"), call("finish", done=False, summary="no"))
+        self.answer(self.begin(), "allow")                            # the ref is the Name field's, the card and the press are Save's
+        self.assertEqual([x["ref"] for x in C.helper.acts], ["s1e1"])
+        C.helper = FakeHelper()
+        self.model(step("s1e1", "Delete"), call("finish", done=False, summary="no"))
+        self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
+        self.until(lambda: not C.task["running"])
+        self.assertEqual((C.helper.acts, H.pending), ([], {}))
+        self.assertIn('s1e1 is "Save", not "Delete"', self.seen[1])
 
     def test_already_so_needs_no_card(self):
         self.model(change(("s1e2", "set_text", "old"), ("s1e3", "set_number", 30)), FINISH, CHECK)

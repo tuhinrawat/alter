@@ -1,5 +1,5 @@
 # build_testapp.ps1 - compiles AlterDesktopTest.exe, a harmless dummy window for testing Alter's desktop helper.
-#   AlterDesktopTest.exe <state.json>     prints "ready <hwnd>"; Save writes what the form holds to state.json
+#   AlterDesktopTest.exe <state.json> [window title]     prints "ready <hwnd>"; Save writes what the form holds to state.json
 param([Parameter(Mandatory = $true)][string]$Out)
 $ErrorActionPreference = 'Stop'
 if (Test-Path $Out) { Remove-Item -LiteralPath $Out -Confirm:$false }
@@ -19,8 +19,8 @@ public class TestForm : Form {
     readonly TextBox code = new TextBox(); readonly Button ping = new Button();
     readonly string path; int saves = 0, pings = 0; string told = "";        // told: the controls whose change the app was told about, in order
     void Put(Control c, string text, string acc, int y, int w) { c.Text = text; c.AccessibleName = acc; c.SetBounds(20, y, w, 26); Controls.Add(c); }
-    public TestForm(string p) {
-        path = p; Text = "Alter desktop test"; ClientSize = new Size(640, 420); StartPosition = FormStartPosition.Manual; Location = new Point(60, 60);
+    public TestForm(string p, string title) {
+        path = p; Text = title; ClientSize = new Size(640, 420); StartPosition = FormStartPosition.Manual; Location = new Point(60, 60);
         Put(name, "", "Customer name", 20, 360); Put(notes, "", "Notes", 56, 360); Put(secret, "hunter2", "Password", 92, 360); secret.UseSystemPasswordChar = true;
         Put(urgent, "Urgent", "Urgent", 128, 160); Put(low, "Low priority", "Low priority", 160, 160); Put(high, "High priority", "High priority", 190, 160); low.Checked = true;
         Put(save, "Save", "Save", 226, 160); Put(rename, "Swap me", "Swap me", 262, 160); Put(dialog, "Open dialog", "Open dialog", 298, 160); Put(off, "Disabled", "Disabled", 334, 160); off.Enabled = false;
@@ -46,7 +46,7 @@ public class TestForm : Form {
         Shown += delegate { Console.Out.WriteLine("ready " + Handle.ToInt64()); Console.Out.Flush(); };
     }
     protected override bool ShowWithoutActivation { get { return true; } }                        // do not steal the person's focus
-    [STAThread] public static void Main(string[] a) { Application.EnableVisualStyles(); Application.Run(new TestForm(a[0])); }
+    [STAThread] public static void Main(string[] a) { Application.EnableVisualStyles(); Application.Run(new TestForm(a[0], a.Length > 1 ? a[1] : "Alter desktop test")); }
 }
 '@
 Write-Output "built $Out"

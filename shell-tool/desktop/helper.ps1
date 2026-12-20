@@ -5,12 +5,16 @@
 #   {"id":3,"op":"shot","hwnd":123,"path":"C:\\x.png"}        a picture of that window only (not what covers it)
 #   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text|set_number|open|close|scroll","text":"...","number":5,"dir":"down",
 #    "role":"Button","name":"Save"}                           -> done, finished, now (the value read back), as_asked (true, false, or null: nothing to read)
+#   {"id":5,"op":"apps"}                                      installed apps Alter may open, by name
+#   {"id":6,"op":"launch","name":"Calculator"}                starts one of those (never a path or arguments) and finds its window
+#   {"id":7,"op":"show","hwnd":123}                           a minimized window comes back, without taking the keyboard
+#   {"id":8,"op":"shape","hwnd":123}                          are the controls still the ones of the last read? (values do not count)
 # Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. role and name are what the
 # person approved: if the control is no longer that, its value has changed since, or the window has moved to another document,
 # nothing happens. An action is never repeated here: when it is not known whether it happened, the answer says so ("unclear").
 # Refused here whatever the caller says: the apps in Blocked (they could get around Alter's approvals) and password fields.
 $ErrorActionPreference = 'Stop'
-$refs = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Drawing', 'System.Web.Extensions'
+$refs = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Drawing', 'System.Web.Extensions', 'System.Core', 'Microsoft.CSharp'
 Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -42,6 +46,12 @@ public static class AlterDesk {
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
     static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
 
@@ -57,7 +67,13 @@ public static class AlterDesk {
         "regedit", "mmc", "control", "msconfig", "gpedit", "services", "consent", "CredentialUIBroker", "LockApp", "LogonUI",
         "SecurityHealthSystray", "SecHealthUI", "msiexec", "rundll32",
         // password managers
-        "1Password", "Bitwarden", "KeePass", "KeePassXC", "LastPass", "Dashlane", "keepersecurity", "NordPass", "ProtonPass"
+        "1Password", "Bitwarden", "KeePass", "KeePassXC", "LastPass", "Dashlane", "keepersecurity", "NordPass", "ProtonPass",
+        // buying, other computers, other automation
+        "WinStore.App", "mstsc", "quickassist", "PAD.Console.Host", "studio64", "chrome_proxy", "msedge_proxy", "git-bash", "git-cmd", "git-gui",
+        "tailscale-ipn", "wslsettings", "winpath", "LM Studio", "ollama", "ollama app",
+        // disks, drivers, overclocking and stress tests: a wrong press here can damage data or hardware
+        "partitionwizard", "EPMUI", "npe", "dfrgui", "cleanmgr", "RecoveryDrive", "RadeonSoftware", "AMDInstallManager", "NVIDIA App", "nvcplui",
+        "MSIAfterburner", "FurMark", "FurMark_GUI", "ArmouryCrate", "PCManager", "MSPCManager"
     };
 
     // apps that keep several documents in tabs: only the one in front exists for Alter, the others are not even listed
@@ -69,12 +85,24 @@ public static class AlterDesk {
 
     class Refuse : Exception { public string Code; public Refuse(string code, string msg) : base(msg) { Code = code; } }
 
-    static string AppOf(IntPtr h) {
-        uint pid; GetWindowThreadProcessId(h, out pid);
+    static string ProcessName(uint pid) {
         if (pid == 0) throw new Refuse("gone", "that window is closed");
         try { using (var p = Process.GetProcessById((int)pid)) return p.ProcessName; }
         catch (ArgumentException) { throw new Refuse("gone", "that window is closed"); }
     }
+    // Calculator, Clock and similar run inside a frame that belongs to Windows: the app is the process of the part inside it.
+    // While that part is not there (starting, minimized) the frame keeps its own name, which is blocked: Settings uses it too.
+    static uint PidOf(IntPtr h) {
+        uint pid; GetWindowThreadProcessId(h, out pid); uint inner = 0, frame = pid;
+        if (pid != 0 && ProcessName(pid) == "ApplicationFrameHost")
+            EnumChildWindows(h, delegate(IntPtr c, IntPtr l) {
+                var b = new StringBuilder(64); GetClassName(c, b, 64); uint q; GetWindowThreadProcessId(c, out q);
+                if (b.ToString() == "Windows.UI.Core.CoreWindow" && q != 0 && q != frame) { inner = q; return false; }
+                return true;
+            }, IntPtr.Zero);
+        return inner != 0 ? inner : pid;
+    }
+    static string AppOf(IntPtr h) { return ProcessName(PidOf(h)); }
     static IntPtr Window(object v) {
         IntPtr h = new IntPtr(Convert.ToInt64(v));
         if (!IsWindow(h)) throw new Refuse("gone", "that window is closed");
@@ -127,13 +155,90 @@ public static class AlterDesk {
         return new { windows = list };
     }
 
-    static object Read(IntPtr h) {
-        AutomationElement root = AutomationElement.FromHandle(h);
+    class App { public string Name, Id, Exe; }
+    static List<App> apps; static DateTime appsAt;
+    static readonly string[] NotStoreApps = { "Microsoft.WindowsTerminal", "Microsoft.PowerShell", "windows.", "MicrosoftWindows.", "Microsoft.WindowsStore", "Microsoft.SecHealthUI",
+        "Microsoft.MicrosoftEdge", "PythonSoftwareFoundation", "CanonicalGroup", "Claude_", "Microsoft.PowerAutomate", "MicrosoftCorporationII.", "Microsoft.MicrosoftPCManager", "NVIDIACorp.", "B9ECED6F." };
+    static readonly HashSet<string> WindowsFolder = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "notepad", "mspaint", "charmap", "calc", "win32calc", "write" };
+    // the Start menu's apps, without links, documents, games, uninstallers, Windows' own tools and everything in Blocked
+    static List<App> Apps() {
+        if (apps != null && DateTime.UtcNow - appsAt < TimeSpan.FromMinutes(5)) return apps;
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+        var list = new SortedDictionary<string, App>(StringComparer.OrdinalIgnoreCase);
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\";
+        foreach (dynamic i in shell.NameSpace("shell:AppsFolder").Items()) {
+            string name = (string)i.Name, id = (string)i.Path, to = i.ExtendedProperty("System.Link.TargetParsingPath") as string, exe = null;
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(id) || list.ContainsKey(name)) continue;
+            if (System.Text.RegularExpressions.Regex.IsMatch(name, "uninstall|reset|command prompt|updater|error report", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
+            if (string.IsNullOrEmpty(to)) {
+                if (id.IndexOf('!') < 0 || Array.Exists(NotStoreApps, x => id.StartsWith(x, StringComparison.OrdinalIgnoreCase))) continue;
+            } else {
+                if (!to.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || to.IndexOf("://") >= 0) continue;
+                exe = Path.GetFileNameWithoutExtension(to);
+                if (Blocked.Contains(exe) || exe.StartsWith("unins", StringComparison.OrdinalIgnoreCase) || exe.Equals("setup", StringComparison.OrdinalIgnoreCase)) continue;
+                if (to.StartsWith(win, StringComparison.OrdinalIgnoreCase) && !WindowsFolder.Contains(exe)) continue;
+            }
+            list[name] = new App { Name = name, Id = id, Exe = exe };
+        }
+        apps = new List<App>(list.Values); appsAt = DateTime.UtcNow;
+        return apps;
+    }
+    static string StoreId(uint pid) {
+        IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return "";
+        try { uint n = 512; var b = new StringBuilder(512); return GetApplicationUserModelId(p, ref n, b) == 0 ? b.ToString() : ""; } finally { CloseHandle(p); }
+    }
+    static List<IntPtr> TopWindows() {
+        var l = new List<IntPtr>();
+        EnumWindows(delegate(IntPtr w, IntPtr x) { if (IsWindowVisible(w) && GetAncestor(w, 3) == w && Title(w).Length > 0) l.Add(w); return true; }, IntPtr.Zero);
+        return l;
+    }
+    static bool Belongs(IntPtr h, App a) {
+        try {
+            uint pid = PidOf(h); string name = ProcessName(pid);
+            if (Blocked.Contains(name)) return false;
+            return a.Exe != null ? name.Equals(a.Exe, StringComparison.OrdinalIgnoreCase) : StoreId(pid).Split('!')[0].Equals(a.Id.Split('!')[0], StringComparison.OrdinalIgnoreCase);
+        } catch (Refuse) { return false; }
+    }
+    static object Launch(string name) {
+        App a = Apps().Find(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (a == null) throw new Refuse("noapp", "no app called \"" + name + "\" that Alter may open");
+        var before = new HashSet<IntPtr>(TopWindows());
+        // started by Windows itself, as from the Start menu: not a child of Alter, and without extra rights
+        using (Process.Start(new ProcessStartInfo("explorer.exe", "\"shell:AppsFolder\\" + a.Id + "\"") { UseShellExecute = false })) { }
+        var t = Stopwatch.StartNew(); IntPtr found = IntPtr.Zero; bool isNew = false;
+        while (t.ElapsedMilliseconds < 20000) {
+            var mine = TopWindows().FindAll(w => Belongs(w, a));
+            found = mine.Find(w => !before.Contains(w)); isNew = found != IntPtr.Zero;
+            if (isNew) break;
+            // an app that was already open may just come to the front instead of opening a second window
+            if (t.ElapsedMilliseconds > 3000 && mine.Count > 0) { IntPtr f = GetForegroundWindow(); found = mine.Contains(f) ? f : mine[0]; break; }
+            Thread.Sleep(50);
+        }
+        if (found == IntPtr.Zero) throw new Refuse("nowindow", a.Name + " was started, but no window of it has appeared that Alter may use");
+        string app = AppOf(found);
+        return new { hwnd = found.ToInt64(), app = app, title = Cut(Title(found), 200), isNew = isNew, documents = DocumentTabs.Contains(app) };
+    }
+
+    // what can be pressed or filled in, without values: changes when a dialog, menu or other page appears
+    static readonly Dictionary<IntPtr, HashSet<string>> shapes = new Dictionary<IntPtr, HashSet<string>>();
+    static bool SameShape(IntPtr h) {
+        HashSet<string> was; if (!shapes.TryGetValue(h, out was)) return false;
+        var now = new HashSet<string>();
+        foreach (AutomationElement e in Found(h)) {
+            try {
+                object o; if (e.Current.ControlType == ControlType.Text) continue;       // Calculator's display can be pressed, and changes with every key
+                if (Has(e, InvokePattern.Pattern, out o) || Has(e, TogglePattern.Pattern, out o) || Has(e, SelectionItemPattern.Pattern, out o) || Has(e, ValuePattern.Pattern, out o) || Has(e, ExpandCollapsePattern.Pattern, out o))
+                    now.Add(Role(e) + "|" + Cut(e.Current.Name, 160));
+            } catch (ElementNotAvailableException) { }
+        }
+        return now.IsSubsetOf(was);
+    }
+
+    static List<AutomationElement> Found(IntPtr h) {
         var cond = new AndCondition(new PropertyCondition(AutomationElement.IsControlElementProperty, true),
                                     new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
-        string title = Title(h);
         var found = new List<AutomationElement>();
-        foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, cond)) found.Add(e);
+        foreach (AutomationElement e in AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants, cond)) found.Add(e);
         // menus and dialogs this window has open are windows of their own, owned by it (never the app's other main windows)
         var own = new List<IntPtr>();
         EnumWindows(delegate(IntPtr w, IntPtr l) { if (w != h && IsWindowVisible(w) && GetAncestor(w, 3) == h) own.Add(w); return true; }, IntPtr.Zero);
@@ -141,6 +246,13 @@ public static class AlterDesk {
             try { foreach (AutomationElement e in AutomationElement.FromHandle(w).FindAll(TreeScope.Descendants, cond)) found.Add(e); }
             catch (ElementNotAvailableException) { }
         }
+        return found;
+    }
+
+    static object Read(IntPtr h) {
+        AutomationElement root = AutomationElement.FromHandle(h);
+        string title = Title(h);
+        List<AutomationElement> found = Found(h); var shape = new HashSet<string>();
         var otherTabs = new List<System.Windows.Rect>();
         if (DocumentTabs.Contains(AppOf(h)))
             foreach (AutomationElement e in found) {
@@ -157,11 +269,12 @@ public static class AlterDesk {
         foreach (AutomationElement e in found) {
             try {
                 if (!seen.Add(string.Join(".", Array.ConvertAll(e.GetRuntimeId(), x => x.ToString())))) continue;
+                string role = Role(e), name = Cut(e.Current.Name, 160); object o;
+                shape.Add(role + "|" + name);                 // everything, also what is left out below: SameShape looks at everything too
                 if (otherTabs.Count > 0) {                    // a hidden tab, or anything drawn on it (its label repeats the name)
                     var b = e.Current.BoundingRectangle;
                     if (otherTabs.Exists(t => t.Contains(b) || b == t)) continue;
                 }
-                string role = Role(e), name = Cut(e.Current.Name, 160); object o;
                 if (role == "TitleBar" || (role == "MenuBar" && name == "System Menu Bar") || (role == "MenuItem" && name == "System")) continue;
                 bool pw = e.Current.IsPassword; string raw = null, value = null, range = null, state = null, scrolled = null;
                 var acts = new List<string>();
@@ -188,6 +301,7 @@ public static class AlterDesk {
                                scrolled = scrolled, enabled = e.Current.IsEnabled, actions = acts });
             } catch (ElementNotAvailableException) { }
         }
+        shapes[h] = shape;
         return new { app = AppOf(h), title = Cut(root.Current.Name, 200), controls = list, more = skipped };
     }
 
@@ -305,6 +419,10 @@ public static class AlterDesk {
                 else if (op == "read") res = Read(Window(q["hwnd"]));
                 else if (op == "shot") res = Shot(Window(q["hwnd"]), (string)q["path"]);
                 else if (op == "act") res = Act(q);
+                else if (op == "apps") res = new { apps = Apps().ConvertAll(x => x.Name) };
+                else if (op == "launch") res = Launch((string)q["name"]);
+                else if (op == "show") { IntPtr h = new IntPtr(Convert.ToInt64(q["hwnd"])); if (IsIconic(h)) ShowWindow(h, 4); res = new { shown = true }; }
+                else if (op == "shape") res = new { same = SameShape(Window(q["hwnd"])) };
                 else throw new Refuse("bad", "unknown op " + op);
                 output.WriteLine(js.Serialize(new { id = id, ok = true, result = res }));
             } catch (Refuse e) { output.WriteLine(js.Serialize(new { id = id, ok = false, code = e.Code, error = e.Message })); }

@@ -225,6 +225,27 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(self.ask("read", hwnd=w["hwnd"])["code"], "blocked")
             self.assertEqual(self.ask("shot", hwnd=w["hwnd"], path=os.path.join(self.tmp.name, "no.png"))["code"], "blocked")
 
+    def test_shape_notices_a_dialog_but_not_a_value(self):
+        c = self.controls()
+        self.assertTrue(self.act(c["Customer name"], "set_text", text="x")["ok"])
+        self.assertTrue(self.act(c["Ping"])["ok"])
+        self.assertTrue(self.ok("shape", hwnd=self.hwnd)["same"])
+        self.assertTrue(self.act(c["Open dialog"])["ok"])
+        end = time.monotonic() + 10
+        while self.ok("shape", hwnd=self.hwnd)["same"]:
+            self.assertLess(time.monotonic(), end)
+        self.assertEqual(self.act(c["Save"])["code"], "disabled")                    # what is under a dialog cannot be pressed
+        self.assertTrue(self.act(self.controls()["OK"])["ok"])
+
+    def test_only_listed_apps_start(self):
+        apps = self.ok("apps")["apps"]
+        self.assertIn("Calculator", apps)
+        for bad in ("Command Prompt", "Windows PowerShell", "Terminal", "Settings", "Registry Editor", "Google Chrome", "Microsoft Edge", "Microsoft Store", "Claude", "Run",
+                    "Tailscale", "File Explorer", "Control Panel", "C:\\Windows\\System32\\cmd.exe", "calc.exe", "shell:AppsFolder", ""):
+            self.assertNotIn(bad, apps)
+            self.assertEqual(self.ask("launch", name=bad)["code"], "noapp", bad)
+        self.assertEqual([a for a in apps if "uninstall" in a.lower() or "partition" in a.lower()], [])
+
     def test_picture(self):
         p = os.path.join(self.tmp.name, "shot.png")
         r = self.ok("shot", hwnd=self.hwnd, path=p)

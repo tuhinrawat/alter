@@ -145,12 +145,18 @@ found automatically from job output) · Integrations · Devices.
 
 ## Computer (native Windows apps)
 
-The **Computer** panel lets the local model work one open Windows app for you. Pick the window, write the goal, press Start.
+The **Computer** panel lets the local model work your Windows apps for you. Write the goal, pick the window to start in or let
+the model choose, and press Start. One task can use several windows, for example Calculator and then a form.
 
 - **Native:** Windows UI Automation through a small helper (`shell-tool/desktop/helper.ps1`). Nothing to install, no admin
   rights, no virtual machine. It uses named controls ("the Save button"), not screen positions, and does not move your mouse.
 - **What it can do:** press buttons, tick boxes, choose options, fill in text, set sliders and other numbers, open and close
   menus and drop-down lists, and scroll.
+- **Apps and windows need a yes once per task:** before the model opens an app, or reads a window you did not pick, a card names
+  it. Until then it only knows the titles of open windows and the names of installed apps. If an app with document tabs comes up
+  with one of your own documents in front, that document gets its own card.
+- **Opening apps:** only from the Start menu's list, by name; never a path, a file or a command. Links, games, uninstallers,
+  Windows' own tools and every app under "Never used" are left out.
 - **You approve every change:** changes that belong together (a whole form, then Save) come on one card that lists each one
   exactly, up to 10. Scrolling only looks, so it does not ask. **Stop now** ends the task, also while a card is waiting or
   between two steps. Declining ends the task.
@@ -160,11 +166,14 @@ The **Computer** panel lets the local model work one open Windows app for you. P
   asked, ends the set. A plain button has nothing to read back, so it is never reported as checked.
 - **No blind repeats:** nothing is retried by itself. If it is not known whether a step happened, the model must look again,
   and proposing the same step once more puts a warning on the card.
-- **Never used:** terminals, code editors, browsers, File Explorer, Windows settings, password managers and Claude.
+- **The right control:** the model gives each control's name as well as its number. If the two disagree, the name decides when only
+  one control has it; otherwise nothing is done. Several buttons in a row stop as soon as the window shows other controls.
+- **Never used:** terminals, code editors, browsers, File Explorer, Windows settings, the Store, remote control, password managers,
+  disk, driver and overclocking tools, and Claude.
   Password fields are never read or filled.
-- **One document:** in apps with document tabs (Notepad and similar) only the tab in front exists for the model; the others are
+- **One document:** in apps with document tabs (Notepad and similar) only the tab in front can be read; the others are
   not even listed. If you switch to another document while a card is waiting, that approval is void.
-- **Checked:** after the last step a fresh model call compares the goal with the window before and after and the steps that
+- **Checked:** after the last step a fresh model call compares the goal with every window used, before and after, and the steps that
   really ran, so a missing save or an unwanted change is reported.
 - **Not isolated:** it works on your real apps. Apps that do not describe their controls to Windows (many games, some
   custom-drawn programs) cannot be used.
