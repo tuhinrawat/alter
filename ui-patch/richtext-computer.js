@@ -23,20 +23,25 @@
       <textarea class="st-input" id="rt-pc-goal" rows="3" maxlength="2000" placeholder="Work out 48 x 17 in Calculator and put the result in a new note."></textarea>
       <div class="rt-pv__acts"><button type="button" class="rt-f__btn rt-f__btn--main" data-pc="start">Start</button>
         <button type="button" class="rt-f__btn rt-pc__stop" data-pc="stop" hidden>Stop now</button></div>
-      <div data-pc-out></div><div class="rt-f__note" data-pc-blocked></div></div>`;
+      <div data-pc-out></div><div class="rt-f__note" data-pc-blocked></div>
+      <details class="rt-ac" data-ac><summary>Accounts <span data-ac-n></span></summary><div data-ac-body></div></details></div>`;
+    el.querySelector("[data-ac]").addEventListener("toggle", (e) => { if (e.target.open) accounts(); });
+    el.addEventListener("input", (e) => { if (e.target.matches("[data-ac-find]")) drawFound(); });
+    el.addEventListener("change", onAllow);
+    el.addEventListener("submit", onPassword);
     el.addEventListener("click", onClick);
-  }, show() { windows(); poll(); }});
+  }, show() { windows(); poll(); accounts(); }});
   const $ = (s) => panel.el.querySelector(s);
 
   async function windows() {
     try { wins = await api("/windows"); } catch (e) { $("[data-pc-blocked]").textContent = e.message; return; }
     const sel = $("#rt-pc-win"), keep = sel.value;
-    sel.innerHTML = `<option value="0">Let Qwen choose (it asks first)</option>` + wins.windows.map((w) => `<option value="${w.hwnd}">${E(w.app)} - ${E(w.title)}</option>`).join("");
+    sel.innerHTML = `<option value="0">Let Qwen choose an app (it asks first)</option><option value="browser">Alter's browser (websites)</option>` + wins.windows.map((w) => `<option value="${w.hwnd}">${E(w.app)} - ${E(w.title)}</option>`).join("");
     if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
     $("[data-pc-blocked]").textContent = wins.blocked.length ? `Open but never used: ${wins.blocked.join(", ")}` : "";
   }
   const DID = {press: ["Pressed", "Not pressed:"], set_text: ["Typed into", "Not typed into"], set_number: ["Set", "Not set:"],
-               choose: ["Chose in", "Not chosen in"], open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], use: ["Using", "Not used:"]};
+               choose: ["Chose in", "Not chosen in"], open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], click: ["Clicked", "Not clicked:"], type: ["Typed into", "Not typed into"], sign_in: ["Signed in to", "Not signed in to"], use: ["Using", "Not used:"]};
   const stepHtml = (s) => { const w = DID[s.action] || [s.action, s.action];
     return `<li><b>${E(/^not known/.test(s.result) ? "Unclear:" : w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])}</b> ${E(s.control)}${s.text != null ? `${s.action === "use" ? " in " + E(s.text) : `: “${E(s.text)}”`}` : ""}
     <small>${s.app && !/^(use|open_app)$/.test(s.action) ? E(s.app) + " · " : ""}${E(s.result)}</small></li>`; };
@@ -64,12 +69,74 @@
     try { const d = await api("/status"); draw(d); run = !!(d.task && d.task.running); } catch (e) { /* the host is restarting */ }
     if (run || W.StrataSidebar.isOpen("computer")) timer = setTimeout(poll, run ? 1000 : 5000);
   }
+  // ---- accounts: the sites Alter may use. A password goes in here and never comes back out.
+  let acc = null, acTimer = null, asking = "";
+  const day = (t) => t ? new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "";
+  const opts = (now, rows) => rows.map(([v, l]) => `<option value="${v}"${v === now ? " selected" : ""}>${l}</option>`).join("");
+  const KIND = {money: "Money site: Alter only reads here. It never trades, pays or moves money.", mail: "Main email or Google/Microsoft sign-in: no password is saved."};
+  const accHtml = (a) => `<li class="rt-ac__row"><div class="rt-ac__h"><b>${E(a.name)}</b><small>${E(a.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</small></div>
+    <div class="rt-ac__set"><label>Read <select class="rt-f__sel" data-ac-set="read" data-id="${E(a.id)}">${opts(a.read, [["allow", "Always"], ["ask", "Ask first"]])}</select></label>
+      ${a.kind === "money" ? "" : `<label>Make changes <select class="rt-f__sel" data-ac-set="change" data-id="${E(a.id)}">${opts(a.change, [["ask", "Ask each time"], ["allow", "Allow"], ["never", "Never"]])}</select></label>`}</div>
+    ${KIND[a.kind] ? `<small>${KIND[a.kind]}</small>` : a.change === "allow" ? `<small>Sending, posting, paying and deleting still ask every time.</small>` : ""}
+    <small>${acc.signing === a.id ? "The sign-in window is open on your PC. Sign in there, then close it." : a.signed_in ? `Sign-in window last used ${day(a.signed_in)}` : "Not signed in yet"}${a.used ? ` · used by Alter ${day(a.used)}` : ""}${a.password ? " · password saved" : ""}</small>
+    ${asking === a.id ? `<form class="rt-ac__pw" data-id="${E(a.id)}"><input class="st-input" name="user" placeholder="User name or email" autocomplete="off" required>
+      <input class="st-input" name="password" type="password" placeholder="Password" autocomplete="new-password" required>
+      <small>Kept in Windows Credential Manager and filled in only on ${E(a.url.split("/")[2])}. Qwen never sees it. Codes sent to your phone stay with you.</small>
+      <div class="rt-pv__acts"><button class="rt-f__btn rt-f__btn--main">Save password</button><button type="button" class="rt-f__btn" data-ac-do="cancel">Cancel</button></div></form>` : `<div class="rt-pv__acts">
+      <button type="button" class="rt-f__btn" data-ac-do="signin" data-id="${E(a.id)}"${acc.signing ? " disabled" : ""}>Sign in</button>
+      ${!a.can_save_password ? "" : a.password ? `<button type="button" class="rt-f__btn" data-ac-do="drop-password" data-id="${E(a.id)}">Delete password</button>`
+        : `<button type="button" class="rt-f__btn" data-ac-do="ask" data-id="${E(a.id)}">Save a password</button>`}
+      <button type="button" class="rt-f__btn" data-ac-do="forget" data-id="${E(a.id)}" data-name="${E(a.name)}">Sign out and forget</button></div>`}</li>`;
+  function drawAccounts() {
+    const names = Object.fromEntries(acc.catalog.map((x) => [x.id, x.name])); acc.accounts.forEach((a) => { names[a.id] = a.name; });
+    const find = $("[data-ac-find]") ? $("[data-ac-find]").value : "";
+    $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length})` : "";
+    $("[data-ac-body]").innerHTML = `<div class="rt-f__note">Add a site, sign in once in Alter's own browser, and choose what Alter may do there. It is separate from your everyday Chrome.</div>
+      <ul class="rt-ac__list">${acc.accounts.map(accHtml).join("")}</ul>
+      <label class="rt-f__lab" for="rt-ac-find">Add an app or website</label>
+      <input class="st-input" id="rt-ac-find" data-ac-find type="search" autocomplete="off" placeholder="Search ${acc.catalog.length} apps, or type an address">
+      <div data-ac-found></div>
+      ${acc.log.length ? `<details><summary>When Alter used your accounts</summary><ul class="rt-ac__log">${acc.log.slice(0, 30).map((l) => `<li><small>${new Date(l.at * 1000).toLocaleString()} · ${E(names[l.account] || l.account)} · ${E(l.what)}</small></li>`).join("")}</ul></details>` : ""}`;
+    $("[data-ac-find]").value = find; drawFound();
+  }
+  function drawFound() {
+    const q = $("[data-ac-find]").value.trim().toLowerCase(), groups = {};
+    const hits = acc.catalog.filter((x) => !x.added && (!q || `${x.name} ${x.group} ${x.domains.join(" ")}`.toLowerCase().includes(q)));
+    hits.slice(0, q ? 40 : 400).forEach((x) => { (groups[x.group] = groups[x.group] || []).push(x); });
+    const own = /^(https?:\/\/)?[^\s/]+(\.[a-z]{2,}|:\d+)([/:?].*)?$/i.test(q) ? `<button type="button" class="rt-ac__app" data-ac-do="add-url">Add ${E(q)}</button>` : "";
+    $("[data-ac-found]").innerHTML = own + Object.entries(groups).map(([g, rows]) => `<details${q ? " open" : ""}><summary>${E(g)} (${rows.length})</summary><div class="rt-ac__apps">${
+      rows.map((x) => `<button type="button" class="rt-ac__app" data-ac-do="add" data-id="${E(x.id)}">+ ${E(x.name)}</button>`).join("")}</div></details>`).join("")
+      + (!own && !hits.length ? `<div class="rt-f__note">Not in the list. Type its address instead, such as example.com.</div>` : "");
+  }
+  function took(d) { acc = d; drawAccounts(); if (d.note) say("ok", "Accounts", d.note);
+    clearTimeout(acTimer); if (d.signing) acTimer = setTimeout(accounts, 2000); }
+  async function accounts() { try { const d = await api("/accounts"); if (!asking) took(d); } catch (e) { /* the host is restarting */ } }
+  async function onAllow(e) {
+    const s = e.target.closest("[data-ac-set]"); if (!s) return;
+    try { took(await api("/accounts/allow", {id: s.dataset.id, [s.dataset.acSet]: s.value})); } catch (err) { say("warn", "Accounts", err.message); accounts(); }
+  }
+  async function onPassword(e) {
+    const f = e.target.closest(".rt-ac__pw"); if (!f) return; e.preventDefault();
+    const body = {id: f.dataset.id, user: f.elements.user.value, password: f.elements.password.value}; f.reset();
+    try { const d = await api("/accounts/password", body); asking = ""; took(d); } catch (err) { say("warn", "Accounts", err.message); }
+  }
+  async function onAccount(b) {
+    const what = b.dataset.acDo, id = b.dataset.id;
+    if (what === "ask") { asking = id; return drawAccounts(); }
+    if (what === "cancel") { asking = ""; return drawAccounts(); }
+    if (what === "forget" && !W.confirm(`Sign Alter out of ${b.dataset.name} and forget it? Your own Chrome is not affected.`)) return;
+    if (what === "add-url") { const url = $("[data-ac-find]").value.trim(); $("[data-ac-find]").value = ""; return took(await api("/accounts/add", {url})); }
+    if (what === "add") $("[data-ac-find]").value = "";
+    took(await api("/accounts/" + what, {id}));
+  }
   async function onClick(e) {
+    const ac = e.target.closest("[data-ac-do]");
+    if (ac) { try { await onAccount(ac); } catch (err) { say("warn", "Accounts", err.message); } return; }
     const b = e.target.closest("[data-pc]"); if (!b) return;
     try {
       if (b.dataset.pc === "windows") return windows();
       if (b.dataset.pc === "stop") { draw(await api("/stop", {})); return poll(); }
-      const hwnd = +$("#rt-pc-win").value, goal = $("#rt-pc-goal").value.trim();
+      const v = $("#rt-pc-win").value, hwnd = v === "browser" ? v : +v, goal = $("#rt-pc-goal").value.trim();
       if (!goal) return say("warn", "Computer", "Say what should be done.");
       draw(await api("/start", {hwnd, goal})); poll();
     } catch (err) { say("warn", "Computer", err.message); }

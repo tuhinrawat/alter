@@ -11,11 +11,15 @@ import time
 import urllib.error
 import uuid
 
+import accounts as A
+from desktop import browser as B
 from desktop import desktop as D
+from desktop import web as W
 
 H = None                                   # terminal_host, set by init()
 helper = D.Helper()
 lock = threading.Lock()
+signing = None                             # (account id, process) while the person's sign-in window is open
 task, history = None, []                   # the running or last task; earlier ones, newest first (this run of the host)
 
 
@@ -28,6 +32,12 @@ def wording(x):
     """One line of the approval card: exactly what will happen, to which control. The text itself is shown separately."""
     c, one = x["control"], lambda t: " ".join(str(t).split())                    # app text must not look like another line
     name, now = f'"{one(c["name"])}"' if c["name"] else "(unnamed)", one(c["value"] or "")
+    if c["role"] == "Page" and x["action"] == "open":
+        return f"Open {c['name']}"
+    if x["action"] == "sign_in":
+        return f"Sign in to {name} with your saved password"
+    if x["action"] in ("click", "type"):
+        return f"Type into {name}" if x["action"] == "type" else f"Click {name} ({c['role']})"
     if x["action"] == "open_app":
         return f"Open the app {name}"
     if x["action"] == "use":
@@ -43,7 +53,7 @@ def wording(x):
 
 def card(steps):
     """-> (the card as structured steps, the same as plain text)"""
-    rows = [{"what": wording(x), "text": x["text"] if x["action"] == "set_text" else None, "warn": x["warn"]} for x in steps]
+    rows = [{"what": wording(x), "text": x["text"] if x["action"] in ("set_text", "type") else None, "warn": x["warn"]} for x in steps]
     flat = []
     for n, r in enumerate(rows, 1):
         flat.append((f"{n}. " if len(rows) > 1 else "") + r["what"] + (f" - {r['warn']}" if r["warn"] else ""))
@@ -58,7 +68,11 @@ def start(body):
     if not goal:
         return 400, {"error": "say what should be done"}
     win = {"hwnd": None, "app": "", "title": ""}                 # no window picked: the model asks for the ones it needs
-    if body.get("hwnd"):
+    if body.get("hwnd") == "browser":
+        if signing_in():
+            return 409, {"error": "close the sign-in window first; Alter's browser can only be open once"}
+        win = {"hwnd": "browser", "app": "Alter's browser", "title": ""}
+    elif body.get("hwnd"):
         win = next((w for w in helper.ask("windows", timeout=60)["windows"] if w["hwnd"] == body["hwnd"]), None)
         if not win or win["blocked"]:
             return 400, {"error": "that window is closed, or Alter may not use it"}
@@ -85,8 +99,15 @@ def _run(t, hwnd):
         t["call"] = None
         return decision == "allow"
     try:
-        r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
-    except D.DesktopError as e:
+        if hwnd == "browser":
+            b = B.Browser(local=A.local_pairs())
+            try:
+                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note)
+            finally:
+                b.close()
+        else:
+            r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
+    except (D.DesktopError, B.BrowserError) as e:
         r = {"done": False, "verified": False, "summary": str(e), "why": ""}
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         r = {"done": False, "verified": False, "summary": f"the local model did not answer ({e}); is one loaded?", "why": ""}
@@ -114,9 +135,83 @@ def status():
     return {"task": None if not t else {k: v for k, v in t.items() if k not in ("stop", "call")}, "history": history}
 
 
+# ------------------------------------------------------------------ accounts
+def signing_in():
+    return signing[0] if signing and signing[1].poll() is None else None
+
+
+def browser_free():
+    if signing_in():
+        raise A.AccountError("close the sign-in window first; Alter's browser can only be open once")
+    if task and task["running"] and task["app"] == "Alter's browser":
+        raise A.AccountError("a browser task is running; stop it first")
+
+
+def sign_in(aid):
+    """Opens the plain window for the person. Alter has no connection to it and does not see what is typed."""
+    global signing
+    with lock:
+        browser_free()
+        a = A.find(A.load(), aid)
+        p = B.sign_in(a["url"], A.local_pairs())
+        signing = (aid, p)
+    def wait():
+        p.wait()
+        try:
+            A.signed_in(aid)
+        except A.AccountError:
+            pass                                              # removed meanwhile
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def forget(aid):
+    """Removes an account: its saved password, and its sign-in in Alter's browser."""
+    with lock:
+        browser_free()
+        _, domains = A.remove(aid)
+        left = ""
+        if domains:
+            try:
+                b = B.Browser(headless=True)
+                try:
+                    b.forget(domains)
+                finally:
+                    b.close()
+            except B.BrowserError as e:
+                left = f"The account is gone, but its sign-in could not be cleared ({e})."
+        else:
+            left = "Another account here uses the same sign-in, so that was kept."
+    return left
+
+
+def accounts(method, p, body):
+    if method == "GET" and p == "":
+        return 200, {**A.overview(), "signing": signing_in()}
+    if method != "POST":
+        return 404, {"error": "not found"}
+    extra = {}
+    if p == "/add":
+        A.add(body)
+    elif p == "/allow":
+        A.allow(body)
+    elif p == "/password":
+        A.set_password(body)
+    elif p == "/drop-password":
+        A.drop_password(body.get("id"))
+    elif p == "/signin":
+        sign_in(body.get("id"))
+    elif p == "/forget":
+        extra["note"] = forget(body.get("id"))
+    else:
+        return 404, {"error": "not found"}
+    return 200, {**A.overview(), "signing": signing_in(), **extra}
+
+
 def handle(method, path, q, body):
     p = path[len("/computer"):]
     try:
+        if p == "/accounts" or p.startswith("/accounts/"):
+            return accounts(method, p[len("/accounts"):], body)
         if method == "GET" and p == "/windows":
             wins = helper.ask("windows", timeout=60)["windows"]
             return 200, {"windows": [w for w in wins if not w["blocked"]], "blocked": sorted({w["app"] for w in wins if w["blocked"]})}
@@ -126,6 +221,8 @@ def handle(method, path, q, body):
             return start(body)
         if method == "POST" and p == "/stop":
             return stop()
-    except D.DesktopError as e:
+    except A.AccountError as e:
+        return 400, {"error": str(e)}
+    except (D.DesktopError, B.BrowserError) as e:
         return 502, {"error": str(e)}
     return 404, {"error": "not found"}

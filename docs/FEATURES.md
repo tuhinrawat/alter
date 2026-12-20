@@ -186,6 +186,28 @@ the model choose, and press Start. One task can use several windows, for example
 Tests: `shell-tool/desktop/tests/` (`eval_qwen.py` measures the local model on dummy windows, `eval_check.py` measures whether the final check tells right
 work from wrong).
 
+## Alter's browser and Accounts
+
+In the Computer panel, choose **Alter's browser** under "Start in" and write what you want to know or have done on a website.
+
+- **Its own browser:** the Chrome (or Edge) you already have, with a separate profile. Your everyday Chrome is not touched.
+- **Accounts:** add a site from a list of nearly 290 apps, or by its address, and press **Sign in**. A plain window opens that Alter has no
+  connection to, so it does not see what you type. What is kept is the signed-in session.
+- **What Alter may do, per site:** read always or after asking; make changes after asking, always, or never. Sending, posting,
+  paying, deleting and signing out ask every time, whatever is set.
+- **Money sites are read only.** Alter does not trade, pay or move money there, and only types in search fields. This is fixed in
+  code and cannot be switched off; known banks and brokers are treated this way even when you did not add them.
+- **Saved passwords** are optional, for ordinary sites only (not money sites or main email). They are kept in Windows Credential
+  Manager, filled in only on the exact site they were saved for, after a card, and never shown to the model or the page again.
+- **Leaving a private site asks:** once a task has read one of your accounts, opening another site shows the whole address first,
+  because an address can carry what was read.
+- **Never:** password, code and card fields, downloads, pages on your home network, and Alter's own pages. Questions a page pops up
+  are answered with no.
+- **Sign out and forget** deletes the account, its password and its sign-in. "When Alter used your accounts" lists every use.
+- **Limits:** charts drawn as a picture cannot be read. Some sites may not like an automated browser or may ask you to sign in again.
+
+Tests: `test_accounts.py`, `test_web.py`, `test_browser.py`; `eval_web.py` measures the local model on a test site with known answers.
+
 ## Integrations and skills
 
 - **Catalog:** Context7, DeepWiki, Hugging Face, GitHub, Notion, Brave Search, folders on this PC, a memory graph,
