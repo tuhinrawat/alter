@@ -329,5 +329,64 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
 
 
+class PageAppTest(unittest.TestCase):
+    """An app around a web page that answers late: 1.2 s until a press shows, then an empty list that fills 0.3 s later."""
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+        from desktop import desktop as D
+        cls.D, cls.tmp = D, tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(cls.tmp.cleanup)
+        exe = os.path.join(cls.tmp.name, "AlterPageTest.exe")
+        b = subprocess.run([*PS, "-File", os.path.join(HERE, "build_pageapp.ps1"), "-Out", exe], capture_output=True, text=True, timeout=90, creationflags=NOWIN)
+        if b.returncode == 3:
+            raise unittest.SkipTest("no signed WebView2 files on this PC")
+        if b.returncode:
+            raise RuntimeError(b.stdout + b.stderr)
+        cls.app = Lines([exe, os.path.join(cls.tmp.name, "data")])
+        cls.addClassCleanup(cls.app.end)
+        cls.hwnd, cls.helper = int(cls.app.line(30).split()[1]), D.Helper()
+        if hasattr(cls.helper, "close"):
+            cls.addClassCleanup(cls.helper.close)
+        until = time.monotonic() + 10
+        while time.monotonic() < until and not cls.find("Unread"):
+            time.sleep(.1)
+
+    @classmethod
+    def find(cls, name):
+        return next((c for c in cls.helper.ask("read", hwnd=cls.hwnd)["controls"] if c["name"] == name and c["role"] == "Button"), None)
+
+    def press(self, name):
+        c = self.find(name)
+        return self.helper.ask("act", ref=c["ref"], action="press", role=c["role"], name=c["name"])
+
+    def test_a_late_answer_is_waited_for(self):
+        for want, rows in (("On", 3), ("Off", 12)):
+            before = self.helper.ask("read", hwnd=self.hwnd)
+            self.assertTrue(before["page"])
+            r = self.press("Unread")
+            self.assertEqual((r["now"], r["as_asked"]), (want, True))
+            view = self.D.settle(self.helper, self.hwnd, before, True)
+            self.assertEqual(len({c["name"] for c in view["controls"] if c["role"] == "DataItem" and "chat " in c["name"].lower()}), rows)      # not the empty list in between
+        self.assertNotEqual(ctypes.WinDLL("user32").GetForegroundWindow(), self.hwnd)
+
+    def test_a_blank_picture_is_not_taken_for_the_app(self):
+        self.assertFalse(self.helper.ask("look", hwnd=self.hwnd)["blank"])
+        path = os.path.join(self.tmp.name, "shot.png")
+
+        def size():                                                                                                                # "shot" does not wait, and one colour makes a small file
+            self.helper.ask("shot", hwnd=self.hwnd, path=path)
+            return os.path.getsize(path)
+        drawn = size()
+        self.press("Go dark")
+        until = time.monotonic() + 5
+        while (now := size()) > drawn / 2 and time.monotonic() < until:
+            time.sleep(.01)
+        self.assertLess(now, drawn / 2, "the dummy did not go dark")
+        t = time.monotonic()
+        self.assertFalse(self.helper.ask("look", hwnd=self.hwnd)["blank"])                                                          # waited until it was drawn again
+        self.assertGreater(time.monotonic() - t, .3)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

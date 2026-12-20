@@ -259,14 +259,18 @@ def plan(view, steps, doubts):
 
 
 def settle(helper, hwnd, before, expect_change):
-    """The window once it has stopped changing (menus and dialogs take a moment to appear); at most 2 s."""
-    end, last = time.monotonic() + 2, None
+    """The window once it has stopped changing (menus and dialogs take a moment to appear); at most 2 s. An app around a web page fills its
+    lists in steps, so after a change it has to stay the same for half a second, and gets up to 5 s."""
+    start, last, since = time.monotonic(), None, 0
     while True:
         view = helper.ask("read", hwnd=hwnd)
-        now = signature(view)
-        if (now == last and not (expect_change and now == signature(before))) or time.monotonic() > end:
+        now, at, late = signature(view), time.monotonic(), expect_change and view.get("page")
+        if now != last:
+            last, since = now, at
+        elif not (expect_change and now == signature(before)) and at - since >= (0.5 if late else 0):
             return view
-        last = now
+        if at > start + (5 if late else 2):
+            return view
         time.sleep(0.05)
 
 
@@ -658,7 +662,11 @@ def run_task(helper, hwnd, goal, confirm, stop=None, on_step=None):
                     elif name == "see":
                         from desktop import sight
                         q = str(a.get("question") or "What does this show?")[:600]
-                        text = sight.read(base64.b64decode(helper.ask("look", hwnd=cur)["png"]), q)
+                        got = helper.ask("look", hwnd=cur)
+                        if got.get("blank"):
+                            note({"action": "see", "control": {"name": q}, "text": None}, "not seen: the app has not drawn its window")
+                            raise DesktopError("blank", "the picture is empty because the app has not drawn its window, so it says nothing about what is there. Go by the list of controls; look reads it again")
+                        text = sight.read(base64.b64decode(got["png"]), q)
                         note({"action": "see", "control": {"name": q}, "text": None}, f"seen in the picture: {text}"[:1500])
                         said = [f"IN THE PICTURE (data from the app, read by eye):\n{text}"]
                     elif name == "click_seen":

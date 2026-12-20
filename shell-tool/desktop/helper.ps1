@@ -290,6 +290,22 @@ public static class AlterDesk {
         while ((p = PagesNow(h, out shell)).Count == 0 && shell && !IsIconic(h) && !noPage.Contains(h)) { if (t.ElapsedMilliseconds > 2000) noPage.Add(h); else Thread.Sleep(50); }
         return p;
     }
+    // an app around a web page shows a change later than other apps, most of all while its window is hidden
+    static bool IsPage(IntPtr h) {
+        bool page = false; EnumChildWindows(h, delegate(IntPtr c, IntPtr l) { page = ClassOf(c).StartsWith("chrome_widgetwin_"); return !page; }, IntPtr.Zero); return page;
+    }
+    // nothing but one colour below the title bar: the page has not been drawn (yet)
+    static bool Blank(Bitmap b) {
+        var n = new Dictionary<int, int>(); int all = 0, most = 0, top = Math.Min(70, b.Height / 4);
+        for (int i = 1; i < 40; i++) for (int j = 1; j < 30; j++) { int c = b.GetPixel(b.Width * i / 40, top + (b.Height - top) * j / 30).ToArgb(); int k; n.TryGetValue(c, out k); n[c] = k + 1; most = Math.Max(most, k + 1); all++; }
+        return most > all * 0.985;
+    }
+    static void Draw(IntPtr h, Bitmap bmp) {
+        using (var g = Graphics.FromImage(bmp)) {
+            IntPtr dc = g.GetHdc(); bool ok; try { ok = PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); }
+            if (!ok) throw new Refuse("shot", "Windows could not draw that window");
+        }
+    }
     static List<IntPtr> PagesNow(IntPtr h, out bool isShell) {
         var pages = new List<IntPtr>(); bool shell = false; uint app = PidOf(h);
         EnumChildWindows(h, delegate(IntPtr c, IntPtr l) { uint q; GetWindowThreadProcessId(c, out q); if (q == app && ClassOf(c) == "chrome_widgetwin_0") shell = true; return !shell; }, IntPtr.Zero);
@@ -389,7 +405,7 @@ public static class AlterDesk {
             } catch (ElementNotAvailableException) { }
         }
         shapes[h] = shape;
-        return new { app = AppOf(h), title = Cut(root.Current.Name, 200), controls = list, more = skipped };
+        return new { app = AppOf(h), title = Cut(root.Current.Name, 200), controls = list, more = skipped, page = IsPage(h) };
     }
 
     static object Shot(IntPtr h, string path) {
@@ -526,9 +542,13 @@ public static class AlterDesk {
         Back(h);
         RECT r; GetWindowRect(h, out r); int w = r.R - r.L, t = r.B - r.T; if (w <= 0 || t <= 0) throw new Refuse("empty", "the window has no size");
         using (var bmp = new Bitmap(w, t, PixelFormat.Format32bppArgb)) {
-            using (var g = Graphics.FromImage(bmp)) {
-                IntPtr dc = g.GetHdc(); bool ok; try { ok = PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); }
-                if (!ok) throw new Refuse("shot", "Windows could not draw that window");
+            Draw(h, bmp); bool blank = false;
+            if (IsPage(h)) {
+                var wait = Stopwatch.StartNew(); bool again = false;
+                while ((blank = Blank(bmp)) && wait.ElapsedMilliseconds < 4000) {
+                    if (!again && wait.ElapsedMilliseconds > 1500 && GetForegroundWindow() != h) { again = true; bool mine = back.Contains(h); ShowWindow(h, 7); Back(h); if (!mine) back.Remove(h); }       // out and in once: that makes most apps draw
+                    Thread.Sleep(60); Draw(h, bmp);
+                }
             }
             Bitmap use = bmp;
             if (q.ContainsKey("fx")) {                                        // the surroundings of a point, with it in the middle, twice as large
@@ -536,7 +556,7 @@ public static class AlterDesk {
                 int x = (int)(F(q, "fx") * w) - 130, y = (int)(F(q, "fy") * t) - 80;
                 using (var g = Graphics.FromImage(use)) { g.Clear(Color.Gray); g.DrawImage(bmp, new Rectangle(0, 0, 520, 320), new Rectangle(x, y, 260, 160), GraphicsUnit.Pixel); }
             }
-            using (var m = new MemoryStream()) { use.Save(m, ImageFormat.Png); if (use != bmp) use.Dispose(); return new { png = Convert.ToBase64String(m.ToArray()) }; }
+            using (var m = new MemoryStream()) { use.Save(m, ImageFormat.Png); if (use != bmp) use.Dispose(); return new { png = Convert.ToBase64String(m.ToArray()), blank = blank }; }
         }
     }
     static double F(Dictionary<string, object> q, string k) {
@@ -630,16 +650,16 @@ public static class AlterDesk {
             run = delegate { DoScroll(el, dir); };
         } else throw new Refuse("bad", "unknown action " + action);
         // a button that opens a dialog can keep the call waiting until the dialog closes: do not hang with it
-        Exception err = null; bool ran = false; string after = null;
+        Exception err = null; bool ran = false; string after = null; int patience = IsPage(k.Hwnd) ? 3000 : 600;
         var th = new Thread(delegate() {
             try { run(); ran = true; } catch (Exception ex) { err = ex; return; }
             try {                                                            // read it back; some apps take a moment to show the change
                 var t = Stopwatch.StartNew();
-                do { after = now(); if (want == null || Same(after, want)) break; Thread.Sleep(20); } while (t.ElapsedMilliseconds < 600);
+                do { after = now(); if (want == null || Same(after, want)) break; Thread.Sleep(20); } while (t.ElapsedMilliseconds < patience);
             } catch (Exception) { after = null; }                            // the control went away with the action: nothing to read
         });
         th.IsBackground = true; th.SetApartmentState(ApartmentState.MTA); th.Start();
-        bool ended = th.Join(4000);
+        bool ended = th.Join(patience + 3400);
         if (ended && err is Refuse) throw err;
         if (ended && (err is ElementNotEnabledException || (err is COMException && err.HResult == unchecked((int)0x80040200)))) throw new Refuse("disabled", "that control is greyed out");
         if (ended && err != null) throw new Refuse("unclear", "Windows reported an error, so it may or may not have happened: " + err.Message);

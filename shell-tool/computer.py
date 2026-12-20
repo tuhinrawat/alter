@@ -137,7 +137,8 @@ def _run(t, hwnd):
         r = {"done": False, "verified": False, "summary": f"the task failed: {e}", "why": ""}
     t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["started"], 1), running=False)
     t["ended"].set()
-    H.log(f"computer task {t['id']} in {t['app'] or 'apps of its choice'}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}")
+    odd = [f"{n}:{s['action']}" for n, s in enumerate(t["steps"], 1) if any(w in s["result"] for w in ("not seen:", "not as asked", "not known", "nothing in the picture"))]
+    H.log(f"computer task {t['id']} in {t['app'] or 'apps of its choice'}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}" + (f" unclear={','.join(odd)}" if odd else ""))
 
 
 def stop():
