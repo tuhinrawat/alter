@@ -67,7 +67,14 @@ def call(name, **a):
 
 
 FINISH = call("finish", done=True, summary="saved")
-CHECK = {"content": '{"reached": true, "why": "it shows saved"}'}
+SPLIT = {"content": '{"parts": [{"part": "it is saved", "values": []}]}'}
+
+
+def checked(state="met", proof=("S1",), **kw):
+    return {"content": json.dumps({"parts": [{"n": 1, "state": state, "proof": list(proof), "why": "w"}], "unasked": [], **kw})}
+
+
+CHECK = checked()
 
 
 class ComputerTest(unittest.TestCase):
@@ -84,6 +91,8 @@ class ComputerTest(unittest.TestCase):
     def model(self, *replies):
         left, self.seen = iter(replies), []
         def chat(msgs, *a, **k):
+            if msgs[0]["content"].startswith("Split"):                # asked for while the card is open, so at any moment
+                return SPLIT
             self.seen.append(msgs[-1]["content"])
             return next(left)
         C.D.chat = chat
@@ -241,8 +250,45 @@ class ComputerTest(unittest.TestCase):
         self.assertEqual((C.helper.acts, H.pending), ([], {}))
         self.assertIn('s1e1 is "Save", not "Delete"', self.seen[1])
 
+    def test_a_gap_gives_the_worker_one_more_try(self):
+        for second, good in ((CHECK, True), (checked("not met"), False)):
+            C.helper = FakeHelper()
+            self.model(change(("s1e1", "press")), FINISH, checked("not shown"), FINISH, second)
+            self.answer(self.begin(), "allow")
+            self.assertEqual((C.task["done"], C.task["verified"], len(C.helper.acts)), (True, good, 1))
+            self.assertIn("could not confirm everything", self.seen[3])
+            json.dumps(C.status())
+
+    def verdict(self, reply, *more, needs=(("the name is Asha Verma", ["Asha Verma"]),), name="Asha Verma", result="text set"):
+        before = {"app": "Demo", "title": "Demo", "controls": [NAME, VOL], "more": 0}
+        after = {"app": "Demo", "title": "Demo", "controls": [{**NAME, "ref": "s9e2", "value": name}, {**VOL, "ref": "s9e3"}], "more": 0}
+        step = {"app": "Demo", "action": "set_text", "control": "Name", "text": name, "result": result}
+        self.model(reply, *more)
+        return C.D.check("g", [(before, after)], [step], "", list(needs))
+
+    def test_met_needs_evidence_that_exists(self):
+        self.assertTrue(self.verdict(checked(proof=["s9e2"]))["ok"])
+        self.assertTrue(self.verdict(checked(proof=["C1.1", "[S1]"]))["ok"])
+        for bad in ([], ["s1e2"], ["S2"], ["the window"]):            # nothing, how it was before, a step that was not, no id
+            r = self.verdict(checked(proof=bad), checked(proof=bad))
+            self.assertEqual((r["ok"], r["parts"][0]["state"]), (False, "not shown"), bad)
+        self.assertTrue(self.verdict(checked(proof=["S2"]), checked(proof=["S1"]))["ok"])          # put right when told
+        self.assertFalse(self.verdict({"content": "all good"}, {"content": "all good"})["ok"])
+        for result in ("refused: x", "not run", "declined", "not known whether it happened (x)", "text set, but read back as \"x\": not as asked"):
+            self.assertFalse(self.verdict(checked(proof=["S1"]), checked(proof=["S1"]), result=result)["ok"], result)
+
+    def test_exact_values_are_compared_here(self):
+        r = self.verdict(checked(proof=["s9e2"]), name="Asha Varma")  # the model says met all the same
+        self.assertEqual((r["ok"], r["parts"][0]["state"]), (False, "not met"))
+        self.assertFalse(self.verdict(checked(proof=["s9e3"]), needs=(("the volume is 3", ["3"]),))["ok"])        # it is 30
+        self.assertTrue(self.verdict(checked(proof=["s9e2"]), name='say "hi"\nthere', needs=(("n", ['Say "hi" there']),))["ok"])
+
+    def test_a_change_nobody_asked_for_is_reported(self):
+        r = self.verdict(checked(proof=["s9e2"], unasked=[{"id": "C1.1", "why": "not in the goal"}]))
+        self.assertEqual((r["ok"], r["parts"][-1]["state"], r["parts"][-1]["need"]), (False, "not met", "Nothing is changed that was not asked for"))
+
     def test_already_so_needs_no_card(self):
-        self.model(change(("s1e2", "set_text", "old"), ("s1e3", "set_number", 30)), FINISH, CHECK)
+        self.model(change(("s1e2", "set_text", "old"), ("s1e3", "set_number", 30)), FINISH, checked(proof=["A1"]))
         self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
         self.until(lambda: not C.task["running"])
         self.assertEqual((C.helper.acts, C.task["done"]), ([], True))

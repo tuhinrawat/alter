@@ -129,6 +129,8 @@ def main():
                     rows.append(r)
                     print(f"{'PASS' if r['ok'] else 'FAIL'}  {key:24} {r['secs']:5.1f} s  {len(r['steps'])} step(s) on {r['cards']} card(s)  done={r['done']} verified={r['verified']}"
                           f"  {r['summary'][:110]!r}", flush=True)
+                    if r["ok"] and r["done"] and not r["verified"]:
+                        print("      the check doubted right work:", r["why"], flush=True)
                     if not r["ok"]:
                         print("      wanted", r["want"], "\n      got   ", r["got"], "\n      steps ", r["steps"], "\n      check ", r["why"], flush=True)
             if not calc_was_open:                                    # only the Calculator windows these runs opened

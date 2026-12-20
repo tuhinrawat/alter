@@ -3,6 +3,7 @@
     python -I test_helper.py
 Everything is event-driven (the dummy app and the helper say when they are ready); only processes started here are ended.
 """
+import ctypes
 import json
 import os
 import queue
@@ -124,18 +125,45 @@ class HelperTest(unittest.TestCase):
         with open(self.state, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["volume"], 70)
 
-    def test_open_choose_close(self):
-        s = self.controls()["Size"]
-        self.assertEqual((s["state"], "open" in s["actions"]), ("closed", True))
-        self.assertTrue(self.act(s, "open")["result"]["as_asked"])
-        end = time.monotonic() + 10
-        while "Large" not in (now := self.controls()):
-            self.assertLess(time.monotonic(), end)
-        self.assertTrue(self.act(now["Large"])["ok"])
-        s = self.controls()["Size"]
-        if s["state"] == "open":
-            self.assertTrue(self.act(s, "close")["result"]["as_asked"])
-        self.assertEqual(self.controls()["Size"]["value"], "Large")
+    def test_choose(self):
+        size = self.controls()["Size"]
+        self.assertEqual((size["value"], size["actions"]), ("Small", ["choose"]))
+        r = self.act(size, "choose", item="Huge")
+        self.assertEqual(r["code"], "noitem")
+        self.assertIn("Small; Medium; Large", r["error"])
+        r = self.act(self.controls()["Size"], "choose", item="large")["result"]
+        self.assertEqual((r["as_asked"] or r["now"]), "Large" if not r["as_asked"] else True)
+        size = self.controls()["Size"]
+        self.assertEqual((size["value"], size["state"]), ("Large", "closed"))
+
+    def test_the_person_keeps_the_keyboard(self):
+        """Whatever window is in front stays there: what the person types must not land in the app Alter works in."""
+        u, seen, going = ctypes.windll.user32, [], threading.Event()
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        def watch():
+            while not going.is_set():
+                seen.append((time.monotonic(), u.GetForegroundWindow() == self.hwnd))
+                time.sleep(0.002)
+        self.assertNotEqual(u.GetForegroundWindow(), self.hwnd, "the test window started in front")
+        self.assertTrue(u.GetForegroundWindow(), "no window is in front (locked screen?), so this proves nothing")
+        t = threading.Thread(target=watch, daemon=True)
+        t.start()
+        worst = {}
+        for name, action, kw in (("Customer name", "set_text", {"text": "x"}), ("Urgent", "press", {}), ("Ping", "press", {}), ("High priority", "press", {}),
+                                 ("Volume", "set_number", {"number": 40}), ("Item 3", "press", {}), ("Size", "choose", {"item": "Large"}), ("Items", "scroll", {"dir": "down"})):
+            c = self.controls()[name]
+            seen.clear()
+            r = self.act(c, action, **kw)
+            self.assertTrue(r["ok"], r)
+            answered = time.monotonic()
+            time.sleep(0.4)                                           # nor may it come forward a moment later
+            rows = list(seen)
+            self.assertFalse([1 for at, front in rows if front and at > answered + 0.02], f"{action} {name} took the keyboard")
+            front = [at for at, f in rows if f]
+            worst[f"{action} {name}"] = round((front[-1] - front[0]) * 1000) if front else 0
+        going.set()
+        t.join()
+        print("ms in front:", worst, flush=True)
 
     def test_scroll(self):
         c = self.controls()
@@ -154,8 +182,7 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(self.act(self.controls()["Volume"], "set_number", number=70)["ok"])
         for name in ("Urgent", "High priority", "Item 3"):
             self.assertTrue(self.act(self.controls()[name])["ok"])
-        self.assertTrue(self.act(self.controls()["Size"], "open")["ok"])
-        self.assertTrue(self.act(self.controls()["Large"])["ok"])
+        self.assertTrue(self.act(self.controls()["Size"], "choose", item="Large")["ok"])
         self.assertTrue(self.act(self.controls()["Save"])["ok"])
         end = time.monotonic() + 10
         while not os.path.exists(self.state) and time.monotonic() < end:

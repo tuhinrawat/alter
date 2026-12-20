@@ -3,18 +3,45 @@
 #   {"id":1,"op":"windows"}                                   open windows: hwnd, app, title, blocked
 #   {"id":2,"op":"read","hwnd":123}                           the window's controls: ref, role, name, value, enabled, actions
 #   {"id":3,"op":"shot","hwnd":123,"path":"C:\\x.png"}        a picture of that window only (not what covers it)
-#   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text|set_number|open|close|scroll","text":"...","number":5,"dir":"down",
+#   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text|set_number|choose|open|close|scroll","text":"...","number":5,"dir":"down","item":"Large",
 #    "role":"Button","name":"Save"}                           -> done, finished, now (the value read back), as_asked (true, false, or null: nothing to read)
 #   {"id":5,"op":"apps"}                                      installed apps Alter may open, by name
 #   {"id":6,"op":"launch","name":"Calculator"}                starts one of those (never a path or arguments) and finds its window
 #   {"id":7,"op":"show","hwnd":123}                           a minimized window comes back, without taking the keyboard
 #   {"id":8,"op":"shape","hwnd":123}                          are the controls still the ones of the last read? (values do not count)
-# Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. role and name are what the
+# Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. Acting goes through
+# Windows' newer automation interface with AutoSetFocus off, because the .NET one brings the app to the front and what the person is
+# typing would land in it. A list or menu does not stay open in the background, so choosing from one is a single action. role and name are what the
 # person approved: if the control is no longer that, its value has changed since, or the window has moved to another document,
 # nothing happens. An action is never repeated here: when it is not known whether it happened, the answer says so ("unclear").
 # Refused here whatever the caller says: the apps in Blocked (they could get around Alter's approvals) and password fields.
 $ErrorActionPreference = 'Stop'
 $refs = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Drawing', 'System.Web.Extensions', 'System.Core', 'Microsoft.CSharp'
+# the interface's definitions, made once from Windows' own UIAutomationCore.dll and kept next to this file (not in the repository)
+$core = "$env:windir\System32\UIAutomationCore.dll"
+$uia = Join-Path $PSScriptRoot ('cache\Uia-' + (Get-Item $core).VersionInfo.FileVersionRaw + '.dll')
+if (-not (Test-Path -LiteralPath $uia)) {
+    Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Reflection; using System.Runtime.InteropServices;
+public class AlterNoSink : ITypeLibImporterNotifySink { public void ReportEvent(ImporterEventKind k, int c, string m) { } public Assembly ResolveRef(object t) { return null; } }
+public static class AlterTypes {
+    [DllImport("oleaut32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] static extern void LoadTypeLibEx(string f, int kind, [MarshalAs(UnmanagedType.Interface)] out object lib);
+    public static void Make(string from, string to) {
+        object lib; LoadTypeLibEx(from, 2, out lib);
+        string dir = Path.Combine(Path.GetDirectoryName(to), Guid.NewGuid().ToString("N")); Directory.CreateDirectory(dir);
+        string home = Environment.CurrentDirectory;
+        try {                                                                    // made aside and moved in whole: two helpers may start together
+            Environment.CurrentDirectory = dir;
+            new TypeLibConverter().ConvertTypeLibToAssembly(lib, Path.Combine(dir, "Uia.dll"), 0, new AlterNoSink(), null, null, "Uia", null).Save("Uia.dll");
+            try { File.Move(Path.Combine(dir, "Uia.dll"), to); } catch (IOException) { if (!File.Exists(to)) throw; }
+        } finally { Environment.CurrentDirectory = home; Directory.Delete(dir, true); }
+    }
+}
+'@
+    [AlterTypes]::Make($core, $uia)
+}
+[void][Reflection.Assembly]::LoadFrom($uia)
+$refs += $uia
 Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -49,6 +76,7 @@ public static class AlterDesk {
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr SendText(IntPtr h, uint msg, IntPtr w, StringBuilder l);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
@@ -290,7 +318,9 @@ public static class AlterDesk {
                 if (Has(e, TogglePattern.Pattern, out o) || Has(e, SelectionItemPattern.Pattern, out o) || Has(e, InvokePattern.Pattern, out o)) acts.Add("press");
                 if (Has(e, ExpandCollapsePattern.Pattern, out o)) {
                     var x = ((ExpandCollapsePattern)o).Current.ExpandCollapseState;
-                    if (x != ExpandCollapseState.LeafNode) { state = x == ExpandCollapseState.Collapsed ? "closed" : "open"; acts.Add(state == "closed" ? "open" : "close"); }
+                    if (x != ExpandCollapseState.LeafNode) { state = x == ExpandCollapseState.Collapsed ? "closed" : "open"; 
+                        string t = Role(e);                                  // lists and menus do not stay open: choose does it in one go
+                        if (t == "ComboBox" || t == "MenuItem") { acts.Remove("press"); acts.Add("choose"); } else acts.Add(state == "closed" ? "open" : "close"); }
                 }
                 if (Has(e, ScrollPattern.Pattern, out o)) { scrolled = Scrolled((ScrollPattern)o); if (scrolled.Length > 0) acts.Add("scroll"); else scrolled = null; }
                 if (acts.Count == 0 && name.Length == 0 && string.IsNullOrEmpty(value)) continue;      // layout only
@@ -320,7 +350,7 @@ public static class AlterDesk {
         return new { path = path, width = w, height = t };
     }
 
-    // Windows changes a classic list box or slider without telling the app, which would then look right but act on the old value.
+    // Windows moves a classic slider without telling the app, which would then look right but act on the old value.
     // This sends the app the same notice the control sends when a person uses it.
     static void Tell(AutomationElement e) {
         IntPtr h = IntPtr.Zero;
@@ -328,11 +358,110 @@ public static class AlterDesk {
         if (h == IntPtr.Zero) return;
         var b = new StringBuilder(256); GetClassName(h, b, 256); string c = b.ToString().ToLowerInvariant(); IntPtr parent = GetParent(h);
         if (parent == IntPtr.Zero) return;
-        if (c.Contains("listbox")) SendMessage(parent, 0x111, new IntPtr((1 << 16) | (GetDlgCtrlID(h) & 0xFFFF)), h);           // WM_COMMAND, LBN_SELCHANGE
-        else if (c.Contains("msctls_trackbar32")) {
+        if (c.Contains("msctls_trackbar32")) {
             uint msg = (GetWindowLong(h, -16) & 2) != 0 ? 0x115u : 0x114u; int pos = SendMessage(h, 0x400, IntPtr.Zero, IntPtr.Zero).ToInt32();   // WM_VSCROLL or WM_HSCROLL
             SendMessage(parent, msg, new IntPtr(((pos & 0xFFFF) << 16) | 4), h); SendMessage(parent, msg, new IntPtr(8), h);    // moved there, let go
         }
+    }
+
+    static Uia.CUIAutomation8Class quiet;
+    static string ClassOf(IntPtr h) { var b = new StringBuilder(256); GetClassName(h, b, 256); return b.ToString().ToLowerInvariant(); }
+    static IntPtr Own(AutomationElement e) { return new IntPtr(e.Current.NativeWindowHandle); }
+    // the same element in the interface that leaves the front window alone; null if it cannot be found there
+    static Uia.IUIAutomationElement Quiet(AutomationElement e) {
+        if (quiet == null) { quiet = new Uia.CUIAutomation8Class(); quiet.AutoSetFocus = 0; }
+        IntPtr h = Own(e); if (h != IntPtr.Zero) return quiet.ElementFromHandle(h);
+        AutomationElement up = e; for (int i = 0; i < 60 && up != null && h == IntPtr.Zero; i++) { up = TreeWalker.RawViewWalker.GetParent(up); if (up != null) h = Own(up); }
+        if (h == IntPtr.Zero) return null;
+        var root = quiet.ElementFromHandle(h);
+        var hit = root.FindFirst(Uia.TreeScope.TreeScope_Descendants, quiet.CreatePropertyCondition(30000, e.GetRuntimeId()));
+        if (hit != null) return hit;
+        // classic lists number their items differently in the two interfaces: then by name, if only one has it
+        var same = root.FindAll(Uia.TreeScope.TreeScope_Descendants, quiet.CreateAndCondition(quiet.CreatePropertyCondition(30005, e.Current.Name), quiet.CreatePropertyCondition(30003, e.Current.ControlType.Id)));
+        return same.Length == 1 ? same.GetElement(0) : null;
+    }
+    static object Pattern(AutomationElement e, int id) {
+        var q = Quiet(e); object p = q == null ? null : q.GetCurrentPattern(id);
+        if (p == null) throw new Refuse("unsupported", "that control can only be used by bringing its window to the front, which Alter does not do");
+        return p;
+    }
+    // a classic button, tick box or option button: BM_CLICK presses it without bringing its window forward
+    static bool Click(AutomationElement e) {
+        IntPtr h = Own(e); if (h == IntPtr.Zero || !ClassOf(h).Contains("button")) return false;
+        SendMessage(h, 0xF5, IntPtr.Zero, IntPtr.Zero); return true;
+    }
+    static void DoInvoke(AutomationElement e) { if (!Click(e)) ((Uia.IUIAutomationInvokePattern)Pattern(e, 10000)).Invoke(); }
+    static void DoToggle(AutomationElement e) { if (!Click(e)) ((Uia.IUIAutomationTogglePattern)Pattern(e, 10015)).Toggle(); }
+    static void DoText(AutomationElement e, string t) { ((Uia.IUIAutomationValuePattern)Pattern(e, 10002)).SetValue(t); }
+    static void DoSelect(AutomationElement e) {
+        if (Click(e)) return;
+        ((Uia.IUIAutomationSelectionItemPattern)Pattern(e, 10010)).Select();
+    }
+    static void DoNumber(AutomationElement e, double n) {
+        IntPtr h = Own(e);
+        if (h != IntPtr.Zero && ClassOf(h).Contains("msctls_trackbar32")) { SendMessage(h, 0x405, new IntPtr(1), new IntPtr((int)Math.Round(n))); Tell(e); return; }   // TBM_SETPOS
+        ((Uia.IUIAutomationRangeValuePattern)Pattern(e, 10003)).SetValue(n);
+    }
+    static void DoFold(AutomationElement e, bool open) {
+        var p = (Uia.IUIAutomationExpandCollapsePattern)Pattern(e, 10005); if (open) p.Expand(); else p.Collapse();
+    }
+    static void DoScroll(AutomationElement e, string dir) {
+        var none = Uia.ScrollAmount.ScrollAmount_NoAmount; var by = dir == "down" || dir == "right" ? Uia.ScrollAmount.ScrollAmount_LargeIncrement : Uia.ScrollAmount.ScrollAmount_LargeDecrement;
+        bool up = dir == "up" || dir == "down"; ((Uia.IUIAutomationScrollPattern)Pattern(e, 10004)).Scroll(up ? none : by, up ? by : none);
+    }
+    static Refuse NoItem(string item, List<string> names, int hits) {
+        return new Refuse("noitem", (hits == 0 ? "there is no \"" + item + "\" in it" : "there are " + hits + " items called \"" + item + "\"") + "; it has: " + Cut(string.Join("; ", names.ToArray()), 1500));
+    }
+    // a classic drop-down list does not have to open: -> false if this is not one (or it does not keep its texts)
+    static bool ChooseClassic(IntPtr h, string item) {
+        if (h == IntPtr.Zero || !ClassOf(h).Contains("combobox")) return false;
+        int n = SendMessage(h, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32(); if (n <= 0 || n > 5000) return false;                    // CB_GETCOUNT
+        var names = new List<string>(); int at = -1, hits = 0;
+        for (int i = 0; i < n; i++) {
+            int len = SendMessage(h, 0x149, new IntPtr(i), IntPtr.Zero).ToInt32(); if (len < 0 || len > 4000) return false;           // CB_GETLBTEXTLEN
+            var b = new StringBuilder(len + 2); SendText(h, 0x148, new IntPtr(i), b); string t = b.ToString(); names.Add(t);          // CB_GETLBTEXT
+            if (Label(t).Equals(Label(item), StringComparison.OrdinalIgnoreCase)) { hits++; at = i; }
+        }
+        if (names.TrueForAll(x => x.Length == 0)) return false;
+        if (hits != 1) throw NoItem(item, names, hits);
+        SendMessage(h, 0x14E, new IntPtr(at), IntPtr.Zero);                                                                          // CB_SETCURSEL, then what the app is told when a person picks
+        IntPtr parent = GetParent(h); int id = GetDlgCtrlID(h) & 0xFFFF;
+        foreach (int code in new[] { 9, 1 }) SendMessage(parent, 0x111, new IntPtr((code << 16) | id), h);                           // CBN_SELENDOK, CBN_SELCHANGE
+        return true;
+    }
+    static string Label(string s) { return (s ?? "").Split('\t')[0].Trim().TrimEnd('.', '\u2026').Trim(); }
+    // opens a list or menu, picks the one item with exactly that label, and closes it again
+    static void Choose(IntPtr h, AutomationElement el, ExpandCollapsePattern p, string item) {
+        if (ChooseClassic(Own(el), item)) return;
+        var before = new HashSet<string>(); Func<AutomationElement, string> id = e => string.Join(".", Array.ConvertAll(e.GetRuntimeId(), x => x.ToString()));
+        bool wasOpen = p.Current.ExpandCollapseState != ExpandCollapseState.Collapsed;
+        if (!wasOpen) { foreach (AutomationElement e in Found(h)) try { before.Add(id(e)); } catch (ElementNotAvailableException) { } DoFold(el, true); }
+        var pick = new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem), new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+        var t = Stopwatch.StartNew(); var names = new List<string>(); AutomationElement hit = null; int hits = 0, last = -1;
+        while (t.ElapsedMilliseconds < 2000) {
+            var all = new Dictionary<string, AutomationElement>();
+            foreach (AutomationElement e in el.FindAll(TreeScope.Descendants, pick)) try { all[id(e)] = e; } catch (ElementNotAvailableException) { }
+            foreach (AutomationElement e in Found(h)) try { if (!before.Contains(id(e)) && (e.Current.ControlType == ControlType.ListItem || e.Current.ControlType == ControlType.MenuItem)) all[id(e)] = e; } catch (ElementNotAvailableException) { }
+            names.Clear(); hits = 0; hit = null;
+            foreach (AutomationElement e in all.Values) try {
+                string n = Label(e.Current.Name); if (n.Length == 0) continue; names.Add(n);
+                if (n.Equals(Label(item), StringComparison.OrdinalIgnoreCase)) { hits++; hit = e; }
+            } catch (ElementNotAvailableException) { }
+            if (names.Count > 0 && names.Count == last) break;               // the list has stopped growing
+            last = names.Count; Thread.Sleep(40);
+        }
+        bool off = hit != null && !hit.Current.IsEnabled;
+        if (hits != 1 || off) {
+            try { DoFold(el, false); } catch (Exception) { }
+            if (off) throw new Refuse("disabled", "\"" + item + "\" is greyed out");
+            throw NoItem(item, names, hits);
+        }
+        object o;
+        if (Has(hit, SelectionItemPattern.Pattern, out o)) DoSelect(hit);
+        else if (Has(hit, InvokePattern.Pattern, out o)) DoInvoke(hit);
+        else if (Has(hit, TogglePattern.Pattern, out o)) DoToggle(hit);
+        else { try { DoFold(el, false); } catch (Exception) { } throw new Refuse("unsupported", "\"" + item + "\" opens another menu or cannot be chosen"); }
+        try { if (p.Current.ExpandCollapseState == ExpandCollapseState.Expanded) DoFold(el, false); } catch (Exception) { }     // gone with the menu, or closed by itself
     }
 
     static object Act(Dictionary<string, object> q) {
@@ -353,26 +482,31 @@ public static class AlterDesk {
             throw new Refuse("changed", "its value has changed since this was approved; read the window again");
         if (action == "set_text") {
             if (!Has(el, ValuePattern.Pattern, out o) || ((ValuePattern)o).Current.IsReadOnly) throw new Refuse("unsupported", "that control does not take text");
-            var v = (ValuePattern)o; string text = (string)q["text"]; run = delegate { v.SetValue(text); }; how = "text set"; want = text;
+            var v = (ValuePattern)o; string text = (string)q["text"]; run = delegate { DoText(el, text); }; how = "text set"; want = text;
         } else if (action == "set_number") {
             if (!Number(el, out o) || ((RangeValuePattern)o).Current.IsReadOnly) throw new Refuse("unsupported", "that control does not take a number");
             var v = (RangeValuePattern)o; double n = Convert.ToDouble(q["number"], CultureInfo.InvariantCulture), lo = v.Current.Minimum, hi = v.Current.Maximum;
             if (!(n >= lo && n <= hi)) throw new Refuse("range", "it only takes " + Num(lo) + " to " + Num(hi));
-            run = delegate { v.SetValue(n); Tell(el); }; how = "number set"; want = Num(n);
+            run = delegate { DoNumber(el, n); }; how = "number set"; want = Num(n);
         } else if (action == "press") {
             if (Has(el, TogglePattern.Pattern, out o)) {
-                var p = (TogglePattern)o; run = delegate { p.Toggle(); }; how = "toggled";
+                run = delegate { DoToggle(el); }; how = "toggled";
                 want = k.Raw == "On" ? "Off" : k.Raw == "Off" ? "On" : null;
             }
-            else if (Has(el, SelectionItemPattern.Pattern, out o)) { var p = (SelectionItemPattern)o; run = delegate { p.Select(); Tell(el); }; how = "selected"; want = "selected"; }
-            else if (Has(el, InvokePattern.Pattern, out o)) { var p = (InvokePattern)o; run = delegate { p.Invoke(); }; how = "pressed"; now = delegate { return null; }; }
+            else if (Has(el, SelectionItemPattern.Pattern, out o)) { run = delegate { DoSelect(el); }; how = "selected"; want = "selected"; }
+            else if (Has(el, InvokePattern.Pattern, out o)) { run = delegate { DoInvoke(el); }; how = "pressed"; now = delegate { return null; }; }
             else throw new Refuse("unsupported", "that control cannot be pressed");
+        } else if (action == "choose") {
+            if (!Has(el, ExpandCollapsePattern.Pattern, out o)) throw new Refuse("unsupported", "that is not a list or menu");
+            var p = (ExpandCollapsePattern)o; string item = (string)q["item"]; bool list = role == "ComboBox";
+            run = delegate { Choose(k.Hwnd, el, p, item); }; how = "chosen \"" + item + "\"";
+            if (list && k.Raw != null) want = item; else now = delegate { return null; };
         } else if (action == "open" || action == "close") {
             if (!Has(el, ExpandCollapsePattern.Pattern, out o)) throw new Refuse("unsupported", "that control does not open or close");
             var p = (ExpandCollapsePattern)o; bool open = action == "open";
             now = delegate { return p.Current.ExpandCollapseState == ExpandCollapseState.Collapsed ? "closed" : "open"; };
             want = open ? "open" : "closed"; how = open ? "opened" : "closed";
-            run = delegate { if (open) p.Expand(); else p.Collapse(); };
+            run = delegate { DoFold(el, open); };
         } else if (action == "scroll") {
             if (!Has(el, ScrollPattern.Pattern, out o)) throw new Refuse("unsupported", "that control does not scroll");
             var p = (ScrollPattern)o; string dir = (string)q["dir"]; bool up = dir == "up" || dir == "down";
@@ -380,9 +514,8 @@ public static class AlterDesk {
             if (up ? !p.Current.VerticallyScrollable : !p.Current.HorizontallyScrollable) throw new Refuse("unsupported", "it does not scroll that way");
             double at = up ? p.Current.VerticalScrollPercent : p.Current.HorizontalScrollPercent;
             if (dir == "down" || dir == "right" ? at >= 99.99 : at <= 0.01) throw new Refuse("end", "it is already at that end");
-            var amount = dir == "down" || dir == "right" ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement;
             now = delegate { return Scrolled(p); }; how = "scrolled " + dir;
-            run = delegate { if (up) p.ScrollVertical(amount); else p.ScrollHorizontal(amount); };
+            run = delegate { DoScroll(el, dir); };
         } else throw new Refuse("bad", "unknown action " + action);
         // a button that opens a dialog can keep the call waiting until the dialog closes: do not hang with it
         Exception err = null; bool ran = false; string after = null;
@@ -395,7 +528,8 @@ public static class AlterDesk {
         });
         th.IsBackground = true; th.SetApartmentState(ApartmentState.MTA); th.Start();
         bool ended = th.Join(4000);
-        if (ended && err is ElementNotEnabledException) throw new Refuse("disabled", "that control is greyed out");
+        if (ended && err is Refuse) throw err;
+        if (ended && (err is ElementNotEnabledException || (err is COMException && err.HResult == unchecked((int)0x80040200)))) throw new Refuse("disabled", "that control is greyed out");
         if (ended && err != null) throw new Refuse("unclear", "Windows reported an error, so it may or may not have happened: " + err.Message);
         bool known = ended && want != null && after != null;
         return new { done = how, finished = ran, now = ended && after != null ? Cut(after, 400) : null, as_asked = known ? (object)Same(after, want) : null };

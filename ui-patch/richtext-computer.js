@@ -13,7 +13,7 @@
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     return d;
   }
-  let wins = null, timer = null;
+  let wins = null, timer = null, drawn = "";
   const panel = W.StrataSidebar.register({id: "computer", icon: "🖱", title: "Computer", mount(el) {
     el.innerHTML = `<div class="rt-pc">
       <div class="rt-f__note">Qwen works your apps through their buttons and fields. Your mouse does not move. You approve every app it opens or uses, and every change.</div>
@@ -36,21 +36,27 @@
     $("[data-pc-blocked]").textContent = wins.blocked.length ? `Open but never used: ${wins.blocked.join(", ")}` : "";
   }
   const DID = {press: ["Pressed", "Not pressed:"], set_text: ["Typed into", "Not typed into"], set_number: ["Set", "Not set:"],
-               open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], use: ["Using", "Not used:"]};
+               choose: ["Chose in", "Not chosen in"], open: ["Opened", "Not opened:"], close: ["Closed", "Not closed:"], open_app: ["Opened", "Not opened:"], use: ["Using", "Not used:"]};
   const stepHtml = (s) => { const w = DID[s.action] || [s.action, s.action];
     return `<li><b>${E(/^not known/.test(s.result) ? "Unclear:" : w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])}</b> ${E(s.control)}${s.text != null ? `${s.action === "use" ? " in " + E(s.text) : `: “${E(s.text)}”`}` : ""}
     <small>${s.app && !/^(use|open_app)$/.test(s.action) ? E(s.app) + " · " : ""}${E(s.result)}</small></li>`; };
+  const MARK = {met: ["ok", "✓", "Shown by the app"], "not met": ["bad", "✗", "Not right"], "not shown": ["dim", "?", "Could not be checked"]};
+  const partHtml = (p) => { const m = MARK[p.state] || MARK["not shown"];
+    return `<li class="rt-pc__part--${m[0]}"><b title="${m[2]}" aria-label="${m[2]}">${m[1]}</b><div>${E(p.need)}${p.why ? `<small>${E(p.why)}</small>` : ""}${
+      (p.proof || []).length ? `<details><summary>Evidence</summary>${p.proof.map((x) => `<code>${E(x)}</code>`).join("")}</details>` : ""}</div></li>`; };
   function draw(d) {
     const t = d.task, run = !!(t && t.running);
     $('[data-pc="start"]').disabled = run;
     $('[data-pc="stop"]').hidden = !run;
     W.StrataSidebar.badge("computer", run ? 1 : 0);
-    if (!t) { $("[data-pc-out]").innerHTML = ""; return; }
-    const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", "Says done, but the check disagrees"] : ["warn", "Not done"];
+    if (!t) { $("[data-pc-out]").innerHTML = drawn = ""; return; }
+    const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
+    const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
+    drawn = now;
     $("[data-pc-out]").innerHTML = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
-      ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${t.done && t.why ? `<div class="rt-f__note">Check: ${E(t.why)}</div>` : ""}</div>`;
+      ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
   }
   async function poll() {
     clearTimeout(timer);

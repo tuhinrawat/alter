@@ -150,8 +150,8 @@ the model choose, and press Start. One task can use several windows, for example
 
 - **Native:** Windows UI Automation through a small helper (`shell-tool/desktop/helper.ps1`). Nothing to install, no admin
   rights, no virtual machine. It uses named controls ("the Save button"), not screen positions, and does not move your mouse.
-- **What it can do:** press buttons, tick boxes, choose options, fill in text, set sliders and other numbers, open and close
-  menus and drop-down lists, and scroll.
+- **What it can do:** press buttons, tick boxes, choose options, fill in text, set sliders and other numbers, pick from
+  drop-down lists and menus, and scroll.
 - **Apps and windows need a yes once per task:** before the model opens an app, or reads a window you did not pick, a card names
   it. Until then it only knows the titles of open windows and the names of installed apps. If an app with document tabs comes up
   with one of your own documents in front, that document gets its own card.
@@ -173,12 +173,18 @@ the model choose, and press Start. One task can use several windows, for example
   Password fields are never read or filled.
 - **One document:** in apps with document tabs (Notepad and similar) only the tab in front can be read; the others are
   not even listed. If you switch to another document while a card is waiting, that approval is void.
-- **Checked:** after the last step a fresh model call compares the goal with every window used, before and after, and the steps that
-  really ran, so a missing save or an unwanted change is reported.
+- **Checked part by part:** the goal is split into its separate parts before any result is seen. After the last step a fresh model
+  call has to point at evidence for each part: a control as it is now, a difference, or a step that really ran. Alter itself
+  tests that the evidence exists, and that names, texts and numbers from the goal stand there letter by letter. The panel shows
+  each part as shown, not right, or could not be checked, with its evidence. If something is missing, the model gets one chance to
+  put it right, again with your approval.
+- **You keep the keyboard:** apps are worked in the background and are not brought to the front, so you can go on typing
+  elsewhere. Opening an app does bring it to the front.
 - **Not isolated:** it works on your real apps. Apps that do not describe their controls to Windows (many games, some
   custom-drawn programs) cannot be used.
 
-Tests: `shell-tool/desktop/tests/` (`eval_qwen.py` measures the local model on a dummy window).
+Tests: `shell-tool/desktop/tests/` (`eval_qwen.py` measures the local model on dummy windows, `eval_check.py` measures whether the final check tells right
+work from wrong).
 
 ## Integrations and skills
 

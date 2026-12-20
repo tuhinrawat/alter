@@ -36,6 +36,8 @@ def wording(x):
         return f"Type into {name}" + (f", replacing the {c.get('length') or len(now)} characters in it" if now else "")
     if x["action"] == "set_number":
         return f"Set {name} to {x['text']} (now {now})"
+    if x["action"] == "choose":
+        return f'Choose "{one(x["text"])}" in {name}' + (f" (now {now})" if now else "")
     return f"{x['action'].capitalize()} {name} ({c['role']}{', now ' + now if now else ''})"
 
 
@@ -64,10 +66,10 @@ def start(body):
         if task and task["running"]:
             return 409, {"error": "a task is already running; stop it first"}
         if task:
-            history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "secs", "steps")})
+            history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")})
             del history[20:]
         task = {"id": uuid.uuid4().hex[:8], "goal": goal, "app": win["app"], "title": win["title"], "running": True, "steps": [],
-                "done": None, "verified": None, "summary": "", "why": "", "secs": 0, "call": None, "started": time.time(),
+                "done": None, "verified": None, "summary": "", "why": "", "parts": [], "secs": 0, "call": None, "started": time.time(),
                 "stop": threading.Event()}
         threading.Thread(target=_run, args=(task, win["hwnd"]), daemon=True).start()
     return 200, status()
@@ -91,7 +93,7 @@ def _run(t, hwnd):
     except Exception as e:      # noqa: BLE001 - the panel must never be left on "running"
         H.log(f"computer task {t['id']}: {e!r}")
         r = {"done": False, "verified": False, "summary": f"the task failed: {e}", "why": ""}
-    t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], secs=round(time.time() - t["started"], 1), running=False)
+    t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), secs=round(time.time() - t["started"], 1), running=False)
     H.log(f"computer task {t['id']} in {t['app'] or 'apps of its choice'}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}")
 
 

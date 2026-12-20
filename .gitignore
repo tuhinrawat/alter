@@ -28,6 +28,7 @@ __pycache__/
 
 # the host: third-party libraries (install.ps1 installs them), job output
 /shell-tool/pylib/
+/shell-tool/desktop/cache/
 /shell-tool/jobs/
 # the switcher: what ran last, a local self-built engine config, a PC-specific page-file script
 /switcher/last.json
