@@ -95,7 +95,8 @@ class HelperTest(unittest.TestCase):
         end = time.monotonic() + 10
         while not os.path.exists(self.state) and time.monotonic() < end:
             time.sleep(0.02)
-        s = json.load(open(self.state, encoding="utf-8"))
+        with open(self.state, encoding="utf-8") as f:
+            s = json.load(f)
         self.assertEqual((s["name"], s["urgent"], s["high"], s["saves"]), (text, True, True, 1))
         self.assertEqual(self.controls()["Customer name"]["value"], text)
 
@@ -126,7 +127,19 @@ class HelperTest(unittest.TestCase):
         r = self.act(c["Open dialog"])
         self.assertTrue(r["ok"], r)
         self.assertLess(time.monotonic() - t, 8)
-        self.assertTrue(self.ok("windows")["windows"])                # still answering
+        end = time.monotonic() + 10                                   # the dialog's own button is seen, and closes it
+        while "OK" not in (now := self.controls()):
+            self.assertLess(time.monotonic(), end)
+        self.assertTrue(self.act(now["OK"])["ok"])
+        while "OK" in self.controls():
+            self.assertLess(time.monotonic(), end)
+
+    def test_document_switch_voids_the_approval(self):
+        c = self.controls()
+        self.assertTrue(self.act(c["Other document"])["ok"])          # the person moved on while the card was waiting
+        for name, action, kw in (("Customer name", "set_text", {"text": "x"}), ("Save", "press", {})):
+            self.assertEqual(self.act(c[name], action, **kw)["code"], "changed")
+        self.assertEqual(self.controls()["Customer name"]["value"], "")
 
     def test_blocked_apps(self):
         wins = self.ok("windows")["windows"]

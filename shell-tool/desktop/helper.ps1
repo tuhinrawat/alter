@@ -5,7 +5,7 @@
 #   {"id":3,"op":"shot","hwnd":123,"path":"C:\\x.png"}        a picture of that window only (not what covers it)
 #   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text","text":"...","role":"Button","name":"Save"}
 # Controls are used through UI Automation patterns, so the mouse and keyboard are not touched. role and name are what the
-# person approved: if the control is no longer that, nothing happens.
+# person approved: if the control is no longer that, or the window has moved to another document, nothing happens.
 # Refused here whatever the caller says: the apps in Blocked (they could get around Alter's approvals) and password fields.
 $ErrorActionPreference = 'Stop'
 $refs = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Drawing', 'System.Web.Extensions'
@@ -29,6 +29,12 @@ public static class AlterDesk {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+    static string Title(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
 
     const int MaxControls = 250;
@@ -46,7 +52,10 @@ public static class AlterDesk {
         "1Password", "Bitwarden", "KeePass", "KeePassXC", "LastPass", "Dashlane", "keepersecurity", "NordPass", "ProtonPass"
     };
 
-    class Known { public AutomationElement El; public IntPtr Hwnd; public string Role, Name; public bool Password; }
+    // apps that keep several documents in tabs: only the one in front exists for Alter, the others are not even listed
+    static readonly HashSet<string> DocumentTabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Notepad", "notepad++", "Acrobat", "AcroRd32", "Obsidian", "Typora" };
+
+    class Known { public AutomationElement El; public IntPtr Hwnd; public string Role, Name, Title; public bool Password; }
     static readonly Dictionary<string, Known> refs = new Dictionary<string, Known>();
     static int snap = 0;
 
@@ -88,7 +97,24 @@ public static class AlterDesk {
         AutomationElement root = AutomationElement.FromHandle(h);
         var cond = new AndCondition(new PropertyCondition(AutomationElement.IsControlElementProperty, true),
                                     new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
-        var found = root.FindAll(TreeScope.Descendants, cond);
+        string title = Title(h);
+        var found = new List<AutomationElement>();
+        foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, cond)) found.Add(e);
+        // menus and dialogs this window has open are windows of their own, owned by it (never the app's other main windows)
+        var own = new List<IntPtr>();
+        EnumWindows(delegate(IntPtr w, IntPtr l) { if (w != h && IsWindowVisible(w) && GetAncestor(w, 3) == h) own.Add(w); return true; }, IntPtr.Zero);
+        foreach (IntPtr w in own) {
+            try { foreach (AutomationElement e in AutomationElement.FromHandle(w).FindAll(TreeScope.Descendants, cond)) found.Add(e); }
+            catch (ElementNotAvailableException) { }
+        }
+        var otherTabs = new List<System.Windows.Rect>();
+        if (DocumentTabs.Contains(AppOf(h)))
+            foreach (AutomationElement e in found) {
+                object s;
+                try { if (e.Current.ControlType == ControlType.TabItem && !(Has(e, SelectionItemPattern.Pattern, out s) && ((SelectionItemPattern)s).Current.IsSelected)) otherTabs.Add(e.Current.BoundingRectangle); }
+                catch (ElementNotAvailableException) { }
+            }
+        var seen = new HashSet<string>();
         snap++;
         var old = new List<string>();
         foreach (var kv in refs) if (kv.Value.Hwnd == h) old.Add(kv.Key);
@@ -96,7 +122,13 @@ public static class AlterDesk {
         var list = new List<object>(); int n = 0, skipped = 0;
         foreach (AutomationElement e in found) {
             try {
+                if (!seen.Add(string.Join(".", Array.ConvertAll(e.GetRuntimeId(), x => x.ToString())))) continue;
+                if (otherTabs.Count > 0) {                    // a hidden tab, or anything drawn on it (its label repeats the name)
+                    var b = e.Current.BoundingRectangle;
+                    if (otherTabs.Exists(t => t.Contains(b) || b == t)) continue;
+                }
                 string role = Role(e), name = Cut(e.Current.Name, 160); object o;
+                if (role == "TitleBar" || (role == "MenuBar" && name == "System Menu Bar") || (role == "MenuItem" && name == "System")) continue;
                 bool pw = e.Current.IsPassword, ro = false; string value = null;
                 var acts = new List<string>();
                 if (Has(e, ValuePattern.Pattern, out o)) {
@@ -110,7 +142,7 @@ public static class AlterDesk {
                 if (acts.Count == 0 && name.Length == 0 && string.IsNullOrEmpty(value)) continue;      // layout only
                 if (n >= MaxControls) { skipped++; continue; }
                 string r = "s" + snap + "e" + (++n);
-                refs[r] = new Known { El = e, Hwnd = h, Role = role, Name = name, Password = pw };
+                refs[r] = new Known { El = e, Hwnd = h, Role = role, Name = name, Title = title, Password = pw };
                 list.Add(new { @ref = r, role = role, name = name, value = value, enabled = e.Current.IsEnabled, actions = acts });
             } catch (ElementNotAvailableException) { }
         }
@@ -136,6 +168,7 @@ public static class AlterDesk {
         Known k; string r = (string)q["ref"], action = (string)q["action"];
         if (!refs.TryGetValue(r, out k)) throw new Refuse("stale", "that control is from an older look at the window; read it again");
         Window(k.Hwnd.ToInt64());
+        if (Title(k.Hwnd) != k.Title) throw new Refuse("changed", "the window now shows something else than when this was approved; read it again");
         string role, name; bool enabled, pw;
         try { role = Role(k.El); name = Cut(k.El.Current.Name, 160); enabled = k.El.Current.IsEnabled; pw = k.El.Current.IsPassword; }
         catch (ElementNotAvailableException) { throw new Refuse("stale", "that control is gone; read the window again"); }

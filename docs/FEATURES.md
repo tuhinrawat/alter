@@ -154,7 +154,10 @@ The **Computer** panel lets the local model work one open Windows app for you. P
 - **Approval is tied to the control:** if it has changed since the card was shown, nothing is pressed.
 - **Never used:** terminals, code editors, browsers, File Explorer, Windows settings, password managers and Claude.
   Password fields are never read or filled.
-- **Checked:** after the last step a fresh model call compares the goal with what the window shows.
+- **One document:** in apps with document tabs (Notepad and similar) only the tab in front exists for the model; the others are
+  not even listed. If you switch to another document while a card is waiting, that approval is void.
+- **Checked:** after the last step a fresh model call compares the goal with the window before and after and the steps that
+  really ran, so a missing save or an unwanted change is reported.
 - **Not isolated:** it works on your real apps. Apps that do not describe their controls to Windows (many games, some
   custom-drawn programs) cannot be used.
 
