@@ -125,8 +125,11 @@ def pick(page, a):
     return same[0]
 
 
-def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
-    """confirm(app, steps, why) as in desktop.run_task. log(account, what) records every use of an account. -> the same result."""
+def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None):
+    """confirm(app, steps, why) as in desktop.run_task. log(account, what) records every use of an account.
+    asked: None when the person wrote the goal. When a chat wrote it, the person's own words: an account they did not speak of needs
+    a yes first, whatever its setting, because the chat may have been talked into it by something it read.
+    -> the same result, and private: whether one of the person's accounts was read"""
     t0, steps, seen, private = time.monotonic(), [], {}, None
     stop = stop or threading.Event()
     mine = [f"{a['name']}: {a['url']}" for a in A.load()["accounts"]]
@@ -142,7 +145,15 @@ def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
 
     def end(done, summary, c=None):
         c = c or {"ok": False, "why": "", "parts": []}
-        return {"done": done, "verified": c["ok"], "summary": summary, "why": c["why"], "parts": c["parts"], "steps": steps, "secs": round(time.monotonic() - t0, 1)}
+        return {"done": done, "verified": c["ok"], "summary": summary, "why": c["why"], "parts": c["parts"], "private": bool(private), "steps": steps, "secs": round(time.monotonic() - t0, 1)}
+
+    def may(target, **kw):
+        """judge() for an address, plus the question whether the person spoke of that account."""
+        how, reason = judge("open", here(), target=target, cleared=cleared, **kw)
+        a = A.for_url(target)
+        if how == "go" and asked is not None and a and site(target) not in cleared and not A.is_local(site(target)) and not A.mentioned(a, asked):
+            return "ask", f"you did not mention {a['name']} in your message"
+        return how, reason
 
     def read():
         """Reads the page, if its site may be read: a redirect or a click can end up somewhere else than the address said."""
@@ -152,7 +163,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
             page = None
             return
         if site(url) not in cleared:
-            how, reason = judge("open", here(), target=url, cleared=cleared)
+            how, reason = may(url)
             if how == "ask" and not ask("open", url, None, reason):
                 page = None
                 raise PermissionError
@@ -160,7 +171,8 @@ def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
         page = b.read()
         a = A.for_url(page["url"])
         if a:
-            private = private or page["url"]
+            if not A.is_local(site(page["url"])):                     # the person's own app on this PC is not a secret
+                private = private or page["url"]
             if log:
                 log(a["id"], f"read {urlsplit(page['url']).hostname}{urlsplit(page['url']).path}"[:200])
         key = page["url"].split("#")[0]
@@ -213,7 +225,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
                 elif name == "open":
                     url = urljoin(here() or "https://", str(a.get("url") or "").strip())
                     b_url = url if "://" in url else "https://" + url
-                    how, reason = judge("open", here(), target=b_url, private=private, cleared=cleared)
+                    how, reason = may(b_url, private=private)
                     if how == "ask" and not ask("open", b_url, None, reason):
                         return end(False, "stopped by the person" if stop.is_set() else "the person declined, so the task ended there")
                     cleared.add(site(b_url))
@@ -230,7 +242,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, start=None, log=None):
                     about["folds"] = about.get("folds") or "expanded" in x["states"]
                     link = name == "click" and about["href"].startswith(("http://", "https://"))
                     text = str(a.get("text") or "") if name == "type" else None
-                    how, reason = judge("open" if link else name, here(), x["name"], x["role"], about, about["href"], private, cleared)
+                    how, reason = may(about["href"], name=x["name"], role=x["role"], about=about, private=private) if link else judge(name, here(), x["name"], x["role"], about)
                     if how == "ask" and not ask("open" if link else name, f"{x['name']} ({about['href']})" if link else x["name"], text, reason, x["role"]):
                         return end(False, "stopped by the person" if stop.is_set() else "the person declined, so the task ended there")
                     if stop.is_set():

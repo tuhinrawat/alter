@@ -149,6 +149,19 @@ def permission(url, action):
     return a[action] if a.get(action) in ("allow", "ask", "never") else "ask"
 
 
+TOPIC = {"mail": r"mails?|inbox|calendar|drive|docs?|sheets?", "money": r"portfolio|holdings?|stocks?|shares|funds?|bank|balance|investments?|orders?|broker"}
+
+
+def mentioned(a, text):
+    """Did the person speak of this account? By its name, its address, or what it is for ("my inbox", "my portfolio")."""
+    text = text.lower()
+    words = set(re.findall(r"[a-z0-9]{3,}", a["name"].lower())) | {d.split(".")[0] for d in a["domains"]}
+    words -= {"the", "app", "web", "for", "and", "india", "google", "microsoft", "apple", "live", "office", "cloud", "work", "news", "bank"}      # too common to mean one account
+    words.add(split(a["url"])[1])
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", text) for w in words) or bool(
+        a["kind"] in TOPIC and re.search(r"\b(" + TOPIC[a["kind"]] + r")\b", text))
+
+
 def local_pairs():
     """(host, port) of the person's own sites on this PC, for browser.allowed_url."""
     out = set()

@@ -4,7 +4,8 @@ It is a thin client: the terminal itself (one persistent PowerShell, background 
 terminal_host.py, a separate background process on 127.0.0.1:8092 that this server starts when it is not running. Strata
 restarts this server on every model switch; the host and its terminal keep going.
 
-Tools: run_command (every command needs the person's Run click in the chat), read_output and stop_job (for background jobs).
+Tools: run_command (every command needs the person's Run click in the chat), read_output and stop_job (for background jobs),
+use_browser, use_apps and computer_result (Alter's browser and Windows apps, with the cards and rules of the Computer panel).
 """
 import json
 import os
@@ -124,6 +125,11 @@ TOOLS = [
     {"name": "stop_job",
      "description": "Stop a background job (and everything it started).",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "use_browser", "description": "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster.",
+     "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, "required": ["task"]}},
+    {"name": "use_apps", "description": 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files, making an Excel file), use run_command instead.',
+     "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, "required": ["task"]}},
+    {"name": "computer_result", "description": "Go on waiting for a use_browser or use_apps task that was still working.", "inputSchema": {"type": "object", "properties": {}}},
 ]
 
 
@@ -146,6 +152,8 @@ def handle(msg):
                 r = call("/job/read", args, timeout=30)
             elif name == "stop_job":
                 r = call("/job/stop", args, timeout=30)
+            elif name in ("use_browser", "use_apps", "computer_result"):
+                r = call("/computer-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=640)
             else:
                 r = {"text": f"error: unknown tool {name}", "isError": True}
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": r.get("text", "")}],

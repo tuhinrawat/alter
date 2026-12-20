@@ -121,7 +121,7 @@ class Rules(Base):
 
 
 class Loop(Base):
-    def go(self, sites, *replies, yes=lambda *_: True):
+    def go(self, sites, *replies, yes=lambda *_: True, asked=None):
         left, self.seen, self.cards, self.logged = iter(replies), [], [], []
         def chat(msgs, *a, **k):
             self.seen.append(msgs[-1]["content"])
@@ -132,7 +132,7 @@ class Loop(Base):
             self.cards.append((app, steps[0]["action"], steps[0]["control"]["name"], steps[0]["text"]))
             self.did_before = list(b.did)
             return yes(*self.cards[-1])
-        r = W.run_task(b, "g", confirm, log=lambda *x: self.logged.append(x))
+        r = W.run_task(b, "g", confirm, log=lambda *x: self.logged.append(x), asked=asked)
         return b, r
 
     DONE = call("finish", done=True, answer="ok")
@@ -180,6 +180,23 @@ class Loop(Base):
         self.assertNotIn("pw-123", json.dumps([r, self.seen, self.logged]))
         b, r = self.go({"https://gist.github.com/": []}, call("open", url="https://gist.github.com/"), call("sign_in"), self.DONE)      # not the host it was saved for
         self.assertNotIn("fill", [x[0] for x in b.did])
+
+    def test_an_account_the_person_did_not_speak_of_asks_first(self):
+        """The chat may have been talked into it by a page it read; the setting "read: always" was not meant for that."""
+        page = {GMAIL: [("cell", "secret mail", {})]}
+        b, r = self.go(page, call("open", url=GMAIL), yes=lambda *_: False, asked="what is the weather in Pune?")
+        self.assertEqual(([c[1:3] for c in self.cards], r["done"], r["private"]), ([("open", GMAIL)], False, False))
+        self.assertNotIn(("read", GMAIL), b.did)
+        b, r = self.go(page, call("open", url=GMAIL), self.DONE, asked="anything in my inbox to follow up on?")
+        self.assertEqual((self.cards, r["done"], r["private"]), ([], True, True))
+        b, r = self.go({NEWS: GMAIL, **page}, call("open", url=NEWS), yes=lambda *_: False, asked="read the news")      # sent there by a redirect
+        self.assertEqual(len(self.cards), 1)
+        self.assertNotIn(("read", GMAIL), b.did)
+
+    def test_own_app_on_this_pc_is_not_private(self):
+        A.add({"url": "http://localhost:5173/", "name": "My app"})
+        b, r = self.go({"http://localhost:5173/": []}, call("open", url="http://localhost:5173/"), self.DONE, asked="test the form")
+        self.assertEqual((self.cards, r["private"]), ([], False))
 
     def test_wrong_ref_is_not_clicked(self):
         b, r = self.go({GITHUB: [("button", "Delete", {}), ("tab", "Issues", {})]}, call("open", url=GITHUB), call("click", name="Issues", ref="p1e1"), self.DONE)

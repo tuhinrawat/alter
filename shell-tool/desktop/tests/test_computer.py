@@ -6,6 +6,7 @@ The real terminal_host.ask() is used; the helper and the model are stand-ins, so
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -15,6 +16,7 @@ sys.path.insert(0, SHELL)
 sys.path.insert(1, os.path.join(SHELL, "pylib"))
 import terminal_host as H      # noqa: E402
 import computer as C           # noqa: E402
+import agent as G              # noqa: E402
 
 def control(ref, role, name, value, *actions, **kw):
     return {"ref": ref, "role": role, "name": name, "value": value, "length": len(value or ""), "range": None, "state": None, "scrolled": None,
@@ -299,6 +301,96 @@ class ComputerTest(unittest.TestCase):
         self.until(lambda: not C.task["running"])
         self.assertEqual((C.helper.acts, H.pending), ([], {}))
         self.assertIn("stopped", C.task["summary"])
+
+    def ask_tool(self, by="chat", call_id="chat 7", name="use_apps", **args):
+        """A tool call as the chat makes it, in its own thread. -> a list that gets the answer"""
+        got = []
+        threading.Thread(target=lambda: got.append(C.tool(name, args or {"task": "save it"}, by, call_id, "save it in Demo")), daemon=True).start()
+        return got
+
+    def test_asked_from_the_chat(self):
+        self.model(call("use_windows", windows=["w1"], why="w"), change(("s1e1", "press")), FINISH, CHECK)
+        got = self.ask_tool()
+        item = self.card()
+        self.assertEqual((item["by"], item["goal"], item["command"], C.helper.reads), ("chat", "save it", 'Read and use the open window "Demo" (Demo)', set()))
+        item["decision"] = "allow"
+        item["event"].set()
+        self.until(lambda: item not in list(H.pending.values()))
+        self.answer(self.card(), "allow")
+        self.until(lambda: got)
+        text, failed, private = got[0]
+        self.assertTrue(text.startswith("DONE, and checked"), text)
+        self.assertIn("RESULT: saved", text)
+        self.assertEqual((failed, private), (False, True))
+        self.assertNotIn("asked", C.status()["task"])
+        json.dumps(C.status())
+
+    def test_stopping_the_reply_stops_the_task(self):
+        self.model(call("use_windows", windows=["w1"], why="w"))
+        got = self.ask_tool()
+        self.card()
+        C.cancel("chat 8")                                            # another reply
+        self.assertTrue(C.task["running"])
+        C.cancel("chat 7")
+        self.until(lambda: got)
+        self.assertEqual((C.helper.reads, H.pending, C.task["running"]), (set(), {}, False))
+        self.assertTrue(got[0][0].startswith("NOT DONE"))
+
+    def test_a_long_task_is_waited_for_again(self):
+        self.model(call("use_windows", windows=["w1"], why="w"))
+        wait, C.TOOL_WAIT_S = C.TOOL_WAIT_S, 0.05
+        self.addCleanup(lambda: setattr(C, "TOOL_WAIT_S", wait))
+        got = self.ask_tool()
+        self.until(lambda: got)
+        self.assertIn("Call computer_result", got[0][0])
+        self.assertTrue(C.tool("computer_result", {}, "code", "code 1", "")[1], "Code mode got the chat's task")
+        again = self.ask_tool(call_id="chat 9", name="computer_result")
+        self.until(lambda: again)
+        C.cancel("chat 9")                                            # the later call now stands for the task
+        self.until(lambda: not C.task["running"])
+
+    def test_no_second_task_and_no_empty_one(self):
+        item = self.begin()
+        self.assertIn("already running", C.tool("use_apps", {"task": "x"}, "chat", "chat 1", "")[0])
+        self.answer(item, "deny")
+        self.assertTrue(C.tool("use_browser", {}, "chat", "chat 1", "")[1])
+
+    def test_code_mode_keeps_private_things_on_this_pc(self):
+        G.init(H)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        s = G.Session(tmp.name)
+        s.messages = [{"role": "user", "content": "how is my portfolio?"}]
+        G.sessions[s.id] = s
+        real, sent = (H.computer, G.F.call), []
+        self.addCleanup(lambda: (setattr(H, "computer", real[0]), setattr(G.F, "call", real[1]), G.sessions.pop(s.id)))
+        G.F.call = lambda *a, **k: sent.append(1)
+        heard = []
+        H.computer = type("X", (), {"tool": staticmethod(lambda name, args, by, call_id, asked: heard.append((by, asked)) or ("INFY 10", False, True)), "cancel": staticmethod(lambda c: None)})
+        G.fcall("plan", "x", session=s.id)
+        self.assertEqual(sent, [1])
+        self.assertEqual(G.do_tool(s, "use_browser", {"task": "t"}, "1"), ("INFY 10", True))
+        self.assertEqual((s.private, heard), (True, [("code", "how is my portfolio?")]))
+        with self.assertRaises(G.F.Refused):
+            G.fcall("rescue", "x", session=s.id)
+        self.assertEqual((sent, G.check_ready(s), G.review(s, "diff", "")[0]), ([1], None, 400))
+        s.kind = "worker"
+        self.assertNotIn("use_browser", [t["function"]["name"] for t in G.tools_for(s)])
+        self.assertFalse(G.do_tool(s, "use_browser", {"task": "t"}, "1")[1])
+        s.kind, s.mode = None, "plan"
+        self.assertNotIn("use_browser", [t["function"]["name"] for t in G.tools_for(s)])
+
+    def test_a_chat_that_used_the_computer_is_not_fact_checked(self):
+        F, sent = G.F, []
+        real = F.factcheck, F.fact_get, F.settings
+        self.addCleanup(lambda: (setattr(F, "factcheck", real[0]), setattr(F, "fact_get", real[1]), setattr(F, "settings", real[2])))
+        F.factcheck, F.fact_get, F.settings = lambda *a: sent.append(a), lambda fid: None, lambda: {"level": "full", "chat_checks": True}
+        ask = lambda **kw: F.handle("POST", "/frontier/factcheck", lambda k: "", {"id": "fc-12345", "question": "q", "answer": "INFY 10", "sources": [], **kw}, None)[1]["status"]      # noqa: E731
+        for kw in ({}, {"computer": True}, {"computer": None}, {"computer": "false"}, {"computer": True, "on_demand": True}):
+            self.assertEqual(ask(**kw), "not_run", kw)
+        self.assertEqual(sent, [])
+        self.assertEqual(ask(computer=False), "checking")
+        self.until(lambda: len(sent) == 1)
 
     def test_one_at_a_time_and_blocked_windows(self):
         item = self.begin()

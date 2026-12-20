@@ -45,7 +45,12 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + LEARNED});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "") + LEARNED});
+      if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
+        const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
+        fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({text: out.filter((m) => m.role === "user").slice(-3).map((m) => text(m.content)).join("\n")})}).catch(() => {});
+      }
       // In a long chat the note at the top is far away, and a model sticks to what it said earlier ("I have no terminal",
       // written before the terminal was added). Say what is available now next to the latest question. Only the request
       // carries it; the chat on screen and the saved chat keep the person's own words.
@@ -55,7 +60,7 @@
         if (i >= 0) {
           const note = "\n\n[Note from the chat app, not written by the user: right now you have a persistent PowerShell terminal on " +
             "this Windows PC through the run_command tool (the user approves each command), plus read_output and stop_job for " +
-            "background jobs" + (webTools() ? ", and web search and page reading" : "") + ". If earlier replies in this chat said you " +
+            "background jobs" + (webTools() ? ", and web search and page reading" : "") + (hasTool("use_browser") ? ", and use_browser (websites and the user's signed-in accounts) and use_apps (Windows apps)" : "") + ". If earlier replies in this chat said you " +
             "had no terminal or only web tools, that was before the terminal was added; it is available now, so use it when it helps.]";
           const u = out[i];
           if (typeof u.content === "string") out[i] = {...u, content: u.content + note};
@@ -70,12 +75,17 @@
     "carry over between commands; long tasks can run with background: true and be checked with read_output). The user sees each command " +
     "and approves or denies it before it runs, so use it when a command answers the question better than guessing, explain why in " +
     "its description, prefer read-only commands, and never claim you have no terminal access.";
+  const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: files, folders, Excel or Word files and anything on the PC that a " +
+    "command can do: run_command. General facts and news: web search. The user's own accounts (mail, portfolio, GitHub and so on), something on one particular website, or trying out an app on localhost: " +
+    "use_browser. A Windows app that has to be operated: use_apps. Both hand the whole task to a helper that sees nothing of this chat, so pass on everything the user said that matters, and add nothing they did not ask for. The user signs in to " +
+    "accounts under Computer > Accounts; never ask for a password or a code. Money accounts are read only. The result may be unconfirmed: say so.";
   function webTools() {
     return typeof mcpInfo !== "undefined" && (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => /search|fetch/.test(t.tool)));
   }
-  function hasShell() {
+  function hasShell() { return hasTool("run_command"); }
+  function hasTool(name) {
     return typeof mcpInfo !== "undefined" && typeof settings !== "undefined" && settings.mcp !== false &&
-      (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => t.tool === "run_command"));
+      (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => t.tool === name));
   }
   // The page reads the tool list once when it opens; a tab opened before a tool was added never offered it. Look again
   // every 15 s and when the tab comes back to the front (not while a reply is being written).

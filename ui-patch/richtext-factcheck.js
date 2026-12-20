@@ -35,11 +35,19 @@
   function sourcesOf(m) {
     return (m.tools || []).filter((t) => t.result && t.state !== "skipped").map((t) => ({title: t.name || t.tool || "tool", text: String(t.result)})).slice(0, 8);
   }
+  // a chat that has used the person's accounts or apps stays on this PC, also its later replies: they can repeat what was read
+  const COMPUTER = /(^|__)(use_browser|use_apps|computer_result)$/;
+  function usedComputer(m) {
+    if (typeof messages === "undefined" || messages.indexOf(m) < 0) return true;                   // cannot tell: do not send
+    return messages.some((x) => (x.tools || []).some((t) => COMPUTER.test(t.name || "") || COMPUTER.test(t.tool || "")));
+  }
+  const STAYS = "this chat has used your accounts or apps, so it stays on this PC";
   async function start(m, onDemand) {
     const id = idOf(m);
+    if (usedComputer(m)) { results.set(id, {status: "not_run", reason: STAYS}); return redraw(m); }
     try {
       const r = await (await fetch(BASE + "/frontier/factcheck", {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({id, question: questionFor(m), answer: m.text, sources: sourcesOf(m), on_demand: !!onDemand})})).json();
+        body: JSON.stringify({id, question: questionFor(m), answer: m.text, sources: sourcesOf(m), on_demand: !!onDemand, computer: usedComputer(m)})})).json();
       results.set(id, r);
     } catch (e) { results.set(id, {status: "error", reason: "the Frontier agent is not reachable"}); }
     redraw(m); poll(m);

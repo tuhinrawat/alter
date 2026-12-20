@@ -96,6 +96,16 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(A.for_url("http://127.0.0.1:5173/login")["name"], "My app")
         self.assertIsNone(A.for_url("http://localhost:8092/"))
 
+    def test_did_the_person_speak_of_it(self):
+        kite, gmail, github = (A.add({"id": i}) for i in ("kite-zerodha", "gmail", "github"))
+        for a, yes, no in ((kite, ("analyse my Kite holdings", "how is my portfolio doing?", "open zerodha"), ("write a kitchen plan", "what is the news", "")),
+                           (gmail, ("check Gmail", "anything in my inbox to follow up on?", "open mail.google.com"), ("search google for hotels", "emailing is hard")),
+                           (github, ("look at my GitHub issues",), ("check my mail", "git status"))):
+            for t in yes:
+                self.assertTrue(A.mentioned(a, t), (a["name"], t))
+            for t in no:
+                self.assertFalse(A.mentioned(a, t), (a["name"], t))
+
     def test_the_closest_account_decides(self):
         A.add({"id": "gmail"})
         A.add({"id": "google-drive"})

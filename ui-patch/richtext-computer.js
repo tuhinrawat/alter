@@ -49,7 +49,19 @@
   const partHtml = (p) => { const m = MARK[p.state] || MARK["not shown"];
     return `<li class="rt-pc__part--${m[0]}"><b title="${m[2]}" aria-label="${m[2]}">${m[1]}</b><div>${E(p.need)}${p.why ? `<small>${E(p.why)}</small>` : ""}${
       (p.proof || []).length ? `<details><summary>Evidence</summary>${p.proof.map((x) => `<code>${E(x)}</code>`).join("")}</details>` : ""}</div></li>`; };
+  // a task Qwen started from the chat or Code box: what it is doing and a Stop button, right above the message box
+  const strip = document.createElement("div"); strip.className = "rt-pclive"; strip.hidden = true; strip.setAttribute("role", "status");
+  const comp = document.querySelector(".st-composer") || document.querySelector("form"); if (comp) comp.parentNode.insertBefore(strip, comp);
+  function live(t) {
+    const on = !!(t && t.running && t.by), s = on && t.steps[t.steps.length - 1], w = s && (DID[s.action] || [s.action, s.action]);
+    strip.hidden = !on; if (!on) { strip.dataset.k = ""; return; }
+    const k = t.id + t.steps.length; if (strip.dataset.k === k) return; strip.dataset.k = k;
+    strip.innerHTML = `<span><b>${t.app === "Alter's browser" ? "Using Alter's browser" : "Using your apps"}</b> ${s ? `${E(w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])} ${E(String(s.control).slice(0, 90))}` : "Starting…"}</span>
+      <button type="button" class="rt-f__btn rt-pc__stop">Stop</button>`;
+  }
+  strip.addEventListener("click", async (e) => { if (e.target.closest("button")) try { draw(await api("/stop", {})); } catch (err) { say("warn", "Computer", err.message); } });
   function draw(d) {
+    live(d.task);
     const t = d.task, run = !!(t && t.running);
     $('[data-pc="start"]').disabled = run;
     $('[data-pc="stop"]').hidden = !run;
@@ -58,7 +70,7 @@
     const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
     const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
     drawn = now;
-    $("[data-pc-out]").innerHTML = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}</div><div>${E(t.goal)}</div>
+    $("[data-pc-out]").innerHTML = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}` : ""}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
       ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
@@ -67,7 +79,7 @@
     clearTimeout(timer);
     let run = false;
     try { const d = await api("/status"); draw(d); run = !!(d.task && d.task.running); } catch (e) { /* the host is restarting */ }
-    if (run || W.StrataSidebar.isOpen("computer")) timer = setTimeout(poll, run ? 1000 : 5000);
+    if (!document.hidden) timer = setTimeout(poll, run ? 1000 : W.StrataSidebar.isOpen("computer") ? 5000 : 2500);
   }
   // ---- accounts: the sites Alter may use. A password goes in here and never comes back out.
   let acc = null, acTimer = null, asking = "";
@@ -141,5 +153,7 @@
       draw(await api("/start", {hwnd, goal})); poll();
     } catch (err) { say("warn", "Computer", err.message); }
   }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+  poll();
   W.StrataComputer = {poll};
 })(window);

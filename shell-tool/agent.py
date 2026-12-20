@@ -109,6 +109,7 @@ class Session:
         self.plan_next = False        # M5: "Plan first" for the next message
         self.phase = ""               # what it is doing now, for the sidebar: waiting for the GPU, answering, running a tool...
         self.finished = 0
+        self.private = False          # has read the person's accounts or apps: stays on this PC from then on
 
     def path(self):
         return os.path.join(pdir(self.home), "sessions", self.id + ".json")
@@ -119,7 +120,7 @@ class Session:
                     "messages": self.messages, "entries": self.entries, "todos": self.todos, "mode": self.mode,
                     "changes": self.changes, "reads": self.reads, "notes": self.notes,
                     "parent": self.parent, "kind": self.kind, "owner": self.owner, "branch": self.branch, "home": self.home,
-                    "plan": self.plan, "plan_next": self.plan_next}
+                    "plan": self.plan, "plan_next": self.plan_next, "private": self.private}
         tmp = self.path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f)
@@ -135,6 +136,7 @@ class Session:
         s.parent, s.kind, s.owner, s.branch = d.get("parent"), d.get("kind"), d.get("owner"), d.get("branch")
         s.home = d.get("home") or root
         s.plan, s.plan_next = d.get("plan"), bool(d.get("plan_next"))
+        s.private = bool(d.get("private"))
         for e in s.entries:                          # a run cut off by a restart is not running any more
             if e.get("status") in ("running", "waiting", "streaming"):
                 e["status"] = "stopped"
@@ -152,6 +154,14 @@ class Session:
         with lock:
             self.rev += 1
             e.update(kw, rev=self.rev)
+
+
+def fcall(*a, session=None, **kw):
+    """Every request to a frontier model goes through here. Not from a session that has read the person's accounts or apps."""
+    s = sessions.get(session)
+    if s is not None and s.private:
+        raise F.Refused("this session has read your accounts or apps, so nothing of it is sent to a frontier model")
+    return F.call(*a, session=session, **kw)
 
 
 def get_session(sid, root=None):
@@ -525,6 +535,7 @@ def clone(url, name):
 
 def stop(s):
     s.stop = True
+    H.computer.cancel(f"code {s.id}")
     with lock:
         kids = [k for k in sessions.values() if k.parent == s.id and k.running]
     for k in kids:
@@ -573,6 +584,9 @@ TOOLS = [
     fn("read_output", "Read the latest output of a background job and whether it still runs.",
        {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
     fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
+    fn("use_browser", "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster. An address on localhost must be in the person's Accounts list (Computer panel) first.", {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
+    fn("use_apps", 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files, making an Excel file), use run_command instead.', {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
+    fn("computer_result", "Go on waiting for a use_browser or use_apps task that was still working.", {}, []),
     fn("delegate", "Hand a self-contained task to a helper agent with a fresh context; you get back only its final report. "
        "kind=explore: read-only search and reading (find where things are, how something works) - keeps long searches out of "
        "your context. kind=plan: read-only, designs an approach. kind=worker: makes changes and tests them in its own git "
@@ -588,6 +602,7 @@ TOOLS = [
 ]
 
 
+COMPUTER = {"use_browser", "use_apps", "computer_result"}        # only for the main session, not for helpers
 READ_ONLY = {"list_files", "read_file", "search_files", "update_todos"}
 
 
@@ -595,7 +610,7 @@ def tools_for(s):
     if s.kind in ("explore", "plan"):
         return [t for t in TOOLS if t["function"]["name"] in READ_ONLY - {"update_todos"}]
     if s.kind == "worker":                            # a helper does not delegate further
-        return [t for t in TOOLS if t["function"]["name"] not in ("delegate", "update_todos")]
+        return [t for t in TOOLS if t["function"]["name"] not in {"delegate", "update_todos"} | COMPUTER]
     return [t for t in TOOLS if s.mode != "plan" or t["function"]["name"] in READ_ONLY | {"delegate"}]
 
 
@@ -614,6 +629,7 @@ def system_prompt(s):
          "non-interactive flags. Servers and watchers go in the background (background: true).\n"
          "- Every command and every file change is shown to the user, who approves or denies it. If something is denied, do "
          "not retry it or work around it; say what you wanted to do and ask.\n"
+         "- use_browser and use_apps hand a whole task to a helper, for example to try out the running app on localhost, or when the user asks about one of their websites or apps.\n"
          "- Stay inside the project folder. Never delete files, rewrite git history, push, or install anything globally "
          "unless the user asked for it.\n"
          "- Be brief while working; at the end, say what you changed and how you checked it. Write GitHub Markdown "
@@ -701,7 +717,7 @@ def do_tool(s, name, args, call_id):
     """Run one tool call; returns (text for the model, ok)."""
     a = args if isinstance(args, dict) else {}
     s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
-               "delegate": "working with a helper", "read_file": "reading", "search_files": "searching",
+               "delegate": "working with a helper", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
                "list_files": "listing files"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
                                                                   if (a.get('path') or a.get('command') or a.get('title')) else "")
     root = s.root
@@ -775,6 +791,15 @@ def do_tool(s, name, args, call_id):
                 j["stopped"] = True
                 H.kill_tree(j["proc"].pid)
             return f"{j['id']} stopped.", True
+        if name in COMPUTER:
+            if s.kind or s.mode == "plan":
+                return "error: not available to helpers or in plan mode.", False
+            asked = "\n".join(m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str) and not m["content"].startswith("["))[-6000:]
+            text, err, private = H.computer.tool(name, args, "code", f"code {s.id}", asked)
+            if private and not s.private:
+                s.private = True
+                s.add(kind="note", text="This session has now read your accounts or apps, so nothing of it is sent to a frontier model any more. For frontier checks, start a new session.")
+            return text, not err
         if name == "delegate":
             return delegate(s, args)
         if name == "update_todos":
@@ -1426,6 +1451,8 @@ def claude_exe():
 def review(s, what, name):
     if not s:
         return 404, {"error": "no such session"}
+    if s.private:
+        return 400, {"error": "this session has read your accounts or apps, so it is not sent to Claude; start a new session for a review"}
     exe = claude_exe()
     if not exe:
         return 400, {"error": "the Claude Code CLI (claude) is not installed"}
@@ -1523,7 +1550,7 @@ def check_ready(s):
         st = F.settings()
     except Exception:      # noqa: BLE001
         return None
-    if st["level"] not in ("light", "full") or s.kind:
+    if st["level"] not in ("light", "full") or s.kind or s.private:
         return None
     if not F.project_settings(pdir(s.home))["allowed"]:
         return None
@@ -1676,7 +1703,7 @@ def final_check(s, fe, round_no, start_change, start_entry, previous=None, on_de
     s.phase = "frontier check" + (f", round {round_no}" if round_no > 1 else "")
     try:
         purpose = "final check" if round_no == 1 else f"re-check {round_no}"
-        r = F.call(purpose, pack, system=REVIEW_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+        r = fcall(purpose, pack, system=REVIEW_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
                    max_tokens=8000, json_mode=True, on_demand=on_demand, model=model, effort=F.effort_for(purpose, diff))
     except F.Refused as e:
         s.upd(fe, status="not_run", now=f"Not checked: {e}")
@@ -1926,7 +1953,7 @@ def maybe_rescue(s, rs, start_entry):
     fe_log(s, fe, "Strata", f"Judge: {model.split('/')[-1]} - {why}")
     s.phase = "asking the frontier model for a hint"
     try:
-        r = F.call("rescue", user, system=RESCUE_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+        r = fcall("rescue", user, system=RESCUE_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
                    max_tokens=5000, json_mode=True, model=model)
     except F.Refused as e:
         s.upd(fe, status="not_run", now=f"No hint: {e}")
@@ -1973,7 +2000,7 @@ def risk_advice(s, kind, detail, task):
     if not st or st["level"] != "full":
         return None
     try:
-        r = F.call("risk check", f"THE TASK:\n{task[:2000]}\n\nTHE ACTION ({kind}):\n{detail[:12000]}", system=RISK_SYSTEM,
+        r = fcall("risk check", f"THE TASK:\n{task[:2000]}\n\nTHE ACTION ({kind}):\n{detail[:12000]}", system=RISK_SYSTEM,
                    tier="checker", project=s.home, pdir=pdir(s.home), session=s.owner or s.id, max_tokens=300, json_mode=True)
         m = re.search(r"\{[\s\S]*\}", r["text"])
         d = json.loads(m.group(0) if m else r["text"])
@@ -2008,7 +2035,7 @@ PLAN_SYSTEM = (
 def plan_wanted(s, tri):
     if getattr(s, "plan_next", False):                # your click counts on any level but Off
         st = F.settings()
-        ready = st["level"] != "off" and F.project_settings(pdir(s.home))["allowed"] and \
+        ready = not s.private and st["level"] != "off" and F.project_settings(pdir(s.home))["allowed"] and \
             (st["provider"] == "claude_cli" or bool(F.K.get_key(st["provider"])))
         return (True, "you asked for a plan first") if ready else (False, "Plan first was on, but the frontier model is off, "
                                                                            "this project is not allowed, or no provider is ready")
@@ -2058,7 +2085,7 @@ def frontier_plan(s, task, start_entry):
     fe_log(s, fe, "Strata", f"Sending the task and context to {model}")
     s.phase = "frontier plan"
     try:
-        r = F.call("plan", pack, system=PLAN_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
+        r = fcall("plan", pack, system=PLAN_SYSTEM, tier="judge", project=s.home, pdir=pdir(s.home), session=s.id,
                    max_tokens=8000, json_mode=True, on_demand=getattr(s, "plan_next", False), model=model)
     except F.Refused as e:
         s.upd(fe, status="not_run", now=f"No plan: {e}")

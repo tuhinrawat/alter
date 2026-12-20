@@ -208,6 +208,24 @@ In the Computer panel, choose **Alter's browser** under "Start in" and write wha
 
 Tests: `test_accounts.py`, `test_web.py`, `test_browser.py`; `eval_web.py` measures the local model on a test site with known answers.
 
+## Asking from Chat and Code
+
+You do not have to open the Computer panel: ask in the Chat or Code box, for example "find anything I need to follow up on in Gmail"
+or "try the sign-up form of my app on localhost:3000".
+
+- **The model picks the tool:** the terminal for files, folders and Excel or Word files; web search for general questions;
+  `use_browser` for websites and your accounts; `use_apps` for Windows apps.
+- **Same cards, same rules** as in the Computer panel. A line above the message box shows what it is doing, with **Stop**. Stopping
+  the reply stops the task too.
+- **An account you did not mention asks first,** whatever its setting, because the model may have been talked into it by a page it read.
+- **Private things stay on this PC:** once a Code session has read your accounts or apps, nothing of it is sent to a frontier model any
+  more. A chat that has used them is not fact-checked by one. Start a new session or chat to get those checks back.
+- **Not covered by that:** web search. The model is told not to put private information in a search, but that is an instruction, not
+  a lock. Commands always show a card, so you can see what they contain.
+- One browser or app task runs at a time. Helpers and plan mode do not have these tools.
+
+`eval_tools.py` measures whether the model picks the right tool.
+
 ## Integrations and skills
 
 - **Catalog:** Context7, DeepWiki, Hugging Face, GitHub, Notion, Brave Search, folders on this PC, a memory graph,

@@ -722,6 +722,10 @@ def handle(method, path, one, body, pdir_of):
         fid = str(body.get("id") or "")
         if not re.fullmatch(r"[\w-]{4,80}", fid):
             return 400, {"error": "bad id"}
+        # The page says whether the chat has used the person's accounts or apps. Anything but a clear no, such as a page opened
+        # before this rule existed, is not sent.
+        if body.get("computer") is not False:
+            return 200, {"status": "not_run", "reason": "this chat has used your accounts or apps (or the page is an old one: refresh it), so it stays on this PC"}
         st = settings()
         click = bool(body.get("on_demand"))
         if not click and (not st.get("chat_checks") or st["level"] not in ("light", "full")):

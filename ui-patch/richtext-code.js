@@ -130,11 +130,12 @@
   const md = (t) => (typeof settings !== "undefined" && settings.math && W.StrataMath ? W.StrataMath.markdown(t, W.markdown) : W.markdown(t));
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], search_files: ["🔎", "Search"], edit_file: ["✏️", "Edit"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
-                update_todos: ["☑", "Task list"]};
+                update_todos: ["☑", "Task list"],
+                use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);
-    return a.path || a.command || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
+    return a.path || a.command || a.task || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
   }
   function draw(e) {
     let el = nodes.get(e.id);

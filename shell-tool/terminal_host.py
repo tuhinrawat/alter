@@ -471,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = [{"id": k, "command": v["command"], "cwd": v["cwd"], "description": v["description"],
                           "background": v["background"], "age_s": round(time.time() - v["created"]),
                           "kind": v.get("kind", "command"), "diff": v.get("diff"), "path": v.get("path"),
-                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal"), "steps": v.get("steps"), "app": v.get("app")}
+                          "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal"), "steps": v.get("steps"), "app": v.get("app"), "by": v.get("by")}
                          for k, v in pending.items() if v["decision"] is None]
             return self._reply(200, {"pending": items, "timeout_s": APPROVAL_TIMEOUT_S})
         if u.path == "/terminal":
@@ -536,6 +536,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/run":
             text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
             return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/computer-tool":                   # the chat's use_browser, use_apps and computer_result
+            heard = computer.said["text"] if time.time() - computer.said["at"] < 3600 else ""
+            text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
+            return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/read":
             text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))
             return self._reply(200, {"text": text, "isError": err})
@@ -549,6 +553,7 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"{job['id']} stopped by the model")
             return self._reply(200, {"text": f"{job['id']} stopped.", "isError": False})
         if u.path == "/cancel":
+            computer.cancel(f"chat {body.get('call_id')}")
             with lock:
                 aid = by_call.get(body.get("call_id"))
                 if aid in pending and pending[aid]["decision"] is None:
@@ -561,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
 def idle_watch():
     while True:
         time.sleep(60)
-        busy = pending or any(j["proc"].poll() is None for j in jobs.values()) or session.run_lock.locked()
+        busy = pending or computer.busy() or any(j["proc"].poll() is None for j in jobs.values()) or session.run_lock.locked()
         if not busy and time.time() - last_used > IDLE_EXIT_S:
             log("idle for a long time: exiting")
             try:
