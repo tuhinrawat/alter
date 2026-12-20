@@ -324,7 +324,7 @@ class ComputerTest(unittest.TestCase):
         self.answer(self.card(), "allow")
         self.until(lambda: got)
         text, failed, private = got[0]
-        self.assertTrue(text.startswith("DONE, and checked"), text)
+        self.assertTrue(text.startswith("PRIVATE. DONE, and checked"), text)
         self.assertIn("RESULT: saved", text)
         self.assertEqual((failed, private), (False, True))
         self.assertNotIn("asked", C.status()["task"])
@@ -339,7 +339,7 @@ class ComputerTest(unittest.TestCase):
         C.cancel("chat 7")
         self.until(lambda: got)
         self.assertEqual((C.helper.reads, H.pending, C.task["running"]), (set(), {}, False))
-        self.assertTrue(got[0][0].startswith("NOT DONE"))
+        self.assertIn("NOT DONE", got[0][0])
 
     def test_a_long_task_is_waited_for_again(self):
         self.model(call("use_windows", windows=["w1"], why="w"))
@@ -371,7 +371,7 @@ class ComputerTest(unittest.TestCase):
         self.addCleanup(lambda: (setattr(H, "computer", real[0]), setattr(G.F, "call", real[1]), G.sessions.pop(s.id)))
         G.F.call = lambda *a, **k: sent.append(1)
         heard = []
-        H.computer = type("X", (), {"tool": staticmethod(lambda name, args, by, call_id, asked: heard.append((by, asked)) or ("INFY 10", False, True)), "cancel": staticmethod(lambda c: None)})
+        H.computer = type("X", (), {"tool": staticmethod(lambda name, args, by, call_id, asked, tainted=None: heard.append((by, asked)) or ("INFY 10", False, True)), "cancel": staticmethod(lambda c: None)})
         G.fcall("plan", "x", session=s.id)
         self.assertEqual(sent, [1])
         self.assertEqual(G.do_tool(s, "use_browser", {"task": "t"}, "1"), ("INFY 10", True))

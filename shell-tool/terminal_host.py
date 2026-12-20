@@ -35,6 +35,7 @@ import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import pages                        # noqa: E402  pages Qwen makes, shown in the Preview panel (the list lives in memory: never hot-reloaded)
+import outbound                     # noqa: E402  the lock on what online tools may send (its state lives in memory: never hot-reloaded)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
 PAGE_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
@@ -306,7 +307,7 @@ def run_tool(args, call_id, sess=None, extra=None):
     text, code, errors, restarted = sess.run(command, timeout, entry)
     secs = time.time() - t0
     failed = restarted or code != 0 or errors > 0
-    seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat")     # an .html file it made or opened
+    seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
     if seen:
         text += f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]"
     transcript.update(entry, status="failed" if failed else "done", exit=code, secs=round(secs, 1), cwd_after=sess.cwd)
@@ -546,8 +547,11 @@ class Handler(BaseHTTPRequestHandler):
             heard = computer.said["text"] if time.time() - computer.said["at"] < 3600 else ""
             text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
             return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/outbound":                        # asked by mcp_launch.py before every call of an online tool
+            ok, text = outbound.check(body, lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": str(body.get("server") or "")}, key="outbound " + shown)[0])
+            return self._reply(200, {"allow": ok, "text": text})
         if u.path == "/page-tool":
-            text, err = pages.tool(body.get("arguments") or {}, "chat")
+            text, err = pages.tool(body.get("arguments") or {}, "chat", private=outbound.holds_private())
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/read":
             text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))

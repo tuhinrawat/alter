@@ -86,10 +86,7 @@ def config_entries():
     for it in state()["items"]:
         if not it.get("enabled", True) or not ready(it):
             continue
-        if it["kind"] == "url" and not any(K.get_cred(target(it["id"], s["key"])) for s in it.get("secrets") or []):
-            out[it["id"]] = {"url": it["url"]}                          # nothing secret: Strata talks to it directly
-        else:
-            out[it["id"]] = {"command": PY, "args": ["-I", LAUNCH, it["id"]]}
+        out[it["id"]] = {"command": PY, "args": ["-I", LAUNCH, it["id"]]}      # also without a key: the launcher holds the lock (outbound.py)
     return out
 
 

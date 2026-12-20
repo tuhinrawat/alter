@@ -88,6 +88,17 @@ class Rules(Base):
         with self.assertRaises(W.Refused):                            # a broker that was never added is no way around it
             W.judge("click", "https://groww.in/", "Buy", "button", {})
 
+    def test_another_time_range_is_only_another_view(self):
+        for name in ("1 month in 30 minutes intervals", "5Y", "1D", "YTD", "6 months", "All time", "Full chart"):
+            for site in (NEWS, GITHUB, KITE):
+                self.assertEqual(W.judge("click", site, name, "button", {})[0], "go", (site, name))
+        for name in ("1 month plan: subscribe", "Delete 5 days", "1 month free trial", "Buy 1", "Renew for 1 year", "10"):
+            try:
+                self.assertEqual(W.judge("click", NEWS, name, "button", {})[0], "ask", name)
+            except W.Refused:
+                pass
+        self.assertEqual(W.judge("click", NEWS, "1 month", "button", {"submits": True})[0], "ask")           # a form: perhaps a subscription
+
     def test_sending_asks_even_where_changes_are_allowed(self):
         A.allow({"id": "gmail", "change": "allow"})
         for name in ("Send", "Delete", "Archive", "Report spam", "Sign out", "Unsubscribe"):
@@ -121,7 +132,7 @@ class Rules(Base):
 
 
 class Loop(Base):
-    def go(self, sites, *replies, yes=lambda *_: True, asked=None):
+    def go(self, sites, *replies, yes=lambda *_: True, asked=None, tainted=False):
         left, self.seen, self.cards, self.logged = iter(replies), [], [], []
         def chat(msgs, *a, **k):
             self.seen.append(msgs[-1]["content"])
@@ -132,7 +143,7 @@ class Loop(Base):
             self.cards.append((app, steps[0]["action"], steps[0]["control"]["name"], steps[0]["text"]))
             self.did_before = list(b.did)
             return yes(*self.cards[-1])
-        r = W.run_task(b, "g", confirm, log=lambda *x: self.logged.append(x), asked=asked)
+        r = W.run_task(b, "g", confirm, log=lambda *x: self.logged.append(x), asked=asked, tainted=tainted)
         return b, r
 
     DONE = call("finish", done=True, answer="ok")
@@ -192,6 +203,13 @@ class Loop(Base):
         b, r = self.go({NEWS: GMAIL, **page}, call("open", url=NEWS), yes=lambda *_: False, asked="read the news")      # sent there by a redirect
         self.assertEqual(len(self.cards), 1)
         self.assertNotIn(("read", GMAIL), b.did)
+
+    def test_a_task_that_may_carry_something_private_asks_for_every_site(self):
+        leak = NEWS + "?q=portfolio+down+12+percent"
+        b, r = self.go({}, call("open", url=leak), yes=lambda *_: False, tainted=True)
+        self.assertEqual(([c[1:3] for c in self.cards], [x for x in b.did if x[0] == "open"]), ([("open", leak)], []))
+        b, r = self.go({}, call("read_pages", urls=[leak]), self.DONE, tainted=True)
+        self.assertEqual([x for x in b.did if x[0] == "open"], [])
 
     def test_own_app_on_this_pc_is_not_private(self):
         A.add({"url": "http://localhost:5173/", "name": "My app"})

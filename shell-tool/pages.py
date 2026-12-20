@@ -28,7 +28,7 @@ def slug(t):
     return re.sub(r"[^a-z0-9]+", "-", str(t).lower()).strip("-")[:50] or "page"
 
 
-def show(path, title="", device="", by="chat"):
+def show(path, title="", device="", by="chat", private=False):
     """Puts an .html file in the panel; the same file keeps its address. -> its entry"""
     full = os.path.realpath(path)
     if os.path.splitext(full)[1].lower() not in (".html", ".htm") or not os.path.isfile(full):
@@ -39,7 +39,7 @@ def show(path, title="", device="", by="chat"):
             shown.remove(e)
         else:
             e = {"id": secrets.token_urlsafe(12), "path": full}
-        e.update(title=(title or e.get("title") or os.path.splitext(os.path.basename(full))[0])[:80], device=device if device in ("phone", "desktop") else e.get("device") or guess(full), by=by, at=time.time())
+        e.update(title=(title or e.get("title") or os.path.splitext(os.path.basename(full))[0])[:80], device=device if device in ("phone", "desktop") else e.get("device") or guess(full), by=by, at=time.time(), private=bool(private or e.get("private")))
         shown.insert(0, e)
         del shown[40:]
     return e
@@ -71,7 +71,7 @@ def save(title, html):
     return path
 
 
-def tool(args, by="chat", resolve=None):
+def tool(args, by="chat", resolve=None, private=False):
     """-> (text for the model, failed)"""
     title, html, path = str(args.get("title") or "").strip(), args.get("html"), str(args.get("path") or "").strip()
     try:
@@ -85,7 +85,7 @@ def tool(args, by="chat", resolve=None):
             path = resolve(path) if resolve else path
         else:
             return "error: give html (a complete page) or the path of an .html file", True
-        e = show(path, title, str(args.get("device") or ""), by)
+        e = show(path, title, str(args.get("device") or ""), by, private)
     except (ValueError, OSError) as ex:
         return f"error: {ex}", True
     return (f"Shown live in the Preview panel next to the chat ({e['device']} size) and saved as {e['path']}. The person sees it now: do not open it in a browser or repeat its code. "
@@ -95,7 +95,7 @@ def tool(args, by="chat", resolve=None):
 HTML_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"'<>|*?\r\n]+?\.html?)["']|([A-Za-z]:[\\/][^\s"'<>|*?]+?\.html?)\b""", re.I)
 
 
-def noticed(text, since, by="chat"):
+def noticed(text, since, by="chat", private=False):
     """Shows .html files named in a command or its output that were written since then, or that the command opens."""
     found = []
     for m in HTML_PATH.finditer(text[:400000]):
@@ -108,7 +108,7 @@ def noticed(text, since, by="chat"):
             continue
     for p in found[:3]:
         try:
-            show(p, by=by)
+            show(p, by=by, private=private)
         except ValueError:
             pass
     return found[:3]
@@ -152,7 +152,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         # styles, fonts, pictures and libraries from the web are fine; reading other addresses or sending forms is not
-        self.send_header("Content-Security-Policy", "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; object-src 'none'; "
+        # a page from a chat that has read something private gets nothing from the web: an address can carry what was read
+        web = "" if e.get("private") else "https: "
+        self.send_header("Content-Security-Policy", f"default-src 'self' {web}data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; object-src 'none'; "
                                                     "frame-ancestors http://127.0.0.1:8080 http://localhost:8080 'self'")
         self.end_headers()
         self.wfile.write(data)

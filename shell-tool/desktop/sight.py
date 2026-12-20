@@ -21,7 +21,7 @@ def ask(png, text, max_tokens=1500):
 
 
 def read(png, question):
-    return ask(png, f"{question}\n\nGive exact labels, numbers and units where they can be read. When a value is read off a line, a bar or an axis, say that it is an estimate. "
+    return ask(png, f"{question}\n\nGive exact labels, numbers and units where they can be read. For a chart, keep the labels on its axis apart from how high and low the line or candles themselves go; the first and last label are not the highest and lowest value. Whatever is read off by eye is only rough: say so. "
                     "If something is cut off, too small or not there, say so instead of guessing. Name things by their label and look, never by pixel positions.")[:6000]
 
 

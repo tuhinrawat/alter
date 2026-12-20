@@ -679,7 +679,7 @@ def record_change(s, ch):
     s.last_change = cid
     if ch["full"].lower().endswith((".html", ".htm")) and not s.kind:
         try:
-            H.pages.show(ch["full"], by="code")                       # live in the Preview panel, and again after every edit
+            H.pages.show(ch["full"], by="code", private=s.private)                       # live in the Preview panel, and again after every edit
         except (ValueError, OSError):
             pass
     return msg
@@ -801,10 +801,10 @@ def do_tool(s, name, args, call_id):
             if s.kind or s.mode == "plan":
                 return "error: not available to helpers or in plan mode.", False
             if name == "show_page":
-                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p))
+                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private)
                 return text, not err
             asked = "\n".join(m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str) and not m["content"].startswith("["))[-6000:]
-            text, err, private = H.computer.tool(name, args, "code", f"code {s.id}", asked)
+            text, err, private = H.computer.tool(name, args, "code", f"code {s.id}", asked, tainted=s.private)
             if private and not s.private:
                 s.private = True
                 s.add(kind="note", text="This session has now read your accounts or apps, so nothing of it is sent to a frontier model any more. For frontier checks, start a new session.")

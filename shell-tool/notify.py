@@ -61,7 +61,7 @@ def watch(get_pending, agent_mod, log=print):
                 if v.get("decision") is None and pid not in seen_appr:
                     seen_appr.add(pid)
                     if not first:
-                        what = {"edit": "change a file", "write": "change a file", "desktop": "use an app"}.get(v.get("kind"), "run a command")
+                        what = {"edit": "change a file", "write": "change a file", "desktop": "use an app", "outbound": "send something to the internet"}.get(v.get("kind"), "run a command")
                         detail = v.get("path") or v.get("command") or v.get("description") or ""
                         emit("approval", f"Qwen wants to {what}", str(detail).strip().replace("\n", " "), "approval-" + pid, sticky=True)
             for s in list(getattr(agent_mod, "sessions", {}).values()):

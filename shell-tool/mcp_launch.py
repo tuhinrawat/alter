@@ -7,6 +7,8 @@ the integration's secrets from Windows Credential Manager ("Strata/integration/<
   - starts a local server (npx package or a command) with those secrets in its environment, wired to Strata's stdin/stdout,
     inside a Windows job object so the server ends when Strata ends this launcher (a model switch), or
   - bridges Strata's stdio to a remote server (Streamable HTTP), adding the secret headers (e.g. Authorization) itself.
+Either way every call of an online tool is first put to outbound.py in Alter's host: a chat that has read something private may not
+send it on without the person's yes. When the host cannot be asked, the call is not made.
 Standard library only.
 """
 import ctypes
@@ -22,6 +24,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import frontier_keys as K   # noqa: E402
+import shell_mcp as HOST    # noqa: E402  the same line to the host as the terminal tool has
 
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
@@ -57,6 +60,47 @@ def secrets(it):
         elif not s.get("optional"):
             fail(f"{it['name']}: the {s.get('label', s['key'])} is not set (Integrations panel)")
     return out
+
+
+# ------------------------------------------------------------------ the lock
+OFFLINE = {"@modelcontextprotocol/server-memory", "@modelcontextprotocol/server-sequential-thinking", "@modelcontextprotocol/server-filesystem"}      # these never go online
+
+
+def guard(name, msg):
+    """-> None when a message may go on to the server, or the answer to give instead."""
+    p = msg.get("params") or {}
+    if msg.get("method") == "tools/call":
+        tool, args = p.get("name"), p.get("arguments") or {}
+    elif msg.get("method") in ("resources/read", "prompts/get"):
+        tool, args = msg["method"], {"uri": p.get("uri"), "name": p.get("name"), "arguments": p.get("arguments")}
+    else:
+        return None
+    r = HOST.call("/outbound", {"server": name, "tool": tool, "arguments": args, "call_id": f"{name} {msg.get('id')}"}, timeout=330)
+    if r.get("allow") is True:
+        return None
+    text = str(r.get("text") or "not sent: Alter could not check it")
+    return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"content": [{"type": "text", "text": f"error: {text}"}], "isError": True}} if msg.get("method") == "tools/call" else \
+        {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32000, "message": text}}
+
+
+def pump(lines, forward, name, answer, guarded=True):
+    """Passes Strata's messages on, in order; only a call that has to be asked about waits, and nothing waits for it."""
+    def one(msg):
+        no = guard(name, msg)
+        answer(no) if no else forward(msg)
+    for line in lines:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if guarded and isinstance(msg, dict) and msg.get("method") in ("tools/call", "resources/read", "prompts/get"):
+            threading.Thread(target=one, args=(msg,), daemon=True).start()
+            continue
+        if guarded and isinstance(msg, dict) and msg.get("method") == "notifications/cancelled":
+            threading.Thread(target=HOST.call, args=("/cancel", {"call_id": f"{name} {(msg.get('params') or {}).get('requestId')}"}, 10), daemon=True).start()
+        if guarded and not isinstance(msg, dict):                        # a batch would pass unchecked
+            continue
+        forward(msg)
 
 
 # ------------------------------------------------------------------ local servers
@@ -109,8 +153,26 @@ def run_local(it, sec):
     for d in fixed.values():
         if d.startswith(ROOT):
             os.makedirs(os.path.dirname(d), exist_ok=True)
-    proc = subprocess.Popen(cmd, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env=env, cwd=it.get("cwd") or None)
-    job = kill_with_me(proc)      # noqa: F841 - kept open for the child's lifetime
+    if it.get("package") in OFFLINE:
+        proc = subprocess.Popen(cmd, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env=env, cwd=it.get("cwd") or None)
+        job = kill_with_me(proc)      # noqa: F841 - kept open for the child's lifetime
+        sys.exit(proc.wait())
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=sys.stdout, stderr=sys.stderr, env=env, cwd=it.get("cwd") or None)
+    job = kill_with_me(proc)      # noqa: F841
+    into = threading.Lock()
+
+    def forward(msg):
+        with into:
+            proc.stdin.write((json.dumps(msg, ensure_ascii=True) + "\n").encode())
+            proc.stdin.flush()
+
+    def feed():
+        try:
+            pump(sys.stdin, forward, it["id"], send)
+            proc.stdin.close()
+        except OSError:
+            pass
+    threading.Thread(target=feed, daemon=True).start()
     sys.exit(proc.wait())
 
 
@@ -123,7 +185,7 @@ def send(obj):
 
 class Bridge:
     def __init__(self, it, sec):
-        self.url = it["url"]
+        self.url, self.name = it["url"], it["id"]
         self.headers = {}
         for s in it.get("secrets") or []:
             if s["key"] in sec and s.get("header"):
@@ -132,7 +194,7 @@ class Bridge:
         self.protocol = None
 
     def post(self, msg):
-        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **self.headers}
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": "alter-mcp/1.0", **self.headers}
         if self.session:
             h["Mcp-Session-Id"] = self.session
         if self.protocol:
@@ -185,21 +247,19 @@ class Bridge:
             send(m)
 
     def run(self):
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
+        def forward(msg):
             if msg.get("method") == "initialize":
                 self.post(msg)                     # first, alone: it sets the session
             else:
                 threading.Thread(target=self.post, args=(msg,), daemon=True).start()
+        pump(sys.stdin, forward, self.name, send)
 
 
 def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    if len(sys.argv) == 4 and sys.argv[1] == "--url":                    # a built-in one: name and address
+        Bridge({"id": sys.argv[2], "url": sys.argv[3]}, {}).run()
+        return
     if len(sys.argv) != 2:
         fail("usage: mcp_launch.py <integration id>")
     it = entry(sys.argv[1])

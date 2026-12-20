@@ -206,8 +206,8 @@ In the Computer panel, choose **Alter's browser** under "Start in" and write wha
 - **Never:** password, code and card fields, downloads, pages on your home network, and Alter's own pages. Questions a page pops up
   are answered with no.
 - **Sign out and forget** deletes the account, its password and its sign-in. "When Alter used your accounts" lists every use.
-- **Charts and pictures:** every drawing on a page is listed; the model looks at the whole drawing, enlarged. Values read off a chart
-  are estimates, and it says so. On money sites drawings are only looked at, never clicked.
+- **Charts and pictures:** every drawing on a page is listed; the model looks at the whole drawing, enlarged. It is good at the shape
+  (trend, turning points); values read by eye are only rough, so for exact figures it uses the numbers printed on the page. On money sites drawings are only looked at, never clicked.
 - **Long jobs:** up to 200 steps, many pages read in one step, and older pages dropped from memory so it stays fast. The final check
   gets every page that was read.
 - **Limits:** some sites may not like an automated browser or may ask you to sign in again. Alter does not try to get around that.
@@ -233,8 +233,11 @@ or "try the sign-up form of my app on localhost:3000".
 - **An account you did not mention asks first,** whatever its setting, because the model may have been talked into it by a page it read.
 - **Private things stay on this PC:** once a Code session has read your accounts or apps, nothing of it is sent to a frontier model any
   more. A chat that has used them is not fact-checked by one. Start a new session or chat to get those checks back.
-- **Not covered by that:** web search. The model is told not to put private information in a search, but that is an instruction, not
-  a lock. Commands always show a card, so you can see what they contain.
+- **The lock on going online:** web search and every online connector ask Alter's host before anything is sent. Once a chat has read
+  one of your accounts or apps, a search goes through only if it says nothing beyond your own words; otherwise a card shows the exact
+  text, with Send or Deny. Exact figures, addresses and codes read from an account stay locked in later chats too, until Alter's
+  host restarts. If it is not known what a chat has seen, it counts as private. Pages made in such a chat load nothing from the web.
+  Commands always show a card, so you can see what they contain.
 - One browser or app task runs at a time. Helpers and plan mode do not have these tools.
 
 One answer may use tools up to 60 times, so a job can go from research to a finished file.

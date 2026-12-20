@@ -49,7 +49,7 @@
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({text: out.filter((m) => m.role === "user").slice(-3).map((m) => text(m.content)).join("\n")})}).catch(() => {});
+          body: JSON.stringify({private: holdsPrivate(), text: out.filter((m) => m.role === "user").slice(-3).map((m) => text(m.content)).join("\n")})}).catch(() => {});
       }
       // In a long chat the note at the top is far away, and a model sticks to what it said earlier ("I have no terminal",
       // written before the terminal was added). Say what is available now next to the latest question. Only the request
@@ -75,6 +75,11 @@
     "carry over between commands; long tasks can run with background: true and be checked with read_output). The user sees each command " +
     "and approves or denies it before it runs, so use it when a command answers the question better than guessing, explain why in " +
     "its description, prefer read-only commands, and never claim you have no terminal access.";
+  // Does this chat hold something from the person's accounts or apps? Their tools say so in their first words; anything else they say counts as yes.
+  function holdsPrivate() {
+    if (typeof messages === "undefined") return true;
+    return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|error:)/.test(String(t.result))));
+  }
   const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
     "Do not write the file with a command, open a browser, or paste the code into the chat.";
   const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: files, folders, Excel or Word files and anything on the PC that a " +

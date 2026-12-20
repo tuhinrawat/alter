@@ -27,7 +27,8 @@ SHELL = AP.HOST
 STRATA = AP.STRATA_HOME
 LOG = os.path.join(HERE, "turbo.log")
 VRAM_RESERVE_MIB = "2048"
-MCP = {"exa": {"url": "https://mcp.exa.ai/mcp"},
+# web search goes through mcp_launch.py, which asks outbound.py before anything is sent
+MCP = {"exa": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "mcp_launch.py"), "--url", "exa", "https://mcp.exa.ai/mcp"]},
        "shell": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "shell_mcp.py")]}}
 MCP_TIMEOUT = 660
 MCP_ROUNDS = 60             # how often one chat answer may use tools (Strata's own default is 8): a long job needs many

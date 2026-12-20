@@ -61,6 +61,15 @@ class PagesTest(unittest.TestCase):
         self.assertGreater(q["at"], p["at"])
         self.assertEqual(sorted(os.listdir(P.DIR)), ["chat-app.html", "chat-app.v1.html"])
 
+    def test_a_page_from_a_private_chat_gets_nothing_from_the_web(self):
+        for private, web in ((False, True), (True, False)):
+            P.shown.clear()
+            P.tool({"title": "x", "html": HTML}, private=private)
+            csp = self.get(P.listing()[0]["url"].split(str(P.PORT), 1)[1])[2]["Content-Security-Policy"].split(";")[0]
+            self.assertEqual("https:" in csp, web)
+        P.tool({"title": "x", "html": HTML}, private=False)           # once private, the same page stays so
+        self.assertNotIn("https:", self.get(P.listing()[0]["url"].split(str(P.PORT), 1)[1])[2]["Content-Security-Policy"].split(";")[0])
+
     def test_bad_calls(self):
         for a in ({}, {"title": "x"}, {"title": "x", "html": "just text"}, {"title": "x", "path": os.path.join(self.dir, "notes.txt")}, {"title": "x", "path": "C:\\no\\such.html"}):
             self.assertTrue(P.tool(a)[1], a)
