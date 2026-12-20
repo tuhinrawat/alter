@@ -252,6 +252,13 @@ checked and opened.
 
 `test_reports.py` (with `--office`, in the real programs) checks the files; `eval_reports.py` checks what the model asks for.
 
+## Apps that are web pages inside, and signing in
+
+- Some Windows apps, such as WhatsApp, are a frame around a web page. Alter reads that page's own buttons, fields and lists too, so it does
+  not have to work from pictures. Only a page that the app itself started and that lies inside its window is read.
+- **Sign in** can be pressed for several accounts in a row: each opens as a tab in one window. **Done, close it** closes that window, and
+  Alter can use its browser again.
+
 ## Asking from Chat and Code
 
 You do not have to open the Computer panel: ask in the Chat or Code box, for example "find anything I need to follow up on in Gmail"

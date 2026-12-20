@@ -418,6 +418,50 @@ class OnlineCommands(unittest.TestCase):
             self.assertTrue(seen[-1].endswith("what it does"))
 
 
+class SignInWindow(unittest.TestCase):
+    class P:
+        def __init__(self, over=False):
+            self.over = over
+
+        def poll(self):
+            return 0 if self.over else None
+
+    def setUp(self):
+        self.opened, self.marked, self.closed = [], [], []
+        first, real = self.P(), (C.B.sign_in, C.B.ask_to_close, C.A.load, C.A.find, C.A.local_pairs, C.A.signed_in, C.A.overview, C.signing)
+        self.first = first
+
+        def restore():
+            first.over = True
+            C.B.sign_in, C.B.ask_to_close, C.A.load, C.A.find, C.A.local_pairs, C.A.signed_in, C.A.overview, C.signing = real
+        self.addCleanup(restore)
+
+        def sign_in(url, local):
+            self.opened.append(url)
+            return first if len(self.opened) == 1 else self.P(over=True)      # a second start hands the site to the open window and ends
+        C.B.sign_in, C.B.ask_to_close = sign_in, lambda p: (self.closed.append(p), setattr(p, "over", True))
+        C.A.load, C.A.find, C.A.local_pairs = dict, lambda d, i: {"id": i, "url": f"https://{i}.test/"}, lambda: ()
+        C.A.signed_in, C.A.overview, C.signing = self.marked.append, lambda: {"accounts": []}, []
+
+    def post(self, p, **body):
+        return C.accounts("POST", p, body)[1]
+
+    def test_another_site_opens_while_the_window_is_open(self):
+        self.assertEqual(self.post("/signin", id="gmail")["signing_all"], ["gmail"])
+        d = self.post("/signin", id="kite")
+        self.assertEqual((d["signing"], d["signing_all"], self.opened), ("gmail", ["gmail", "kite"], ["https://gmail.test/", "https://kite.test/"]))
+        self.assertEqual(C.start({"goal": "x", "hwnd": "browser"})[0], 409)                   # Alter's own use still waits for it
+        with self.assertRaises(C.A.AccountError):
+            C.browser_free()
+        self.post("/signin-done")
+        self.assertEqual(self.closed, [self.first])
+        self.assertEqual(C.accounts("GET", "", {})[1]["signing_all"], [])
+        end = time.monotonic() + 5
+        while len(self.marked) < 2 and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertEqual(self.marked, ["gmail", "kite"])                                       # both were signed in to in that window
+
+
 if __name__ == "__main__":
     threading.excepthook = lambda a: sys.stderr.write(f"thread error: {a.exc_value!r}\n")
     unittest.main(verbosity=2)

@@ -20,7 +20,7 @@ from desktop import web as W
 H = None                                   # terminal_host, set by init()
 helper = D.Helper()
 lock = threading.Lock()
-signing = None                             # (account id, process) while the person's sign-in window is open
+signing = []                               # [(account id, process)] while the person's sign-in window is open; one window, a tab for each site
 task, history = None, []                   # the running or last task; earlier ones, newest first (this run of the host)
 
 
@@ -85,7 +85,7 @@ def start(body, by=None, asked=None, call=None, tainted=False):
     win = {"hwnd": None, "app": "", "title": ""}                 # no window picked: the model asks for the ones it needs
     if body.get("hwnd") == "browser":
         if signing_in():
-            return 409, {"error": "close the sign-in window first; Alter's browser can only be open once"}
+            return 409, {"error": OPEN}
         win = {"hwnd": "browser", "app": "Alter's browser", "title": ""}
     elif body.get("hwnd"):
         win = next((w for w in helper.ask("windows", timeout=60)["windows"] if w["hwnd"] == body["hwnd"]), None)
@@ -195,13 +195,21 @@ def status():
 
 
 # ------------------------------------------------------------------ accounts
+def signing_all():
+    """The accounts whose sign-in window is open. It is one window, so all of them count until it is closed."""
+    return signing_ids(signing) if any(p.poll() is None for _, p in signing) else []
+
+
 def signing_in():
-    return signing[0] if signing and signing[1].poll() is None else None
+    return next(iter(signing_all()), None)
 
 
-def browser_free():
-    if signing_in():
-        raise A.AccountError("close the sign-in window first; Alter's browser can only be open once")
+OPEN = "the sign-in window is still open, and Alter's browser can only be open once. Close it, or press Done in Computer > Accounts"
+
+
+def browser_free(window=True):
+    if window and signing_in():
+        raise A.AccountError(OPEN)
     if task and task["running"] and task["app"] == "Alter's browser":
         raise A.AccountError("a browser task is running; stop it first")
 
@@ -210,17 +218,31 @@ def sign_in(aid):
     """Opens the plain window for the person. Alter has no connection to it and does not see what is typed."""
     global signing
     with lock:
-        browser_free()
+        browser_free(window=False)
         a = A.find(A.load(), aid)
+        first = not signing_in()
         p = B.sign_in(a["url"], A.local_pairs())
-        signing = (aid, p)
+        signing = [(aid, p)] if first else [*signing, (aid, p)]
     def wait():
-        p.wait()
-        try:
-            A.signed_in(aid)
-        except A.AccountError:
-            pass                                              # removed meanwhile
-    threading.Thread(target=wait, daemon=True).start()
+        while any(q.poll() is None for _, q in signing):
+            time.sleep(0.3)
+        for x in signing_ids(signing):
+            try:
+                A.signed_in(x)
+            except A.AccountError:
+                pass                                          # removed meanwhile
+    if first:
+        threading.Thread(target=wait, daemon=True).start()
+
+
+def signing_ids(rows):
+    return list(dict.fromkeys(a for a, _ in rows))
+
+
+def close_sign_in():
+    for _, p in list(signing):
+        if p.poll() is None:
+            B.ask_to_close(p)
 
 
 def forget(aid):
@@ -245,7 +267,7 @@ def forget(aid):
 
 def accounts(method, p, body):
     if method == "GET" and p == "":
-        return 200, {**A.overview(), "signing": signing_in()}
+        return 200, {**A.overview(), "signing": signing_in(), "signing_all": signing_all()}
     if method != "POST":
         return 404, {"error": "not found"}
     extra = {}
@@ -259,11 +281,13 @@ def accounts(method, p, body):
         A.drop_password(body.get("id"))
     elif p == "/signin":
         sign_in(body.get("id"))
+    elif p == "/signin-done":
+        close_sign_in()
     elif p == "/forget":
         extra["note"] = forget(body.get("id"))
     else:
         return 404, {"error": "not found"}
-    return 200, {**A.overview(), "signing": signing_in(), **extra}
+    return 200, {**A.overview(), "signing": signing_in(), "signing_all": signing_all(), **extra}
 
 
 def handle(method, path, q, body):

@@ -91,12 +91,12 @@
     <div class="rt-ac__set"><label>Read <select class="rt-f__sel" data-ac-set="read" data-id="${E(a.id)}">${opts(a.read, [["allow", "Always"], ["ask", "Ask first"]])}</select></label>
       ${a.kind === "money" ? "" : `<label>Make changes <select class="rt-f__sel" data-ac-set="change" data-id="${E(a.id)}">${opts(a.change, [["ask", "Ask each time"], ["allow", "Allow"], ["never", "Never"]])}</select></label>`}</div>
     ${KIND[a.kind] ? `<small>${KIND[a.kind]}</small>` : a.change === "allow" ? `<small>Sending, posting, paying and deleting still ask every time.</small>` : ""}
-    <small>${acc.signing === a.id ? "The sign-in window is open on your PC. Sign in there, then close it." : a.signed_in ? `Sign-in window last used ${day(a.signed_in)}` : "Not signed in yet"}${a.used ? ` · used by Alter ${day(a.used)}` : ""}${a.password ? " · password saved" : ""}</small>
+    <small>${(acc.signing_all || []).includes(a.id) ? "Open in the sign-in window now." : a.signed_in ? `Sign-in window last used ${day(a.signed_in)}` : "Not signed in yet"}${a.used ? ` · used by Alter ${day(a.used)}` : ""}${a.password ? " · password saved" : ""}</small>
     ${asking === a.id ? `<form class="rt-ac__pw" data-id="${E(a.id)}"><input class="st-input" name="user" placeholder="User name or email" autocomplete="off" required>
       <input class="st-input" name="password" type="password" placeholder="Password" autocomplete="new-password" required>
       <small>Kept in Windows Credential Manager and filled in only on ${E(a.url.split("/")[2])}. Qwen never sees it. Codes sent to your phone stay with you.</small>
       <div class="rt-pv__acts"><button class="rt-f__btn rt-f__btn--main">Save password</button><button type="button" class="rt-f__btn" data-ac-do="cancel">Cancel</button></div></form>` : `<div class="rt-pv__acts">
-      <button type="button" class="rt-f__btn" data-ac-do="signin" data-id="${E(a.id)}"${acc.signing ? " disabled" : ""}>Sign in</button>
+      <button type="button" class="rt-f__btn" data-ac-do="signin" data-id="${E(a.id)}">Sign in</button>
       ${!a.can_save_password ? "" : a.password ? `<button type="button" class="rt-f__btn" data-ac-do="drop-password" data-id="${E(a.id)}">Delete password</button>`
         : `<button type="button" class="rt-f__btn" data-ac-do="ask" data-id="${E(a.id)}">Save a password</button>`}
       <button type="button" class="rt-f__btn" data-ac-do="forget" data-id="${E(a.id)}" data-name="${E(a.name)}">Sign out and forget</button></div>`}</li>`;
@@ -117,7 +117,7 @@
     const names = Object.fromEntries(acc.catalog.map((x) => [x.id, x.name])); acc.accounts.forEach((a) => { names[a.id] = a.name; });
     const body = $("[data-ac-body]");
     if (!$("[data-ac-find]")) body.innerHTML = `<div class="rt-f__note">Add a site, sign in once in Alter's own browser, and choose what Alter may do there. It is separate from your everyday Chrome.</div>
-      <ul class="rt-ac__list" data-ac-list></ul>
+      <div data-ac-open></div><ul class="rt-ac__list" data-ac-list></ul>
       <label class="rt-f__lab" for="rt-ac-find">Add an app or website</label>
       <input class="st-input" id="rt-ac-find" data-ac-find type="search" autocomplete="off">
       <div data-ac-found></div>
@@ -125,6 +125,9 @@
     steady(() => {
       $("[data-ac-n]").textContent = acc.accounts.length ? `(${acc.accounts.length})` : "";
       $("[data-ac-find]").placeholder = `Search ${acc.catalog.length} apps, or type an address`;
+      const on = acc.signing_all || [];
+      put($("[data-ac-open]"), on.length ? `<div class="rt-ac__open" role="status"><div><b>Sign-in window open:</b> ${E(on.map((x) => names[x] || x).join(", "))}. Sign in there. Other sites open as a tab in the same window. Alter can use its browser again once that window is closed.</div>
+        <button type="button" class="rt-f__btn rt-f__btn--main" data-ac-do="signin-done">Done, close it</button></div>` : "");
       put($("[data-ac-list]"), acc.accounts.map(accHtml).join(""));
       drawFound();
       $("[data-ac-logbox]").hidden = !acc.log.length;

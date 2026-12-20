@@ -84,9 +84,35 @@ def common_args():
 
 
 def sign_in(url, local=()):
-    """A normal browser window on Alter's profile, for the person. -> the process; it ends when the window is closed."""
+    """A normal browser window on Alter's profile, for the person. -> the process; it ends when the window is closed.
+    While that window is open, another site becomes a tab in it, and the new process ends at once."""
     allowed_url(url, local)
-    return subprocess.Popen([*common_args(), "--new-window", url])
+    return subprocess.Popen([*common_args(), url])
+
+
+def ask_to_close(p):
+    """The same as the person closing the window's X: the browser may still ask about something unsaved."""
+    import ctypes
+    from ctypes import wintypes as wt
+    user = ctypes.WinDLL("user32")
+    found, proc = [], ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user.EnumWindows.argtypes = [proc, wt.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    user.IsWindowVisible.argtypes = [wt.HWND]
+    user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+
+    def look(h, _):
+        pid, name = wt.DWORD(), ctypes.create_unicode_buffer(64)
+        user.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        user.GetClassNameW(h, name, 64)
+        if pid.value == p.pid and name.value == "Chrome_WidgetWin_1" and user.IsWindowVisible(h):
+            found.append(h)
+        return True
+    user.EnumWindows(proc(look), 0)
+    for h in found:
+        user.PostMessageW(h, 0x10, 0, 0)                              # WM_CLOSE
+    return len(found)
 
 
 class Browser:

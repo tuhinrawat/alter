@@ -263,6 +263,30 @@ public static class AlterDesk {
         return now.IsSubsetOf(was);
     }
 
+    // Some apps are a shell around a web page (WhatsApp, for one). The page is drawn by a helper process of the app, in a window of its own that
+    // Windows does not list below the app's: without it only the frame is seen. Taken only if that process was started by this very app and
+    // the page lies inside this window.
+    [StructLayout(LayoutKind.Sequential)] struct PBI { public IntPtr Exit, Peb, Mask, Prio, Pid, Parent; }
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int kind, ref PBI i, int size, out int got);
+    static uint ParentOf(uint pid) {
+        IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return 0;
+        try { var i = new PBI(); int got; return NtQueryInformationProcess(p, 0, ref i, Marshal.SizeOf(typeof(PBI)), out got) == 0 ? (uint)i.Parent.ToInt64() : 0; } finally { CloseHandle(p); }
+    }
+    static List<IntPtr> Pages(IntPtr h) {
+        var pages = new List<IntPtr>(); bool shell = false; uint app = PidOf(h);
+        EnumChildWindows(h, delegate(IntPtr c, IntPtr l) { uint q; GetWindowThreadProcessId(c, out q); if (q == app && ClassOf(c) == "chrome_widgetwin_0") shell = true; return !shell; }, IntPtr.Zero);
+        if (!shell || IsIconic(h)) return pages;
+        RECT a; GetWindowRect(h, out a);
+        EnumWindows(delegate(IntPtr w, IntPtr l) {
+            if (ClassOf(w) != "chrome_widgetwin_1") return true;
+            RECT r; GetWindowRect(w, out r); if (r.R - r.L < 40 || r.B - r.T < 40 || r.L < a.L - 12 || r.T < a.T - 12 || r.R > a.R + 12 || r.B > a.B + 12) return true;
+            uint q; GetWindowThreadProcessId(w, out q);
+            try { if (ProcessName(q) == "msedgewebview2" && ParentOf(q) == app) pages.Add(w); } catch (Refuse) { }
+            return true;
+        }, IntPtr.Zero);
+        return pages;
+    }
+
     static List<AutomationElement> Found(IntPtr h) {
         var cond = new AndCondition(new PropertyCondition(AutomationElement.IsControlElementProperty, true),
                                     new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
@@ -275,8 +299,20 @@ public static class AlterDesk {
             try { foreach (AutomationElement e in AutomationElement.FromHandle(w).FindAll(TreeScope.Descendants, cond)) found.Add(e); }
             catch (ElementNotAvailableException) { }
         }
+        foreach (IntPtr w in Pages(h)) {
+            var t = Stopwatch.StartNew(); int last = -1;
+            while (true) {                                      // the page only starts to describe itself when it is first asked: wait until that is complete
+                try {
+                    var got = AutomationElement.FromHandle(w).FindAll(TreeScope.Descendants, cond);
+                    if ((got.Count > 5 && got.Count == last) || t.ElapsedMilliseconds > 2500 || (got.Count > 5 && pagesSeen.Contains(w))) { foreach (AutomationElement e in got) found.Add(e); if (got.Count > 5) pagesSeen.Add(w); break; }
+                    last = got.Count;
+                } catch (ElementNotAvailableException) { break; }
+                Thread.Sleep(120);
+            }
+        }
         return found;
     }
+    static readonly HashSet<IntPtr> pagesSeen = new HashSet<IntPtr>();
 
     static object Read(IntPtr h) {
         AutomationElement root = AutomationElement.FromHandle(h);
