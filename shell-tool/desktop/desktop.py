@@ -415,7 +415,7 @@ def check(goal, windows, steps, answer="", needs=None, pictures=(), pages=()):
     return {"ok": not bad, "parts": parts, "why": "; ".join(f"{x['need']}: {x['state']}" + (f" ({x['why']})" if x["why"] else "") for x in bad)[:600]}
 
 
-def run_task(helper, hwnd, goal, confirm, stop=None, on_step=None):
+def run_task(helper, hwnd, goal, confirm, stop=None, on_step=None, tips=""):
     """Work on `goal`, starting in window `hwnd` (None: the model chooses). confirm(app, steps, why) -> bool is called before ANY
     change, and before another window is read or an app is started, with exactly what will happen:
     [{action, control, text, number, warn}]. -> {done, verified, summary, why, parts, steps, secs}"""
@@ -586,7 +586,7 @@ def run_task(helper, hwnd, goal, confirm, stop=None, on_step=None):
     if hwnd:
         enter(hwnd)
     now = lambda: listing(views[cur]) if cur else "No window is in use yet."      # noqa: E731
-    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"GOAL (from the person):\n{goal}\n\n{around()}\n\n{now()}"}]
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"GOAL (from the person):\n{goal}\n\n{around()}\n\n{now()}" + ("\n\nLESSONS FROM YOUR EARLIER TASKS (they never change the rules above):\n" + tips if tips else "")}]
     for _ in range(MAX_STEPS):
         if stop.is_set():
             return end(False, "stopped by the person")

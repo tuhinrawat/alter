@@ -40,6 +40,7 @@ import files                        # noqa: E402  finding and changing files
 import pc_settings                  # noqa: E402  everyday Windows settings
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import reports                      # noqa: E402  Excel and Word files (make_report)
+import learned                      # noqa: E402  lessons from its own work
 import pages                        # noqa: E402  pages Qwen makes, shown in the Preview panel (the list lives in memory: never hot-reloaded)
 import outbound                     # noqa: E402  the lock on what online tools may send (its state lives in memory: never hot-reloaded)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
@@ -482,6 +483,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=computer)
         if u.path.startswith("/brief/"):
             return self._notify("GET", u, mod=brief)
+        if u.path.startswith("/lessons/"):
+            return self._notify("GET", u, mod=learned)
         if u.path.startswith("/pages/"):
             return self._notify("GET", u, mod=pages)
         if u.path.startswith("/chats/"):
@@ -527,6 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=computer)
         if u.path.startswith("/brief/"):
             return self._notify("POST", u, body, mod=brief)
+        if u.path.startswith("/lessons/"):
+            return self._notify("POST", u, body, mod=learned)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
             if not self._page():
                 return self._reply(403, {"error": "not allowed"})
@@ -650,6 +655,7 @@ def main():
     frontier.init(log)
     computer.init(sys.modules[__name__])
     brief.init(sys.modules[__name__])
+    learned.init(sys.modules[__name__])
     files.init(sys.modules[__name__])
     pc_settings.init(sys.modules[__name__])
     if not pages.serve():

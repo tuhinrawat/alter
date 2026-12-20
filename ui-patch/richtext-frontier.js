@@ -216,10 +216,9 @@
       <div class="rt-f__note">${(L.calibration || []).map((c) => `${c.difficulty}: ${c.n} check(s), ${c.found} found something → ${Math.round(c.rate * 100)}%`).join(" · ")}</div>
       <div class="rt-f__lab">Message sizes, last 30 days <span>average per call</span></div>
       <div class="rt-f__note">${(L.per_purpose || []).filter((a) => a.purpose !== "connection test").map((a) => `${E(a.purpose)}: ${a.avg_in} in / ${a.avg_out} out · $${a.avg_cost}${a.effort ? ` · ${E(a.effort)} effort` : ""}`).join("<br>") || "No calls yet."}</div>
-      <div class="rt-f__lab">Lessons for every project <span>${gl.filter((l) => l.active && !l.retired).length} in use</span></div>
-      ${gl.length ? gl.slice(0, 12).map((l) => row(l, "global")).join("") : `<div class="rt-f__note">A project lesson that turns up in a second project is promoted here.</div>`}
-      <div class="rt-f__lab">Chat lessons <span>from fact checks</span></div>
-      ${cl.length ? cl.slice(0, 12).map((l) => row(l, "chat")).join("") : `<div class="rt-f__note">None yet: a correction that comes back twice becomes a rule for chat answers.</div>`}
+      <div class="rt-f__lab">Lessons <span>from conversations, tasks and checks</span></div>
+      <div class="rt-f__note">All lessons are now in one place, where you can search, approve, edit and delete them.</div>
+      <button type="button" class="rt-f__btn" data-open-lessons>Open Lessons</button>
       <button type="button" class="rt-f__btn" data-export>Download training data (JSONL)</button>
       <div class="rt-f__note">Pairs of what Qwen did and what fixed it, for teaching a local model later. Stays on this PC unless you share it.</div>`;
   }

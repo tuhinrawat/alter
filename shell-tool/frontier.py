@@ -620,11 +620,8 @@ def learning():
     for a in per.values():
         n = max(1, a["calls"])
         a.update(avg_in=round(a["in"] / n), avg_out=round(a["out"] / n), avg_cost=round(a["cost"] / n, 4), effort=EFFORT.get(a["purpose"], ""))
-    gl = []
-    try:
-        gl = json.load(open(os.path.join(DIR, "global_lessons.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
+    import learned
+    gl = learned.rows_of("", "code", 12)
     return {"cases": len(cs), "by_kind": by_kind, "by_outcome": by_out, "trend": trend, "reused_hints": reused,
             "calibration": [check_calibration(d) for d in ("easy", "medium", "hard")],
             "global_lessons": gl, "chat_lessons": chat_lessons(), "per_purpose": sorted(per.values(), key=lambda a: -a["calls"]),
@@ -642,22 +639,12 @@ def handle(method, path, one, body, pdir_of):
     if path == "/frontier/chat-lessons" and method == "GET":
         return 200, {"lessons": chat_lessons(active_only=True)}
     if path in ("/frontier/chat-lessons", "/frontier/global-lessons") and method == "POST":
-        f = CHAT_LESSONS if path.endswith("chat-lessons") else os.path.join(DIR, "global_lessons.json")
-        try:
-            items = json.load(open(f, encoding="utf-8"))
-        except (OSError, ValueError):
-            items = []
-        act, lid = body.get("action"), body.get("id")
-        for l in items:
-            if l["id"] == lid:
-                if act == "activate":
-                    l["active"], l["retired"] = True, None
-                elif act == "deactivate":
-                    l["active"] = False
+        import learned
+        act, lid = body.get("action"), str(body.get("id") or "")
         if act == "delete":
-            items = [l for l in items if l["id"] != lid]
-        with open(f, "w", encoding="utf-8") as fh:
-            json.dump(items, fh, indent=1)
+            learned.delete(lid)
+        elif act in ("activate", "deactivate"):
+            learned.change(lid, state="active" if act == "activate" else "paused")
         return 200, {"ok": True}
     if path == "/frontier/export" and method == "GET":
         return 200, {"rows": export_cases()}
@@ -1184,11 +1171,8 @@ CHAT_LESSONS = os.path.join(DIR, "chat_lessons.json")
 
 
 def chat_lessons(active_only=False):
-    try:
-        items = json.load(open(CHAT_LESSONS, encoding="utf-8"))
-    except (OSError, ValueError):
-        items = []
-    return [l for l in items if l.get("active") and not l.get("retired")] if active_only else items
+    import learned                                                    # learned.py keeps them all
+    return learned.rows_of("", "chat", 60, active=active_only)
 
 
 def learn_chat(finding):
@@ -1200,20 +1184,12 @@ def learn_chat(finding):
     rule = rule[0][:240] if rule and rule[0].strip() else ""
     if len(rule) < 25 or len(rule.split()) < 5:
         return None
-    items = chat_lessons()
-    q = _stems(rule)
-    for l in items:
-        w = _stems(l["text"])
-        if q and w and len(q & w) / max(1, min(len(q), len(w))) >= 0.6:
-            l["count"] = l.get("count", 1) + 1
-            l["last"] = time.time()
-            l["active"] = l["count"] >= 2 or l.get("active", False)
-            break
-    else:
-        items.insert(0, {"id": "h" + uuid.uuid4().hex[:7], "text": rule, "count": 1, "active": False, "created": time.time(),
-                         "last": time.time()})
-    with open(CHAT_LESSONS, "w", encoding="utf-8") as f:
-        json.dump(items[:60], f, indent=1)
+    import learned
+    old = learned.same_as(rule, "", "", "")
+    if not old:
+        learned.add(rule, area="chat", source="a fact check")
+    else:                                                             # it came up again: learned.py tests it before it is used
+        learned.change(old["id"], seen=old["seen"] + 1, tested=0, last=time.time())
     return rule
 
 

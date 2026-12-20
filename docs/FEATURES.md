@@ -236,6 +236,24 @@ Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and H
 
 `test_prices.py` checks the arithmetic on prices with known answers; `eval_prices.py` checks that the model reports it correctly.
 
+## Lessons from its own work
+
+The **Lessons** panel holds everything Alter has learned, from Chat, Code and computer tasks, in one place: search, approve, edit, pause, delete.
+
+- **Looking back:** when a chat has been quiet for 10 minutes, or a computer task went wrong, the local model checks whether you corrected it, a
+  tool failed avoidably, or you stated a lasting wish. Most conversations give no lesson. This is free and stays on this PC, so private chats
+  count too.
+- **What it never sees:** text from websites, mails, files and apps is left out of that review, so a page cannot teach Alter anything. Lessons
+  with figures, names, addresses or paths, or about approvals, safety, passwords or trading, are thrown away in code.
+- **Trust:** a new lesson is a suggestion. It is used once you approve it, or when the same thing came up in a second conversation and ten fixed
+  requests still go as well with it as without. One that fails to help three times is retired.
+- **Use:** at most three lessons that fit are added to a message or task. They go with that message only, so the rest of the conversation stays
+  in the model's memory.
+- **Scale:** a small database with its own index, no limit on the number. With a million made-up lessons a lookup took about 12 ms and a page of
+  the list 0.3 ms. The same lesson learned again is counted, not added.
+
+`test_learned.py` checks the rules; `eval_learned.py` checks what the model learns, and with `speed` the time in a store of a million.
+
 ## Morning brief
 
 The **Morning brief** panel shows what moved in your holdings, headlines about them, and emails that seem to wait for you. Make one with a

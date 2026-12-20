@@ -135,23 +135,24 @@ def _run(t, hwnd, quiet=False, proof=None):
                             extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows, "app": app, "by": t["by"], "stopped": t["stop"]}, key=f"{t['id']} {uuid.uuid4().hex}")
         t["call"] = None
         return decision == "allow"
-    lane, mine = lanes[t["lane"]], False
+    lane, mine, tips = lanes[t["lane"]], False, ""
     try:
         while not t["stop"].is_set() and not (mine := lane.acquire(timeout=0.2)):
             pass
         t["waiting"], t["began"] = False, time.time()
+        tips = H.learned.for_task(t["goal"], t["lane"], "task-" + t["id"]) if hasattr(H, "learned") else ""
         if t["stop"].is_set():
             r = {"done": False, "verified": False, "summary": "stopped by the person before it began", "why": ""}
         elif hwnd == "browser":
             b = B.Browser(local=A.local_pairs(), **({"minimized": True} if quiet else {}))
             try:
-                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"], **({"quiet": True, "proof": proof} if quiet else {}))
+                r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"], tips=tips, **({"quiet": True, "proof": proof} if quiet else {}))
             finally:
                 note_logins(b)
                 b.close()
         else:
             try:
-                r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append)
+                r = D.run_task(helper, hwnd, t["goal"], confirm, t["stop"], t["steps"].append, tips=tips)
             finally:
                 try:
                     helper.ask("tuck")                        # what was minimized before is minimized again
@@ -172,6 +173,11 @@ def _run(t, hwnd, quiet=False, proof=None):
     if mine:
         lane.release()
     t["ended"].set()
+    if hasattr(H, "learned"):
+        try:
+            H.learned.task_ended(t)
+        except Exception as e:      # noqa: BLE001
+            H.log(f"lessons: {e!r}")
     odd = [f"{n}:{s['action']}" for n, s in enumerate(t["steps"], 1) if any(w in s["result"] for w in ("not seen:", "not as asked", "not known", "nothing in the picture"))]
     H.log(f"computer task {t['id']} in {t['app'] or 'apps of its choice'}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}" + (f" unclear={','.join(odd)}" if odd else ""))
 

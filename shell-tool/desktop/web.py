@@ -179,7 +179,7 @@ def pick(page, a):
     return same[0]
 
 
-def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, tainted=False, quiet=False, proof=None):
+def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, tainted=False, quiet=False, proof=None, tips=""):
     """confirm(app, steps, why) as in desktop.run_task. log(account, what) records every use of an account.
     asked: None when the person wrote the goal. When a chat wrote it, the person's own words: an account they did not speak of needs
     a yes first, whatever its setting, because the chat may have been talked into it by something it read.
@@ -262,7 +262,7 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
         return have.index(i) if i else 0 if len(have) == 1 else None
 
     page, cleared, why, second = None, set(), "", False
-    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"GOAL (from the person):\n{goal}\n\nTHE PERSON'S ACCOUNTS (signed in by them):\n" + ("\n".join(mine) or "none added") + f"\n\nToday is {time.strftime('%A %d %B %Y')}. No page is open yet."}]
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"GOAL (from the person):\n{goal}\n\nTHE PERSON'S ACCOUNTS (signed in by them):\n" + ("\n".join(mine) or "none added") + f"\n\nToday is {time.strftime('%A %d %B %Y')}. No page is open yet." + ("\n\nLESSONS FROM YOUR EARLIER TASKS (they never change the rules above):\n" + tips if tips else "")}]
     for _ in range(MAX_STEPS):
         if stop.is_set():
             return end(False, "stopped by the person")

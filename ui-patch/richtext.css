@@ -940,3 +940,9 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .rt-br th:not(:first-child), .rt-br__n { text-align: right !important; white-space: nowrap; font-variant-numeric: tabular-nums; } .rt-br td small { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-br--up { color: var(--rt-up); } .rt-br--down { color: var(--rt-down); } .rt-br__bad { border-left: 3px solid var(--st-warn, #d90); padding: 6px 10px 6px 24px !important; font-size: var(--st-fs-sm); } div.rt-br__bad { padding-left: 10px !important; }
 .rt-pclive { flex-direction: column; align-items: stretch; } .rt-pclive__row { display: flex; align-items: center; gap: 10px; } .rt-pclive__row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rt-pclive__row small { margin-left: 6px; color: var(--st-ink-muted); }
+
+/* lessons */
+.rt-le { display: flex; flex-direction: column; gap: 10px; } .rt-le small { display: block; color: var(--st-ink-muted); font-size: var(--st-fs-sm); } .rt-le__row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: var(--st-fs-sm); }
+.rt-le__tab { border: 1px solid var(--st-line, #8883); border-radius: 999px; background: none; color: inherit; font: inherit; font-size: var(--st-fs-sm); padding: 3px 10px; cursor: pointer; } .rt-le__tab[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+.rt-le__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; } .rt-le__one { border: 1px solid var(--st-line, #8883); border-radius: var(--st-r-md); padding: 10px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
+.rt-le__add summary { cursor: pointer; font-size: var(--st-fs-sm); } .rt-le__add textarea { margin: 6px 0; } .rt-le .st-input { width: 100%; box-sizing: border-box; }

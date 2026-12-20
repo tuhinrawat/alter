@@ -443,6 +443,7 @@ def handle(method, path, q, body):
                 elif act == "edit" and str(body.get("text") or "").strip():
                     l["text"] = str(body["text"]).strip()[:300]
         if act == "delete":
+            H.learned.delete(lid)
             items = [l for l in items if l["id"] != lid]
         save_lessons(root, items)
         return 200, {"lessons": items}
@@ -658,7 +659,7 @@ def system_prompt(s):
         p += "\n\nThe user lets your file edits apply without asking; commands still need approval. Keep edits careful."
     if text:
         p += f"\n\nProject instructions from {name}:\n{text}"
-    p += lessons_prompt(s.home)                     # M6: rules learned from earlier frontier corrections
+    p += lessons_prompt(s.home, next((m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str)), ""))                     # M6: rules learned from earlier frontier corrections
     return p
 
 
@@ -2211,20 +2212,17 @@ def track_acceptance(s, new_entries):
 RUNS = os.path.join(F.DIR, "runs.jsonl")
 
 
-def lessons_file(home):
-    return os.path.join(pdir(home), "lessons.json")
+def lesson_key(home):
+    return os.path.basename(os.path.normpath(pdir(home)))
 
 
 def lessons(home):
-    try:
-        return json.load(open(lessons_file(home), encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    """The latest lessons of a project (learned.py keeps them all)."""
+    return H.learned.rows_of(lesson_key(home), "code")
 
 
 def save_lessons(home, items):
-    with open(lessons_file(home), "w", encoding="utf-8") as f:
-        json.dump(items[:200], f, indent=1)
+    H.learned.put_back(items, lesson_key(home), "code", "a code review")
 
 
 def _words(t):
@@ -2309,15 +2307,11 @@ GLOBAL_LESSONS = os.path.join(F.DIR, "global_lessons.json")
 
 
 def global_lessons():
-    try:
-        return json.load(open(GLOBAL_LESSONS, encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    return H.learned.rows_of("", "code", 100)
 
 
 def save_global_lessons(items):
-    with open(GLOBAL_LESSONS, "w", encoding="utf-8") as f:
-        json.dump(items[:100], f, indent=1)
+    H.learned.put_back(items, "", "code", "several projects")
 
 
 def _overlap(a, b):
@@ -2329,17 +2323,10 @@ def promote(home, lesson):
     """A lesson that also turned up in another project becomes a global lesson, used in every project."""
     if not lesson or not lesson.get("active"):
         return None
-    projects = {os.path.realpath(home)}
-    for d in glob.glob(os.path.join(DATA, "*", "lessons.json")):
-        if os.path.dirname(d) == os.path.realpath(pdir(home)):
-            continue
-        try:
-            other = json.load(open(d, encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for l in other:
-            if l.get("active") and _overlap(l["text"], lesson["text"]) >= 0.6:
-                projects.add(d)
+    projects = {lesson_key(home)}
+    for r in H.learned.look_up(lesson["text"], live=1, limit=40, area=("code",)):
+        if r["project"] and _overlap(r["rule"], lesson["text"]) >= 0.6:
+            projects.add(r["project"])
     if len(projects) < 2:
         return None
     g = global_lessons()
@@ -2356,16 +2343,21 @@ def promote(home, lesson):
     return l
 
 
-def lessons_in_use(home):
-    """(project lessons, global lessons) that go into the prompt: active, not retired, newest first, kept short."""
-    proj = [l for l in lessons(home) if l.get("active") and not l.get("retired")][:15]
-    glob_ = [l for l in global_lessons() if l.get("active") and not l.get("retired")
-             and not any(_overlap(l["text"], p["text"]) >= 0.6 for p in proj)][:8]
-    return proj, glob_
+def lessons_in_use(home, text=""):
+    """(project lessons, global lessons) that go into the prompt, kept short: all when there are few, otherwise the ones that fit the request."""
+    key = lesson_key(home)
+
+    def some(project, most):
+        rows = H.learned.rows_of(project, "code", most + 1, active=True)
+        if len(rows) <= most or not text:
+            return rows[:most]
+        return [H.learned.old_shape(r) for r in H.learned.look_up(text, limit=60, area=("code",)) if r["project"] == project][:most] or rows[:most]
+    proj = some(key, 15)
+    return proj, [l for l in some("", 8) if not any(_overlap(l["text"], p["text"]) >= 0.6 for p in proj)]
 
 
-def lessons_prompt(home):
-    proj, glob_ = lessons_in_use(home)
+def lessons_prompt(home, text=""):
+    proj, glob_ = lessons_in_use(home, text)
     act = proj + glob_
     return ("\n\nLessons from earlier reviews (follow them):\n" + "\n".join(f"- {l['text']}" for l in act)) if act else ""
 
@@ -2381,8 +2373,6 @@ def lessons_fired(home):
             if l["id"] in ids:
                 l["fired"] = l.get("fired", 0) + 1
                 changed = True
-                if l["fired"] >= 30 and not l.get("repeats") and now - l.get("last", now) > 90 * 86400:
-                    l["retired"], l["retired_why"] = now, "learned: used 30 times, the mistake has not come back in 90 days"
         if changed:
             save(items)
 

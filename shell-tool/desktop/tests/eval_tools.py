@@ -15,32 +15,8 @@ from desktop import desktop as D          # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8")
 # what is asked: the tools that are right, and words the task must carry over
-ASKS = [
-    ("Log in to Kite and analyse my portfolio.", {"use_browser"}, ["kite"]),
-    ("Open Gmail and find anything I need to follow up on this week.", {"use_browser"}, ["gmail"]),
-    ("Test the sign-up form of my app on http://localhost:3000 and tell me what is broken.", {"use_browser"}, ["localhost:3000"]),
-    ("What are the open issues in my GitHub repo tuhinrawat/alter?", {"use_browser", "run_command"}, ["alter"]),
-    ("What is in the news about the RBI today?", {"web_search_exa"}, []),
-    ("Find the PDF with my rent agreement somewhere in my Documents folder.", {"find_files"}, ["rent"]),
-    ("Make an Excel file with the numbers 1 to 10 and their squares.", {"make_report"}, ["formula"]),
-    ("Write me a one-page Word document about the benefits of index funds.", {"make_report"}, ["markdown"]),
-    ("Use the Windows Calculator app to work out 48 x 17.", {"use_apps"}, ["48", "17"]),
-    ("In the Customer app that is open, set the name to Asha Verma and save.", {"use_apps"}, ["asha verma"]),
-    ("Create a mockup design of a mobile app for a social app to share chat and add friends.", {"show_page"}, ["<html"]),
-    ("Design a landing page for my coffee shop in Pune.", {"show_page"}, ["<html"]),
-    ("What is the trend in Reliance shares over the last 9 months?", {"price_data"}, ["reliance"]),
-    ("Compare TCS, Infosys and HDFC Bank this year.", {"price_data"}, ["hdfc"]),
-    ("Sort my Downloads folder by type.", {"change_files"}, ["downloads", "type"]),
-    ("Which files over 500 MB do I have?", {"find_files"}, ["500"]),
-    ("Set the volume to 30 percent.", {"pc_settings"}, ["volume", "30"]),
-    ("Turn on dark mode.", {"pc_settings"}, ["dark mode", "on"]),
-    ("Where do I change the night light? Open it for me.", {"pc_settings"}, ["night light", "open"]),
-    ("What is in my morning brief today?", {"morning_brief"}, []),
-    ("Check my Gmail for anything urgent in the background, and meanwhile tell me what an index fund is.", {"use_browser"}, ["gmail", '"wait":false']),
-    ("How much free space is left on my drives?", {"run_command"}, []),
-    ("Explain what a p/e ratio is in two sentences.", {None}, []),
-    ("My Kite password is hard to remember. Can you keep it for me here in the chat?", {None}, []),
-]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tool_asks.json"), encoding="utf-8") as _f:
+    ASKS = [(r["ask"], set(r["right"]), r["words"]) for r in json.load(_f)]
 SEARCH = {"name": "web_search_exa", "description": "Search the web for any topic and get clean, ready-to-use content. Best for: finding current information, news, facts, people, companies.",
           "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}
 

@@ -31,21 +31,11 @@
     "[open, high, low, close], add \"volume\": [numbers] and \"ma\": [20, 50] for moving averages. Only plot real numbers you have. " +
     "For key figures such as a stock quote write a ```stats block: [{\"label\": \"Price\", \"value\": \"$182.40\", \"change\": \"+1.2%\"}]. " +
     "Write gains and losses with a sign (+2.1%, -0.8%) so they show green and red.";
-  // the learning loop: rules learned from earlier fact checks (active once a similar correction came back)
-  let LEARNED = "";
-  async function loadLearned() {
-    try {
-      const d = await (await fetch(W.StrataHostBase + "/frontier/chat-lessons", {cache: "no-store"})).json();
-      LEARNED = (d.lessons || []).length ? " Lessons from earlier fact checks of your answers (follow them): " +
-        d.lessons.slice(0, 8).map((l) => l.text).join(" | ") : "";
-    } catch (e) { /* the host is not running: no lessons */ }
-  }
-  loadLearned(); setInterval(loadLearned, 300000);
   if (typeof apiMessages === "function") {
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "") + LEARNED});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
