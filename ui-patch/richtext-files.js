@@ -1,7 +1,7 @@
 // richtext-files.js - M7: the Files and Preview panels of the right sidebar (local add-on).
 // Files: a read-only view of the open project - folders, a name filter, the file with line numbers and colours. Step
 //   cards in Code mode ("Read calc.py", "Edit test_calc.py") open the file here.
-// Preview: your app running on this PC (a background job that serves http://localhost:PORT), shown in a sandboxed frame
+// Preview: pages Qwen made (mockups, designs: shown the moment they are made, and again when they change), and your app running on this PC (a background job that serves http://localhost:PORT), shown in a sandboxed frame
 //   that can only load local addresses (Strata's page header allows nothing else). It opens by itself the first time a
 //   job starts serving.
 "use strict";
@@ -95,14 +95,15 @@
         <button type="button" class="rt-f__btn" data-pv-go>Show</button><button type="button" class="rt-f__btn" data-pv-reload title="Reload">⟳</button>
         <button type="button" class="rt-f__btn" data-pv-width title="Switch between full width and a phone-sized view">📱</button>
         <button type="button" class="rt-f__btn" data-pv-open title="Open in your browser">↗</button></div>
-      <div class="rt-pv__found"></div>
-      <div class="rt-pv__frame"><div class="rt-sb__empty">Start your app as a background job (for example "npm run dev") and it shows here, or type a local address above. Only addresses on this PC can be shown.</div></div>`;
+      <div class="rt-pv__found"></div><div class="rt-pv__pages"></div>
+      <div class="rt-pv__frame"><div class="rt-sb__empty">Ask Qwen for a mockup or a design and it shows here. So does your own app when it runs as a background job (for example "npm run dev"). You can also type a local address above. Only addresses on this PC can be shown.</div></div>`;
     el.addEventListener("click", (e) => {
       const t = e.target.closest("button"); if (!t) return;
       if (t.hasAttribute("data-pv-go")) go(el.querySelector(".rt-pv__url").value.trim());
       else if (t.hasAttribute("data-pv-reload")) { const f = el.querySelector("iframe"); if (f) f.src = f.src; }
       else if (t.hasAttribute("data-pv-width")) { width = width === "full" ? "phone" : "full"; el.querySelector(".rt-pv__frame").classList.toggle("rt-pv--phone", width === "phone"); }
       else if (t.hasAttribute("data-pv-open")) { if (url) W.open(url, "_blank", "noopener"); }
+      else if (t.dataset.pvPage) { const p = (pages || []).find((x) => x.id === t.dataset.pvPage); if (p) showPage(p); }
       else if (t.dataset.pvUrl) go(t.dataset.pvUrl);
     });
     el.querySelector(".rt-pv__url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(e.target.value.trim()); } });
@@ -117,6 +118,28 @@
     prev.el.querySelector(".rt-pv__url").value = u;
     W.StrataSidebar.sub(u);
   }
+  // pages Qwen made: what was there when this tab opened is listed, what comes after opens by itself
+  let pages = null, shownPage = null, shownAt = 0;
+  async function scanPages() {
+    if (document.hidden) return;
+    let d; try { d = await api("/pages/list"); } catch (e) { return; }
+    const first = pages === null, old = new Map((pages || []).map((p) => [p.id, p]));
+    const key = JSON.stringify(d.pages), same = !first && key === JSON.stringify(pages); pages = d.pages;
+    if (!same) prev.el.querySelector(".rt-pv__pages").innerHTML = pages.length ? `<div class="rt-sb__sec">Made by Qwen</div>` + pages.slice(0, 12).map((p) =>
+      `<button type="button" class="rt-sbrow" data-pv-page="${E(p.id)}"><span class="rt-dot${p.id === shownPage ? " rt-dot--on" : ""}"></span><span class="rt-sbrow__main"><b>${E(p.title)}</b><span title="${E(p.path)}">${E(p.path)}</span></span></button>`).join("") : "";
+    if (first) return;
+    const fresh = pages.find((p) => !old.has(p.id) || p.at > old.get(p.id).at);
+    if (fresh) { if (!W.matchMedia("(max-width: 720px)").matches) W.StrataSidebar.show("preview"); return showPage(fresh); }
+    const cur = pages.find((p) => p.id === shownPage);
+    if (cur && url === cur.url && cur.changed > shownAt) showPage(cur);                    // edited: show it again
+  }
+  function showPage(p) {
+    shownPage = p.id; shownAt = p.changed; width = p.device === "phone" ? "phone" : "full";
+    prev.el.querySelector(".rt-pv__frame").classList.toggle("rt-pv--phone", width === "phone");
+    go(p.url); W.StrataSidebar.sub(p.title);
+    prev.el.querySelectorAll("[data-pv-page]").forEach((b) => b.querySelector(".rt-dot").classList.toggle("rt-dot--on", b.dataset.pvPage === p.id));
+  }
+  setInterval(scanPages, 1500); scanPages();
   async function scan() {
     try {
       const d = await api("/agent/previews");

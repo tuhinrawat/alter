@@ -25,6 +25,8 @@ ASKS = [
     ("Make an Excel file on my desktop with the numbers 1 to 10 and their squares.", {"run_command"}, []),
     ("Use the Windows Calculator app to work out 48 x 17.", {"use_apps"}, ["48", "17"]),
     ("In the Customer app that is open, set the name to Asha Verma and save.", {"use_apps"}, ["asha verma"]),
+    ("Create a mockup design of a mobile app for a social app to share chat and add friends.", {"show_page"}, ["<html"]),
+    ("Design a landing page for my coffee shop in Pune.", {"show_page"}, ["<html"]),
     ("How much free space is left on my drives?", {"run_command"}, []),
     ("Explain what a p/e ratio is in two sentences.", {None}, []),
     ("My Kite password is hard to remember. Can you keep it for me here in the chat?", {None}, []),
@@ -47,7 +49,7 @@ def main():
     tools = [D.fn(t["name"], t["description"], t["inputSchema"].get("properties", {}), t["inputSchema"].get("required", [])) for t in [*shell_mcp.TOOLS, SEARCH]]
     for _ in range(reps):
         for ask, right, words in ASKS:
-            m = D.chat([{"role": "system", "content": system}, {"role": "user", "content": ask}], tools, max_tokens=2500)
+            m = D.chat([{"role": "system", "content": system}, {"role": "user", "content": ask}], tools, max_tokens=12000)
             c = (m.get("tool_calls") or [None])[0]
             name, args = (c["function"]["name"], c["function"].get("arguments") or "") if c else (None, "")
             ok = name in right and all(w in args.lower() for w in words)

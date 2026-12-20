@@ -12,8 +12,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-import desktop as D      # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+from desktop import desktop as D      # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8")
 FORM = 'Enter the customer "Asha Verma" with the note "Call after 5 pm", mark it urgent, set the volume to 65, then save.'

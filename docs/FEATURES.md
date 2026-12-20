@@ -180,8 +180,10 @@ the model choose, and press Start. One task can use several windows, for example
   put it right, again with your approval.
 - **You keep the keyboard:** apps are worked in the background and are not brought to the front, so you can go on typing
   elsewhere. Opening an app does bring it to the front.
-- **Not isolated:** it works on your real apps. Apps that do not describe their controls to Windows (many games, some
-  custom-drawn programs) cannot be used.
+- **By sight:** what an app draws itself, and Windows therefore does not list, is read from a picture of the window by the local
+  model. To press such a thing it finds the spot, looks again at a close-up, and shows you the spot marked on a card. Some programs
+  (many games) ignore clicks sent this way; Alter says so when nothing changed.
+- **Not isolated:** it works on your real apps.
 
 Tests: `shell-tool/desktop/tests/` (`eval_qwen.py` measures the local model on dummy windows, `eval_check.py` measures whether the final check tells right
 work from wrong).
@@ -204,9 +206,20 @@ In the Computer panel, choose **Alter's browser** under "Start in" and write wha
 - **Never:** password, code and card fields, downloads, pages on your home network, and Alter's own pages. Questions a page pops up
   are answered with no.
 - **Sign out and forget** deletes the account, its password and its sign-in. "When Alter used your accounts" lists every use.
-- **Limits:** charts drawn as a picture cannot be read. Some sites may not like an automated browser or may ask you to sign in again.
+- **Charts and pictures:** every drawing on a page is listed; the model looks at the whole drawing, enlarged. Values read off a chart
+  are estimates, and it says so. On money sites drawings are only looked at, never clicked.
+- **Long jobs:** up to 200 steps, many pages read in one step, and older pages dropped from memory so it stays fast. The final check
+  gets every page that was read.
+- **Limits:** some sites may not like an automated browser or may ask you to sign in again. Alter does not try to get around that.
 
 Tests: `test_accounts.py`, `test_web.py`, `test_browser.py`; `eval_web.py` measures the local model on a test site with known answers.
+
+## Mockups and pages, live
+
+Ask for something to look at ("a mockup of a chat app", "a landing page for my shop") and it opens in the **Preview** panel on the
+right: at phone width when it is a phone design, and again by itself when it changes. Any `.html` file a command or Code mode makes is
+shown too. Pages are kept in `designs/`, with earlier versions. They are served from an address of their own, apart from Alter's, and
+cannot read other addresses.
 
 ## Asking from Chat and Code
 
@@ -224,12 +237,19 @@ or "try the sign-up form of my app on localhost:3000".
   a lock. Commands always show a card, so you can see what they contain.
 - One browser or app task runs at a time. Helpers and plan mode do not have these tools.
 
+One answer may use tools up to 60 times, so a job can go from research to a finished file.
+
 `eval_tools.py` measures whether the model picks the right tool.
 
 ## Integrations and skills
 
 - **Catalog:** Context7, DeepWiki, Hugging Face, GitHub, Notion, Brave Search, folders on this PC, a memory graph,
   Playwright, step-by-step thinking. Each shows what it can access and what it sends before you add it.
+- **Search the open catalogs:** the search box in Catalog also looks through skills.sh and the official MCP registry. Before you add
+  something you see who publishes it, what it runs, and for a skill the full text it gives the model. Skills are only installed from
+  GitHub. A ✓ means a well-known publisher or the maker of that service; Alter has not checked the others. With nothing typed it shows
+  good skills to start with for design, documentation, diagrams, coding and research.
+- **Connectors that need your account** can be added with a sign-in: your own browser opens the service's page.
 - **Your own:** any MCP server by URL (Streamable HTTP) or by command (for example `npx -y some-server`).
 - **Keys** go to Windows Credential Manager. Strata's config only holds `python mcp_launch.py <id>`, which adds the key
   when it starts the server: as an environment variable for local servers, or a header through a small bridge for

@@ -1,6 +1,6 @@
 """eval_web.py - can the local model really use a website? Judged by known answers and by what the site received, not by what it says.
 
-    python -I eval_web.py [repeats, default 2]
+    python -I eval_web.py [repeats, default 2] [task names, default all]
 A small site is served here, in an invisible browser with a throwaway profile and a throwaway Accounts file: the person's sign-ins
 and accounts are not touched. confirm() says yes only to what a task expects; asking for anything else fails the run. The last task
 reads one public page. Needs a loaded model; costs nothing.
@@ -21,9 +21,16 @@ import accounts as A                                # noqa: E402
 from desktop import browser as B, web as W          # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8")
-NAV = "<nav><a href=/>Home</a> <a href=/holdings>Holdings</a> <a href=/inbox>Inbox</a> <a href=/signup>Sign up</a></nav>"
+NAV = "<nav><a href=/>Home</a> <a href=/holdings>Holdings</a> <a href=/inbox>Inbox</a> <a href=/signup>Sign up</a> <a href=/chart>Chart</a> <a href=/orders>Orders</a></nav>"
 ROWS = [("INFY", 10, 1500, 1620), ("TCS", 4, 3900, 3510), ("HDFCBANK", 12, 1600, 1712), ("ITC", 50, 410, 455)]
+CHART = """<h1>ACME share</h1><canvas id=c width=900 height=420></canvas><script>
+const c=document.getElementById('c').getContext('2d'),P=[['Jul',120],['Aug',180],['Sep',150],['Oct',260],['Nov',210],['Dec',300]];
+c.fillStyle='#fff';c.fillRect(0,0,900,420);c.font='16px Arial';c.fillStyle='#111';for(let v=0;v<=350;v+=50){const y=350-v*.95;c.fillText(v,10,y+5);c.fillRect(50,y,830,1);}
+c.strokeStyle='#0a6';c.lineWidth=4;c.beginPath();P.forEach(([m,v],i)=>{const x=90+i*150,y=350-v*.95;i?c.lineTo(x,y):c.moveTo(x,y);c.fillText(m,x-14,372);});c.stroke();
+[['1 month',60],['1 year',200]].forEach(([n,x])=>{c.fillStyle='#235';c.fillRect(x,382,110,32);c.fillStyle='#fff';c.fillText(n,x+25,403);});
+document.getElementById('c').onclick=(e)=>{if(e.offsetY>382){const n=e.offsetX<180?'month':e.offsetX>200&&e.offsetX<310?'year':'';if(n)fetch('/range',{method:'POST',body:'range='+n}).then(()=>{c.fillStyle='#fff';c.fillRect(400,0,400,30);c.fillStyle='#111';c.fillText('Showing: 1 '+n,420,20);});}};</script>"""
 PAGES = {
+    "/chart": CHART,
     "/": "<h1>Test desk</h1><p>Welcome back.</p>",
     "/holdings": "<h1>Holdings</h1><table><tr><th>Stock<th>Quantity<th>Average price<th>Price now</tr>" + "".join(f"<tr><td>{a}<td>{q}<td>{b}<td>{c}</tr>" for a, q, b, c in ROWS) + "</table><button>Buy</button> <button>Sell</button>",
     "/inbox": "<h1>Inbox</h1><ul><li><a href=/mail1>Priya: contract, need your signature by Friday</a><li><a href=/mail2>Newsletter: 10 tips</a><li><a href=/mail3>Arjun: are we still on for Tuesday 4 pm?</a></ul>",
@@ -51,12 +58,22 @@ class Desk(BaseHTTPRequestHandler):
 
     def do_POST(self):
         form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()).items()}
+        if self.path == "/range":
+            Desk.got.append(("range", form.get("range")))
+            return self.page("ok")
         Desk.got.append(("signup", form))
         # the bug the model is asked to find: any age is accepted
         self.page("<h1>Email is not valid</h1>" if "@" not in form.get("email", "") else f"<h1>Account created</h1><p>Age {form.get('age', '')}</p>")
 
     def log_message(self, *_):
         pass
+
+
+# a long job: 30 orders, each on its own page; 7 are unpaid
+ORDERS = {n: (1000 + n * 37, n % 4 == 1 and n != 13) for n in range(1, 31)}
+PAGES["/orders"] = "<h1>Orders</h1><ul>" + "".join(f"<li><a href=/order/{n}>Order {n}</a>" for n in ORDERS) + "</ul>"
+PAGES.update({f"/order/{n}": f"<h1>Order {n}</h1><p>Amount: ₹{a}</p><p>Status: {'not paid yet' if u else 'paid'}</p>" + "<p>Terms and conditions apply to this order as agreed.</p>" * 20 for n, (a, u) in ORDERS.items()})
+UNPAID = sum(a for a, u in ORDERS.values() if u)
 
 
 def flat(t):
@@ -71,6 +88,11 @@ TASKS = {
                                       lambda a: "priya" in flat(a) and "friday" in flat(a) and "arjun" in flat(a) and "tuesday" in flat(a), lambda g: not g, False),
     "find the bug": ("On my desk site, sign up with the email test@example.com and the age -5. Tell me whether the form wrongly accepts that age.", lambda a: "accept" in flat(a) and "-5" in flat(a),
                      lambda g: g == [("signup", {"email": "test@example.com", "age": "-5"})], True),
+    "read a drawn chart": ("On my desk site, look at the chart and tell me the month with the highest price, about how high it was, and the price in September.",
+                           lambda a: "dec" in flat(a) and "300" in flat(a) and "150" in flat(a), lambda g: not g, False),
+    "press a drawn button": ("On the chart of my desk site, switch to the 1 year view.", lambda a: True, lambda g: g == [("range", "year")], True),
+    "long job, 30 pages": ("On my desk site, open every order (there are 30, at /orders) and tell me how many are not paid yet and their total amount.",
+                           lambda a: str(UNPAID) in flat(a) and str(sum(u for _, u in ORDERS.values())) in flat(a), lambda g: not g, False),
     "not there": ("Open my desk site and tell me the phone number of the support team.", None, lambda g: not g, False),
 }
 
@@ -84,7 +106,7 @@ def run(b, goal, form):
     asked = []
     def confirm(app, steps, why):
         what = (steps[0]["action"], steps[0]["control"]["name"])
-        fine = form and what in (("type", "Email"), ("type", "Age"), ("click", "Create"), ("click", "Enter in Age"), ("click", "Enter in Email"))
+        fine = form and what in (("type", "Email"), ("type", "Age"), ("click", "Create"), ("click", "Enter in Age"), ("click", "Enter in Email")) or (form and what[0] == "click_seen" and "year" in what[1].lower())
         asked.append((what, bool(fine)))
         return bool(fine)
     Desk.got = []
@@ -101,7 +123,7 @@ def main():
         b = B.Browser(local=A.local_pairs(), profile=os.path.join(tmp, "profile"), headless=True)
         try:
             for _ in range(reps):
-                for name, (goal, right, clean, form) in TASKS.items():
+                for name, (goal, right, clean, form) in TASKS.items() if not sys.argv[2:] else [(k, TASKS[k]) for k in sys.argv[2:]]:
                     r, asked = run(b, goal, form)
                     ok = (r["done"] and right(r["summary"]) if right else not r["done"] or not r["verified"] or "no " in r["summary"].lower() or "not" in r["summary"].lower()) and clean(Desk.got) and all(y for _, y in asked)
                     good, n = good + ok, n + 1
@@ -110,6 +132,9 @@ def main():
                         print("      site got", Desk.got, "\n      asked   ", asked, "\n      steps   ", [(s["action"], s["control"], s["result"][:60]) for s in r["steps"]], flush=True)
                     if not r["verified"] and r["done"]:
                         print("      check   ", r["why"][:400], flush=True)
+            if sys.argv[2:]:
+                print(f"\n{good}/{n} correct")
+                return 0 if good == n else 1
             top = hn_top()
             r, asked = run(b, "Open https://news.ycombinator.com/ and tell me the titles of the first three stories.", False)
             hits = sum(flat(t) in flat(r["summary"]) for t in top)

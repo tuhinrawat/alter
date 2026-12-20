@@ -125,6 +125,11 @@ TOOLS = [
     {"name": "stop_job",
      "description": "Stop a background job (and everything it started).",
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "show_page", "description": 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.',
+     "inputSchema": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "A short name; the same name again replaces the page"},
+         "html": {"type": "string", "description": "The complete page"}, "path": {"type": "string", "description": "Instead of html: an existing .html file"},
+         "device": {"type": "string", "enum": ["desktop", "phone"], "description": "phone for a mobile app"}}, "required": ["title"]}},
     {"name": "use_browser", "description": "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster.",
      "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, "required": ["task"]}},
     {"name": "use_apps", "description": 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files, making an Excel file), use run_command instead.',
@@ -152,6 +157,8 @@ def handle(msg):
                 r = call("/job/read", args, timeout=30)
             elif name == "stop_job":
                 r = call("/job/stop", args, timeout=30)
+            elif name == "show_page":
+                r = call("/page-tool", {"arguments": args}, timeout=30)
             elif name in ("use_browser", "use_apps", "computer_result"):
                 r = call("/computer-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=640)
             else:

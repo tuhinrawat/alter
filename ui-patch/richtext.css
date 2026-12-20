@@ -195,6 +195,8 @@
 .rt-approve__steps { margin: 8px 0; padding-left: 24px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; font-size: var(--st-fs-sm); display: flex; flex-direction: column; gap: 6px; }
 .rt-approve__steps--one { list-style: none; padding-left: 0; }
 .rt-approve__steps .rt-approve__cmd { margin: 4px 0 0; padding: 6px 10px; max-height: none; }
+.rt-approve__pic { position: relative; display: block; width: 260px; max-width: 100%; margin: 6px 0; border: 1px solid var(--st-line); border-radius: var(--st-r-md); overflow: hidden; }
+.rt-approve__pic img { display: block; width: 100%; } .rt-approve__pic::after { content: ""; position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -13px 0 0 -13px; border: 2px solid #e11; border-radius: 50%; box-shadow: 0 0 0 1px #fff; }
 .rt-approve__warn { color: var(--rt-down); font-weight: 600; }
 .rt-approve__cmd .hljs-keyword, .rt-approve__cmd .hljs-built_in { color: #ff7b72; }
 .rt-approve__cmd .hljs-string { color: #a5d6ff; }
@@ -908,6 +910,8 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .rt-pc textarea { width: 100%; box-sizing: border-box; font: 400 var(--st-fs-sm) var(--st-font); }
 .rt-pc__stop { border-color: var(--rt-down); color: var(--rt-down); font-weight: 600; }
 .rt-pc__steps { margin: 4px 0; padding-left: 20px; font-size: var(--st-fs-xs); display: flex; flex-direction: column; gap: 3px; }
+.rt-mk h4 { margin: 14px 0 6px; } .rt-mk .rt-int__skilltext { max-height: 320px; overflow: auto; white-space: pre-wrap; }
+.rt-pv__pages { max-height: 132px; overflow: hidden auto; } .rt-pv__pages .rt-sbrow__main { min-width: 0; } .rt-pv__pages .rt-sbrow__main > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-pclive { max-width: min(100%, 1100px); margin: 0 auto 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid var(--st-line); border-radius: var(--st-r-lg); padding: 6px 12px; font-size: var(--st-fs-sm); background: var(--st-surface); }
 .rt-pclive[hidden] { display: none; } .rt-pclive span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-ac { border-top: 1px solid var(--st-line, #8883); padding-top: 8px; } .rt-ac summary { cursor: pointer; font-weight: 600; font-size: var(--st-fs-sm); }

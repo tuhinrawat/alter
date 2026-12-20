@@ -36,6 +36,8 @@ def wording(x):
         return f"Open {c['name']}"
     if x["action"] == "sign_in":
         return f"Sign in to {name} with your saved password"
+    if x["action"] == "click_seen":
+        return f"Click what is marked in this picture: {name}"
     if x["action"] in ("click", "type"):
         return f"Type into {name}" if x["action"] == "type" else f"Click {name} ({c['role']})"
     if x["action"] == "open_app":
@@ -53,7 +55,7 @@ def wording(x):
 
 def card(steps):
     """-> (the card as structured steps, the same as plain text)"""
-    rows = [{"what": wording(x), "text": x["text"] if x["action"] in ("set_text", "type") else None, "warn": x["warn"]} for x in steps]
+    rows = [{"what": wording(x), "text": x["text"] if x["action"] in ("set_text", "type") else None, "warn": x["warn"], **({"picture": x["picture"]} if x.get("picture") else {})} for x in steps]
     flat = []
     for n, r in enumerate(rows, 1):
         flat.append((f"{n}. " if len(rows) > 1 else "") + r["what"] + (f" - {r['warn']}" if r["warn"] else ""))

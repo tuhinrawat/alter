@@ -32,6 +32,16 @@ PRIVATE_FIELD = re.compile(r"one-time-code|cc-|current-password|new-password", r
 PRIVATE_NAME = re.compile(r"\b(otp|one[- ]time|passcode|password|pin|cvv|cvc|card number|totp|2fa|verification code|aadhaar|pan number)\b", re.I)
 
 
+# what is drawn instead of written: charts, pictures, maps. The outermost of nested ones, big enough to hold something.
+DRAWINGS = """(() => { const big = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width >= 140 && r.height >= 80 && s.visibility !== 'hidden' && s.display !== 'none'; };
+    let all = [...document.querySelectorAll('canvas,svg,img,video')].filter(big);
+    // chart libraries lay several canvases over each other: one drawing, as large as what holds them
+    const held = new Map(); for (const e of all) { let h = e; for (let p = e.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) { const a = e.getBoundingClientRect(), b = p.getBoundingClientRect();
+        if (p !== document.body && b.width * b.height < 2.2 * a.width * a.height && all.filter((x) => p.contains(x)).length > 1) h = p; } held.set(h, e); }
+    all = [...held.keys()].filter((e, i, l) => !l.some((o) => o !== e && o.contains(e))).slice(0, 12); window.__alterDrawings = all;
+    return all.map((e, i) => { const r = e.getBoundingClientRect(); return {id: 'd' + (i + 1), what: held.get(e).tagName.toLowerCase() === 'img' ? 'picture' : 'drawing', name: (e.getAttribute('aria-label') || e.getAttribute('alt') || e.title || '').trim().slice(0, 100), size: Math.round(r.width) + ' x ' + Math.round(r.height)}; }); })()"""
+
+
 class BrowserError(Exception):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -69,7 +79,8 @@ def allowed_url(url, local=()):
 
 
 def common_args():
-    return [program(), f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--restore-last-session", "--hide-crash-restore-bubble"]
+    return [program(), f"--user-data-dir={PROFILE}", "--no-first-run", "--no-default-browser-check", "--restore-last-session", "--hide-crash-restore-bubble",
+            "--window-size=1360,960"]
 
 
 def sign_in(url, local=()):
@@ -259,7 +270,8 @@ class Browser:
                 x["can"] = ["type"] if typing else ["click"]
                 self.refs[x["ref"]] = (n["backendDOMNodeId"], role, name)
             lines.append(x)
-        return {"url": self.url(), "title": self.page("Runtime.evaluate", expression="document.title", returnByValue=True)["result"].get("value") or "",
+        self.drawings = self.page("Runtime.evaluate", returnByValue=True, expression=DRAWINGS)["result"].get("value") or []
+        return {"drawings": self.drawings, "url": self.url(), "title": self.page("Runtime.evaluate", expression="document.title", returnByValue=True)["result"].get("value") or "",
                 "lines": lines, "more": more, "dialog": self.dialog, "snap": self.snap}
 
     def _element(self, ref, role, name):
@@ -338,9 +350,60 @@ class Browser:
         return len(gone)
 
     def picture(self, path):
-        data = self.page("Page.captureScreenshot", 30, format="png")["data"]
         with open(path, "wb") as f:
-            f.write(base64.b64decode(data))
+            f.write(self.shot())
+
+    # ---------------------------------------------------------------- by sight: what is drawn, not written (sight.py)
+    def size(self):
+        return self.page("Runtime.evaluate", expression="[innerWidth, innerHeight]", returnByValue=True)["result"]["value"]
+
+    def shot(self, around=None):
+        """The visible part of the page as PNG; around=(fx, fy): only the surroundings of that point, with it in the middle."""
+        if not around:
+            return base64.b64decode(self.page("Page.captureScreenshot", 30, format="png")["data"])
+        w, h = self.size()
+        sx, sy = self.page("Runtime.evaluate", expression="[scrollX, scrollY]", returnByValue=True)["result"]["value"]
+        clip = {"x": sx + around[0] * w - 130, "y": sy + around[1] * h - 80, "width": 260, "height": 160, "scale": 2}
+        return base64.b64decode(self.page("Page.captureScreenshot", 30, format="png", clip=clip)["data"])
+
+    def drawing(self, n):
+        """One drawing of the page, whole and sharp, wherever it is on the page. It is scrolled into view, because many are only
+        drawn then. -> (png, its place in the visible part: x, y, width, height as fractions)"""
+        box = self.page("Runtime.evaluate", returnByValue=True, expression=f"""(() => {{ const e = (window.__alterDrawings || [])[{int(n)}]; if (!e || !e.isConnected) return null;
+            e.scrollIntoView({{block: 'center', inline: 'center', behavior: 'instant'}}); const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, scrollX, scrollY, innerWidth, innerHeight]; }})()""")["result"].get("value")
+        if not box:
+            raise BrowserError("stale", "that drawing is no longer on the page; read it again")
+        self.ready(3)
+        x, y, w, h, sx, sy, vw, vh = box
+        pad = 6
+        clip = {"x": max(0, sx + x - pad), "y": max(0, sy + y - pad), "width": w + 2 * pad, "height": h + 2 * pad, "scale": max(0.5, min(2.0, 1400 / max(w, h)))}
+        png = base64.b64decode(self.page("Page.captureScreenshot", 30, format="png", clip=clip, captureBeyondViewport=True)["data"])
+        return png, ((clip["x"] - sx) / vw, (clip["y"] - sy) / vh, clip["width"] / vw, clip["height"] / vh)
+
+    def at(self, fx, fy):
+        """What the page itself has at a point of the picture: the control there with its own name, or just a drawing."""
+        return self.page("Runtime.evaluate", returnByValue=True, expression="""((fx, fy) => { const e = document.elementFromPoint(fx * innerWidth, fy * innerHeight); if (!e) return null;
+            const c = e.closest('a[href],button,input,select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[onclick]'), k = c || e, f = k.form || (c && k.closest('form')), a = e.closest('a[href]');
+            return {url: location.href, tag: e.tagName.toLowerCase(), control: !!c, name: c ? (k.getAttribute('aria-label') || k.innerText || k.value || k.title || '').trim().replace(/\\s+/g, ' ').slice(0, 120) : '',
+                    role: c ? (k.getAttribute('role') || {a: 'link', button: 'button'}[k.tagName.toLowerCase()] || k.tagName.toLowerCase()) : 'picture', href: a ? a.href : '', type: (k.type || '').toLowerCase(),
+                    frame: e.tagName === 'IFRAME', submits: !!(f && f.method !== 'get' && /^(submit|image)$/.test(k.type || '')), folds: k.hasAttribute('aria-expanded'), label: '', search: false}; })"""
+                         + f"({json.dumps(fx)}, {json.dumps(fy)})")["result"].get("value")
+
+    def click_at(self, fx, fy, expected):
+        """A click at a point, only if the page still has there what was approved. Alter's page gets it, not the person's mouse."""
+        if self.at(fx, fy) != expected:
+            raise BrowserError("changed", "the page is no longer what was approved; look again")
+        w, h = self.size()
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            self.page("Input.dispatchMouseEvent", type=kind, x=fx * w, y=fy * h, button="none" if kind == "mouseMoved" else "left", clickCount=0 if kind == "mouseMoved" else 1)
+        self.ready(8)
+
+    def scroll(self, way):
+        """-> whether the page moved"""
+        js = "(() => { const b = scrollY; scrollBy({top: %s * innerHeight * 0.85, behavior: 'instant'}); return scrollY !== b; })()" % (1 if way == "down" else -1)
+        moved = self.page("Runtime.evaluate", expression=js, returnByValue=True)["result"]["value"]
+        self.ready(4)
+        return moved
 
     def close(self):
         try:

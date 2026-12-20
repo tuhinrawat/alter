@@ -584,6 +584,7 @@ TOOLS = [
     fn("read_output", "Read the latest output of a background job and whether it still runs.",
        {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
     fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
+    fn("show_page", 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.', {"title": S, "html": S, "path": {**S, "description": "Instead of html: an .html file of this project"}, "device": {"type": "string", "enum": ["desktop", "phone"]}}, ["title"]),
     fn("use_browser", "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster. An address on localhost must be in the person's Accounts list (Computer panel) first.", {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
     fn("use_apps", 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files, making an Excel file), use run_command instead.', {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}}, ["task"]),
     fn("computer_result", "Go on waiting for a use_browser or use_apps task that was still working.", {}, []),
@@ -602,7 +603,7 @@ TOOLS = [
 ]
 
 
-COMPUTER = {"use_browser", "use_apps", "computer_result"}        # only for the main session, not for helpers
+COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page"}        # only for the main session, not for helpers
 READ_ONLY = {"list_files", "read_file", "search_files", "update_todos"}
 
 
@@ -676,6 +677,11 @@ def record_change(s, ch):
         s.changes.append({"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
                           "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False})
     s.last_change = cid
+    if ch["full"].lower().endswith((".html", ".htm")) and not s.kind:
+        try:
+            H.pages.show(ch["full"], by="code")                       # live in the Preview panel, and again after every edit
+        except (ValueError, OSError):
+            pass
     return msg
 
 
@@ -717,7 +723,7 @@ def do_tool(s, name, args, call_id):
     """Run one tool call; returns (text for the model, ok)."""
     a = args if isinstance(args, dict) else {}
     s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
-               "delegate": "working with a helper", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
+               "delegate": "working with a helper", "show_page": "showing a page", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
                "list_files": "listing files"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
                                                                   if (a.get('path') or a.get('command') or a.get('title')) else "")
     root = s.root
@@ -794,6 +800,9 @@ def do_tool(s, name, args, call_id):
         if name in COMPUTER:
             if s.kind or s.mode == "plan":
                 return "error: not available to helpers or in plan mode.", False
+            if name == "show_page":
+                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p))
+                return text, not err
             asked = "\n".join(m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str) and not m["content"].startswith("["))[-6000:]
             text, err, private = H.computer.tool(name, args, "code", f"code {s.id}", asked)
             if private and not s.private:

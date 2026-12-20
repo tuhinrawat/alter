@@ -5,6 +5,7 @@
 #   {"id":3,"op":"shot","hwnd":123,"path":"C:\\x.png"}        a picture of that window only (not what covers it)
 #   {"id":4,"op":"act","ref":"s2e7","action":"press|set_text|set_number|choose|open|close|scroll","text":"...","number":5,"dir":"down","item":"Large",
 #    "role":"Button","name":"Save"}                           -> done, finished, now (the value read back), as_asked (true, false, or null: nothing to read)
+#   {"id":9,"op":"look","hwnd":123}  "spot"  "click_at"       by sight: the window's picture, what is at a point, a click at a point (fx, fy: 0..1)
 #   {"id":5,"op":"apps"}                                      installed apps Alter may open, by name
 #   {"id":6,"op":"launch","name":"Calculator"}                starts one of those (never a path or arguments) and finds its window
 #   {"id":7,"op":"show","hwnd":123}                           a minimized window comes back, without taking the keyboard
@@ -464,6 +465,61 @@ public static class AlterDesk {
         try { if (p.Current.ExpandCollapseState == ExpandCollapseState.Expanded) DoFold(el, false); } catch (Exception) { }     // gone with the menu, or closed by itself
     }
 
+    // ---- by sight (sight.py): fx, fy are fractions of the window's picture
+    static object Look(IntPtr h, Dictionary<string, object> q) {
+        if (IsIconic(h)) throw new Refuse("minimized", "the window is minimized");
+        RECT r; GetWindowRect(h, out r); int w = r.R - r.L, t = r.B - r.T; if (w <= 0 || t <= 0) throw new Refuse("empty", "the window has no size");
+        using (var bmp = new Bitmap(w, t, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(bmp)) {
+                IntPtr dc = g.GetHdc(); bool ok; try { ok = PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); }
+                if (!ok) throw new Refuse("shot", "Windows could not draw that window");
+            }
+            Bitmap use = bmp;
+            if (q.ContainsKey("fx")) {                                        // the surroundings of a point, with it in the middle, twice as large
+                use = new Bitmap(520, 320, PixelFormat.Format32bppArgb);
+                int x = (int)(F(q, "fx") * w) - 130, y = (int)(F(q, "fy") * t) - 80;
+                using (var g = Graphics.FromImage(use)) { g.Clear(Color.Gray); g.DrawImage(bmp, new Rectangle(0, 0, 520, 320), new Rectangle(x, y, 260, 160), GraphicsUnit.Pixel); }
+            }
+            using (var m = new MemoryStream()) { use.Save(m, ImageFormat.Png); if (use != bmp) use.Dispose(); return new { png = Convert.ToBase64String(m.ToArray()) }; }
+        }
+    }
+    static double F(Dictionary<string, object> q, string k) {
+        double v = Convert.ToDouble(q[k], CultureInfo.InvariantCulture); if (!(v >= 0 && v <= 1)) throw new Refuse("bad", "outside the window"); return v;
+    }
+    // what Windows knows about a point of the window: the smallest control there
+    static AutomationElement Smallest(IntPtr h, double fx, double fy) {
+        RECT r; GetWindowRect(h, out r); var p = new System.Windows.Point(r.L + fx * (r.R - r.L), r.T + fy * (r.B - r.T));
+        AutomationElement best = null; double size = double.MaxValue;
+        foreach (AutomationElement e in Found(h)) try {
+            var b = e.Current.BoundingRectangle; if (!b.Contains(p)) continue;
+            double s = b.Width * b.Height; if (s < size) { size = s; best = e; }
+        } catch (ElementNotAvailableException) { }
+        return best;
+    }
+    static object Spot(IntPtr h, double fx, double fy) {
+        var e = Smallest(h, fx, fy); if (e == null) return new { role = "Picture", name = "", field = false, title = Doc(Title(h)) };
+        object o; bool field = e.Current.IsPassword || (Has(e, ValuePattern.Pattern, out o) && !((ValuePattern)o).Current.IsReadOnly) || Role(e) == "Edit";
+        return new { role = Role(e), name = Cut(e.Current.Name, 160), field = field, title = Doc(Title(h)) };
+    }
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    // a click sent to the part of the window at that point: the person's mouse does not move and the window does not come forward
+    static object ClickAt(IntPtr h, Dictionary<string, object> q) {
+        double fx = F(q, "fx"), fy = F(q, "fy"); var e = Smallest(h, fx, fy);
+        string role = e == null ? "Picture" : Role(e), name = e == null ? "" : Cut(e.Current.Name, 160);
+        if (role != (string)q["role"] || name != (string)q["name"] || Doc(Title(h)) != (string)q["title"]) throw new Refuse("changed", "the window is no longer what was approved; look again");
+        if (e != null && e.Current.IsPassword) throw new Refuse("password", "password fields are never touched by Alter");
+        RECT r; GetWindowRect(h, out r); int sx = r.L + (int)(fx * (r.R - r.L)), sy = r.T + (int)(fy * (r.B - r.T)); IntPtr at = h; POINT p;
+        while (true) {
+            p.X = sx; p.Y = sy; ScreenToClient(at, ref p); IntPtr c = ChildWindowFromPointEx(at, p, 7); if (c == IntPtr.Zero || c == at) break; at = c;
+        }
+        IntPtr l = new IntPtr((p.Y << 16) | (p.X & 0xFFFF));
+        PostMessage(at, 0x200, IntPtr.Zero, l); PostMessage(at, 0x201, new IntPtr(1), l); PostMessage(at, 0x202, IntPtr.Zero, l);
+        return new { done = "clicked" };
+    }
+
     static object Act(Dictionary<string, object> q) {
         Known k; string r = (string)q["ref"], action = (string)q["action"];
         if (!refs.TryGetValue(r, out k)) throw new Refuse("stale", "that control is from an older look at the window; read it again");
@@ -553,6 +609,9 @@ public static class AlterDesk {
                 else if (op == "read") res = Read(Window(q["hwnd"]));
                 else if (op == "shot") res = Shot(Window(q["hwnd"]), (string)q["path"]);
                 else if (op == "act") res = Act(q);
+                else if (op == "look") res = Look(Window(q["hwnd"]), q);
+                else if (op == "spot") res = Spot(Window(q["hwnd"]), F(q, "fx"), F(q, "fy"));
+                else if (op == "click_at") res = ClickAt(Window(q["hwnd"]), q);
                 else if (op == "apps") res = new { apps = Apps().ConvertAll(x => x.Name) };
                 else if (op == "launch") res = Launch((string)q["name"]);
                 else if (op == "show") { IntPtr h = new IntPtr(Convert.ToInt64(q["hwnd"])); if (IsIconic(h)) ShowWindow(h, 4); res = new { shown = true }; }

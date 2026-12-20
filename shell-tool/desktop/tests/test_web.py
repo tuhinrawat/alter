@@ -19,20 +19,20 @@ KITE, GMAIL, GITHUB, NEWS = "https://kite.zerodha.com/holdings", "https://mail.g
 class FakeBrowser:
     """sites: address -> [(role, name, about)]; clicking a link opens it, everything else is only recorded."""
     def __init__(self, sites):
-        self.sites, self.at, self.did, self.n = sites, "about:blank", [], 0
+        self.sites, self.where, self.did, self.n = sites, "about:blank", [], 0
 
     def url(self):
-        return self.at
+        return self.where
 
     def open(self, url):
         self.did.append(("open", url))
-        self.at = self.sites.get(url, url) if isinstance(self.sites.get(url), str) else url
+        self.where = self.sites.get(url, url) if isinstance(self.sites.get(url), str) else url
 
     def read(self):
         self.n += 1
-        self.did.append(("read", self.at))
-        self.rows = {f"p{self.n}e{i}": (r, n, a) for i, (r, n, a) in enumerate(self.sites.get(self.at, []), 1)}
-        return {"url": self.at, "title": "T", "more": 0, "dialog": "", "snap": self.n, "lines": [
+        self.did.append(("read", self.where))
+        self.rows = {f"p{self.n}e{i}": (r, n, a) for i, (r, n, a) in enumerate(self.sites.get(self.where, []), 1)}
+        return {"url": self.where, "title": "T", "drawings": [], "more": 0, "dialog": "", "snap": self.n, "lines": [
             {"ref": k, "role": r, "name": n, "value": None, "states": [], "can": ["type"] if r in ("textbox", "searchbox") else ["click"]} for k, (r, n, _) in self.rows.items()]}
 
     def about(self, ref, role, name):
@@ -42,7 +42,7 @@ class FakeBrowser:
         href = self.rows[ref][2].get("href")
         self.did.append(("click", name))
         if href:
-            self.at = href
+            self.where = href
 
     def type(self, ref, role, name, text):
         self.did.append(("type", name, text))
@@ -171,7 +171,7 @@ class Loop(Base):
         A.keys, old = type("V", (), {"set_cred": staticmethod(lambda *a: None), "get_cred": staticmethod(lambda t: json.dumps({"user": "me", "password": "pw-123"}))}), A.keys
         self.addCleanup(lambda: setattr(A, "keys", old))
         A.set_password({"id": "github", "user": "me", "password": "pw-123"})
-        FakeBrowser.fill_login = lambda s, secret: s.did.append(("fill", secret(s.at))) or "user name and password"
+        FakeBrowser.fill_login = lambda s, secret: s.did.append(("fill", secret(s.where))) or "user name and password"
         login = "https://github.com/login"
         b, r = self.go({login: []}, call("open", url=login), call("sign_in"), self.DONE)
         self.assertEqual(self.cards, [("github.com", "sign_in", "GitHub", None)])
@@ -197,6 +197,89 @@ class Loop(Base):
         A.add({"url": "http://localhost:5173/", "name": "My app"})
         b, r = self.go({"http://localhost:5173/": []}, call("open", url="http://localhost:5173/"), self.DONE, asked="test the form")
         self.assertEqual((self.cards, r["private"]), ([], False))
+
+    PICTURE = {"url": "", "tag": "canvas", "control": False, "name": "", "role": "picture", "href": "", "type": "", "frame": False, "submits": False, "folds": False, "label": "", "search": False}
+    BUY = {**PICTURE, "control": True, "name": "Buy", "role": "button"}
+
+    def test_clicks_by_sight_follow_the_same_rules(self):
+        for found in (self.PICTURE, self.BUY):
+            with self.assertRaises(W.Refused):
+                W.judge_seen(KITE, "the 1 year button", found)        # the model's name for it does not help
+        with self.assertRaises(W.Refused):
+            W.judge_seen(GITHUB, "x", {**self.PICTURE, "type": "password"})
+        with self.assertRaises(W.Refused):
+            W.judge_seen(GITHUB, "x", {**self.PICTURE, "frame": True})
+        self.assertEqual(W.judge_seen(GITHUB, "zoom", self.PICTURE)[0], "ask")
+        A.allow({"id": "github", "change": "allow"})
+        self.assertEqual(W.judge_seen(GITHUB, "zoom", self.PICTURE)[0], "go")
+        self.assertEqual(W.judge_seen(GITHUB, "the zoom button", {**self.BUY, "name": "Delete"})[0], "ask")
+        self.assertEqual(W.judge_seen(GITHUB, "the Delete button", {**self.BUY, "name": "x1"})[0], "ask")
+
+    def test_see_and_click_seen(self):
+        real = W.sight.read, W.sight.locate
+        self.addCleanup(lambda: (setattr(W.sight, "read", real[0]), setattr(W.sight, "locate", real[1])))
+        W.sight.read, W.sight.locate = lambda png, q: "the line ends near 300", lambda png, what, near: (.1, .2, b"crop") if "year" in what else None
+        FakeBrowser.shot, FakeBrowser.at = lambda s, around=None: b"p%d" % len(s.did), lambda s, x, y: dict(self.PICTURE)
+        now, W.sight.now = W.sight.now, lambda png: "Showing: 1 year"
+        self.addCleanup(lambda: setattr(W.sight, "now", now))
+        FakeBrowser.click_at = lambda s, x, y, f: s.did.append(("click_at", x, y))
+        b, r = self.go({GITHUB: []}, call("open", url=GITHUB), call("see", question="where does it end?"), call("click_seen", what="moon"), call("click_seen", what="1 year button"), self.DONE)
+        self.assertIn("the line ends near 300", self.seen[2])
+        self.assertIn("could not be found", self.seen[3])
+        self.assertEqual([c[1:3] for c in self.cards], [("click_seen", "1 year button")])
+        self.assertEqual([x for x in b.did if x[0] == "click_at"], [("click_at", .1, .2)])
+        self.assertNotIn("click_at", [x[0] for x in self.did_before])
+        b, r = self.go({KITE: []}, call("open", url=KITE), call("click_seen", what="1 year button"), self.DONE)
+        self.assertEqual((self.cards, [x for x in b.did if x[0] == "click_at"]), ([], []))
+
+    def test_reading_many_pages_keeps_every_rule(self):
+        a, c, leak = NEWS + "a", NEWS + "c", "https://other.example.org/?q=secret"
+        sites = {a: [("cell", "first", {})], GITHUB: [("cell", "mine", {})], c: [("cell", "third", {})]}
+        b, r = self.go(sites, call("read_pages", urls=[a, "/c", GITHUB, leak, "https://groww.in/"]), self.DONE)
+        self.assertEqual([x[1] for x in b.did if x[0] == "open"], [a, "https:///c", GITHUB] if ("open", "https:///c") in b.did else [a, GITHUB])
+        self.assertEqual(self.cards, [])                              # nothing that needs a question is done on the quiet
+        self.assertIn("first", self.seen[1])
+        self.assertIn("mine", self.seen[1])
+        self.assertEqual(self.seen[1].count("needs the person's yes"), 2)
+        self.assertTrue(r["private"])
+        self.assertTrue(self.go({}, call("read_pages", urls="x"), self.DONE)[1]["done"])
+
+    def test_every_page_of_a_long_job_reaches_the_check(self):
+        sites = {f"{NEWS}{n}": [("cell", f"order {n}", {})] for n in range(12)}
+        got = []
+        self.go(sites, call("read_pages", urls=list(sites)), self.DONE)
+        W.D.check = lambda *x: got.append(x) or {"ok": True, "why": "", "parts": []}
+        left = iter([call("read_pages", urls=list(sites)), self.DONE])
+        W.D.chat = lambda *x, **k: next(left)
+        W.run_task(FakeBrowser(sites), "g", lambda *x: True)
+        (_, windows, _, _, _, _, pages), = got
+        self.assertEqual((len(windows), len(pages)), (W.MAX_PAGES, 12 - W.MAX_PAGES))
+        self.assertIn("order 0", pages[0])
+
+    def test_a_long_job_stays_small(self):
+        page = "PAGE https://x.test/%d\nTITLE \"t\"\n" + "line of text\n" * 2000
+        msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "GOAL " + "g" * 5000}]
+        for n in range(40):
+            msgs += [{"role": "assistant", "content": f"found {n}", "tool_calls": [{}]}, {"role": "tool", "tool_call_id": "t", "content": page % n}]
+            W.D.slim(msgs)
+            self.assertLessEqual(sum(len(m["content"]) for m in msgs), W.D.ROOM)
+        tools = [m["content"] for m in msgs if m["role"] == "tool"]
+        self.assertEqual(tools[-3:], [page % n for n in (37, 38, 39)])
+        self.assertTrue(tools[0].startswith("PAGE https://x.test/0") and "removed to save room" in tools[0])
+        self.assertEqual((len(msgs), msgs[1]["content"][:5], msgs[2]["content"]), (82, "GOAL ", "found 0"))
+        small = [{"role": "system", "content": "s"}, {"role": "user", "content": "g"}]
+        self.assertFalse(W.D.slim(small))
+
+    def test_pointing(self):
+        for reply, want in (('[{"point_2d": [286, 931], "label": "x"}]', (.286, .931)), ('{"x": [844, 281], "y": [270]}', (.844, .281)), ("[]", None), ("", None), ('[{"point_2d": [1200, 5]}]', None), ("it is at 5, 6", None)):
+            self.assertEqual(W.sight.point(reply), want, reply)
+        real = W.sight.ask
+        self.addCleanup(lambda: setattr(W.sight, "ask", real))
+        said = iter(["[]", '[{"point_2d": [100, 200]}]', "No.", '[{"point_2d": [300, 400]}]', "Yes, it is."])          # the close-up has the last word
+        W.sight.ask = lambda *a: next(said)
+        self.assertEqual(W.sight.locate(b"p", "x", lambda x, y: b"%d" % (x * 10)), (.3, .4, b"3"))
+        W.sight.ask = lambda png, q, n: '[{"point_2d": [100, 200]}]' if n > 100 else "no"
+        self.assertIsNone(W.sight.locate(b"p", "x", lambda x, y: b""))
 
     def test_wrong_ref_is_not_clicked(self):
         b, r = self.go({GITHUB: [("button", "Delete", {}), ("tab", "Issues", {})]}, call("open", url=GITHUB), call("click", name="Issues", ref="p1e1"), self.DONE)

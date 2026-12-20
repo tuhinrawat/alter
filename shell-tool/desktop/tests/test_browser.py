@@ -28,6 +28,8 @@ PAGES = {
               "<label>Email <input id=user type=email></label><label>Password <input id=pw type=password></label><button>Sign in</button></form>",
     "/cookie": "<!doctype html><title>c</title><script>document.cookie = 'session=1; max-age=9999'; document.title = document.cookie</script>",
     "/cookie-left": "<!doctype html><title>c</title><script>document.title = document.cookie || 'none'</script>",
+    "/canvas": "<!doctype html><title>Chart</title><body style='margin:0'><canvas id=c width=400 height=300></canvas><button style='position:absolute;left:500px;top:100px;width:100px;height:40px'>Buy now</button><div style='height:3000px'></div>"
+               "<script>c.onclick = (e) => { document.title = 'at ' + e.offsetX + ',' + e.offsetY }</script>",
     "/file": None,
 }
 
@@ -168,6 +170,27 @@ class BrowserTest(unittest.TestCase):
         with self.assertRaises(B.BrowserError) as e:
             self.b.fill_login(lambda url: ("me", "the secret"))
         self.assertNotIn("the secret", str(e.exception))
+
+    def test_by_sight(self):
+        self.go("/canvas")
+        w, h = self.b.size()
+        self.assertEqual([self.b.shot()[:8], self.b.shot((.5, .5))[:8]], [b"\x89PNG\r\n\x1a\n"] * 2)
+        spot = self.b.at(100 / w, 50 / h)
+        self.assertEqual((spot["tag"], spot["control"], spot["role"]), ("canvas", False, "picture"))
+        self.b.click_at(100 / w, 50 / h, spot)
+        self.assertEqual(self.title("at 100,50"), "at 100,50")
+        real = self.b.at(550 / w, 120 / h)
+        self.assertEqual((real["control"], real["name"], real["role"]), (True, "Buy now", "button"))
+        with self.assertRaises(B.BrowserError):                       # something else is there now
+            self.b.click_at(550 / w, 120 / h, spot)
+        self.assertTrue(self.b.scroll("down"))
+        self.b.read()
+        self.assertEqual([(x["id"], x["what"], x["size"]) for x in self.b.drawings], [("d1", "drawing", "400 x 300")])
+        self.b.scroll("down")
+        png, (x, y, fw, fh) = self.b.drawing(0)                       # out of sight: brought back, whole, enlarged
+        self.assertGreater(int.from_bytes(png[16:20], "big"), 700)
+        self.assertEqual(self.b.at(x + fw / 2, y + fh / 2)["tag"], "canvas")
+        self.assertIn(False, (self.b.scroll("down") for _ in range(40)), "never reached the end")
 
     def test_forget_signs_out(self):
         self.assertEqual(self.go("/cookie")["title"], "session=1")

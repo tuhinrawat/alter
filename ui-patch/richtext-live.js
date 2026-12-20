@@ -45,7 +45,7 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "") + LEARNED});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "") + LEARNED});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -60,7 +60,7 @@
         if (i >= 0) {
           const note = "\n\n[Note from the chat app, not written by the user: right now you have a persistent PowerShell terminal on " +
             "this Windows PC through the run_command tool (the user approves each command), plus read_output and stop_job for " +
-            "background jobs" + (webTools() ? ", and web search and page reading" : "") + (hasTool("use_browser") ? ", and use_browser (websites and the user's signed-in accounts) and use_apps (Windows apps)" : "") + ". If earlier replies in this chat said you " +
+            "background jobs" + (webTools() ? ", and web search and page reading" : "") + (hasTool("show_page") ? ", show_page (shows a page you write live next to the chat)" : "") + (hasTool("use_browser") ? ", and use_browser (websites and the user's signed-in accounts) and use_apps (Windows apps)" : "") + ". If earlier replies in this chat said you " +
             "had no terminal or only web tools, that was before the terminal was added; it is available now, so use it when it helps.]";
           const u = out[i];
           if (typeof u.content === "string") out[i] = {...u, content: u.content + note};
@@ -75,6 +75,8 @@
     "carry over between commands; long tasks can run with background: true and be checked with read_output). The user sees each command " +
     "and approves or denies it before it runs, so use it when a command answers the question better than guessing, explain why in " +
     "its description, prefer read-only commands, and never claim you have no terminal access.";
+  const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
+    "Do not write the file with a command, open a browser, or paste the code into the chat.";
   const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: files, folders, Excel or Word files and anything on the PC that a " +
     "command can do: run_command. General facts and news: web search. The user's own accounts (mail, portfolio, GitHub and so on), something on one particular website, or trying out an app on localhost: " +
     "use_browser. A Windows app that has to be operated: use_apps. Both hand the whole task to a helper that sees nothing of this chat, so pass on everything the user said that matters, and add nothing they did not ask for. The user signs in to " +

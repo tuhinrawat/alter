@@ -28,7 +28,7 @@
       <div class="rt-int__body"></div></div>`;
     el.addEventListener("click", onClick);
     el.addEventListener("change", onChange);
-    el.addEventListener("input", (e) => { if (e.target.matches(".rt-int__search")) { query = e.target.value.toLowerCase(); draw(true); } });
+    el.addEventListener("input", (e) => { if (e.target.matches(".rt-int__search")) { query = e.target.value.toLowerCase(); draw(true); searchMarket(); } });
   }, show: () => refresh()});
 
   async function refresh() {
@@ -98,8 +98,79 @@
         <span class="rt-int__ico">${E(c.icon)}</span><b>${E(c.name)}</b><small>${E(c.about)}</small>
         <em>${have.has(c.id) ? "Added" : c.kind === "npx" && !data.node ? "Needs Node.js" : (c.secrets || []).some((s) => !s.optional) ? "Needs a key" : "No key needed"} · ${E(c.category)}</em></button>`).join("");
   }
-  const catalogTab = () => `<input class="st-input rt-int__search" placeholder="Search integrations" value="${E(query)}" spellcheck="false">
-    <div class="rt-int__grid">${catalogCards()}</div>`;
+  const catalogTab = () => `<input class="st-input rt-int__search" type="search" placeholder="Search thousands of connectors and skills" value="${E(query)}" spellcheck="false">
+    <div class="rt-int__grid">${catalogCards()}</div><div class="rt-mk">${marketHtml()}</div>`;
+
+  // ---- the open catalogs: skills.sh and the official MCP registry (market.py)
+  let market = null, marketFor = "", marketTimer = null, picks = null, open = null;
+  const many = (n) => n == null ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M installs` : n >= 1000 ? `${Math.round(n / 1000)}K installs` : `${n} installs`;
+  const skillCard = (s) => `<button type="button" class="rt-int__card" data-mk-skill="${E(s.source)}" data-name="${E(s.skill)}"><span class="rt-int__ico">🧩</span><b>${E(s.name)}</b>
+    <small>by ${E(s.publisher)}${s.known ? " ✓" : ""}</small><em>${E(many(s.installs) || "Skill")}</em></button>`;
+  const serverCard = (s, i) => `<button type="button" class="rt-int__card" data-mk-server="${i}"><span class="rt-int__ico">🔌</span><b>${E(s.name)}</b><small>${E(s.about)}</small>
+    <em>${E(s.publisher)}${s.known ? " ✓" : ""} · ${(s.secrets || []).some((x) => !x.optional) ? "Needs a key" : s.run.kind === "url" ? "Online" : "Runs on this PC"}</em></button>`;
+  function marketHtml() {
+    if (open) return open;
+    const q = query.trim();
+    if (q.length < 2) return picks ? `<h4>Good skills to start with</h4>` + picks.map((g) => `<div class="rt-int__note">${E(g.group)}</div><div class="rt-int__grid">${g.skills.map(skillCard).join("")}</div>`).join("") : "";
+    if (!market || marketFor !== q) return `<div class="rt-sb__empty">Searching the catalogs…</div>`;
+    return (market.problems || []).map((p) => `<div class="rt-int__note">${E(p)}</div>`).join("") +
+      `<h4>Skills (${market.skills.length})</h4><div class="rt-int__grid">${market.skills.map(skillCard).join("") || "None found."}</div>` +
+      `<h4>Connectors (${market.servers.length})</h4><div class="rt-int__grid">${market.servers.map(serverCard).join("") || "None found."}</div>` +
+      `<div class="rt-int__note">From skills.sh and the official MCP registry. ✓ is a well-known publisher, or the maker of that service. Alter has not checked the others: read before you add.</div>`;
+  }
+  const drawMarket = () => { const m = panel.el && panel.el.querySelector(".rt-mk"); if (m) m.innerHTML = marketHtml(); };
+  async function searchMarket() {
+    clearTimeout(marketTimer); open = null; drawMarket();
+    const q = query.trim(); if (q.length < 2) { if (!picks) try { picks = (await api("/picks")).picks; drawMarket(); } catch (e) {} return; }
+    marketTimer = setTimeout(async () => {
+      let r; try { r = await api("/search?q=" + encodeURIComponent(q)); } catch (e) { r = {skills: [], servers: [], problems: [e.message]}; }
+      if (query.trim() === q) { market = r; marketFor = q; drawMarket(); }
+    }, 300);
+  }
+  async function onMarket(t) {
+    const sk = t.closest("[data-mk-skill]"), sv = t.closest("[data-mk-server]"), act = t.closest("[data-mk]");
+    if (sk) {
+      open = `<div class="rt-sb__empty">Reading the skill…</div>`; drawMarket();
+      try {
+        const s = await api(`/look?source=${encodeURIComponent(sk.dataset.mkSkill)}&skill=${encodeURIComponent(sk.dataset.name)}`);
+        open = `<div class="rt-int__review"><button type="button" class="st-btn st-btn--ghost" data-mk="back">⬅ Back</button><h3>🧩 ${E(s.title)}</h3><p>${E(s.about)}</p>
+          <div class="rt-int__facts"><b>Published by</b><p>${E(s.publisher)}${s.known ? " ✓" : " (not checked by Alter)"} · <a href="${E(s.url)}" target="_blank" rel="noopener">GitHub</a></p><b>Contains</b><p>${s.files.length} file(s)${
+            s.scripts ? `, ${s.scripts} of them scripts. They only run if you approve a command.` : ", no scripts"}</p><b>Licence</b><p>${E(s.license)}${s.restricted ? " - all rights reserved: read it before you use this skill" : ""}</p></div>
+          <details><summary>Read what it tells Qwen</summary><pre class="rt-int__skilltext">${E(s.text)}</pre></details>
+          <button type="button" class="st-btn" data-mk="install" data-source="${E(s.source)}" data-name="${E(s.skill)}">Install</button></div>`;
+      } catch (e) { open = `<div class="rt-int__review"><button type="button" class="st-btn st-btn--ghost" data-mk="back">⬅ Back</button><p>${E(e.message)}</p></div>`; }
+      return drawMarket();
+    }
+    if (sv) {
+      const s = market.servers[+sv.dataset.mkServer]; chosen = s;
+      open = `<div class="rt-int__review"><button type="button" class="st-btn st-btn--ghost" data-mk="back">⬅ Back</button><h3>🔌 ${E(s.name)}</h3><p>${E(s.about)}</p>
+        <div class="rt-int__facts"><b>Published by</b><p>${E(s.publisher)}${s.known ? " ✓" : " (not checked by Alter)"}${s.url ? ` · <a href="${E(s.url)}" target="_blank" rel="noopener">More about it</a>` : ""}</p>
+          <b>Runs</b><p>${s.run.kind === "url" ? `On the internet at ${E(s.run.url)}. It gets whatever Qwen sends to its tools.` : `On this PC: ${E(s.run.args[1])}, downloaded from npm. It can do what any program you start can do.`}</p></div>
+        ${keyInputs({secrets: (s.secrets || []).map((x) => ({...x, key: x.key.toUpperCase().replace(/[^A-Z0-9_]/g, "_"), set: false}))})}
+        <button type="button" class="st-btn" data-mk="add">Add and test</button>${s.run.kind === "url" && !s.secrets.length ? ` <button type="button" class="st-btn st-btn--ghost" data-mk="signin">Add with a sign-in</button>
+          <p class="rt-int__small">Choose the sign-in if this service needs your account: your browser opens its own sign-in page.</p>` : ""}</div>`;
+      return drawMarket();
+    }
+    const a = act.dataset.mk;
+    if (a === "back") { open = null; return drawMarket(); }
+    act.disabled = true; act.textContent = a === "install" ? "Installing…" : "Adding…";
+    try {
+      if (a === "install") {
+        const r = await api("/market/skill", {source: act.dataset.source, skill: act.dataset.name});
+        say("ok", `${r.installed[0]} is installed`, "Qwen reads it when a task needs it."); open = null; return refresh();
+      }
+      const s = chosen, secrets = {};
+      for (const i of panel.el.querySelectorAll(".rt-mk [data-secret]")) if (i.value.trim()) secrets[i.dataset.secret] = i.value.trim();
+      const run = a === "signin" ? {kind: "command", command: "npx", args: ["-y", "mcp-remote", s.run.url]} : s.run;
+      const r = await api("/add", {custom: {name: s.name.slice(0, 30), about: s.about, secrets: a === "signin" ? [] : s.secrets, ...run}, secrets});
+      open = null; tab = "connected"; await refresh();
+      if (a === "signin") say("ok", `${s.name} is added`, "Finish the sign-in in your browser, then press Reload now.");
+      const x = await api("/test", {id: r.item.id}); await refresh();
+      if (x.ok) say("ok", "It works", `${x.tools.length} tools found. Click Reload now to give them to Qwen.`);
+      else say("warn", "Added, but the test failed", `${x.error}${/401|unauthor/i.test(x.error || "") && a !== "signin" ? " It needs your account: remove it and choose Add with a sign-in." : ""}`);
+    } catch (e) { act.disabled = false; act.textContent = a === "install" ? "Install" : "Add and test"; say("warn", "That did not work", e.message); }
+  }
+  let chosen = null;
 
   function reviewCard() {
     const c = review;
@@ -121,8 +192,9 @@
   // ------------------------------------------------------------------ actions
   async function onClick(e) {
     const t = e.target;
-    const go = t.closest("[data-goto]"); if (go) { e.preventDefault(); tab = go.dataset.goto; review = null; return draw(); }
-    const tb = t.closest("[data-tab]"); if (tb) { tab = tb.dataset.tab; review = null; return draw(); }
+    const go = t.closest("[data-goto]"); if (go) { e.preventDefault(); tab = go.dataset.goto; review = null; open = null; draw(); if (tab === "catalog") searchMarket(); return; }
+    const tb = t.closest("[data-tab]"); if (tb) { tab = tb.dataset.tab; review = null; open = null; draw(); if (tab === "catalog") searchMarket(); return; }
+    if (t.closest(".rt-mk button")) return onMarket(t);
     const rv = t.closest("[data-review]");
     if (rv) { if (rv.hasAttribute("data-have")) { tab = "connected"; return draw(); } review = data.catalog.find((c) => c.id === rv.dataset.review); return draw(); }
     const a = t.closest("[data-act]"); if (!a || a.matches("input")) return;

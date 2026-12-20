@@ -20,6 +20,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import frontier_keys as K   # noqa: E402
+import market as M          # noqa: E402
 
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
@@ -212,7 +213,7 @@ def add(body):
             key = re.sub(r"[^A-Z0-9_]", "_", (s.get("key") or "").upper())[:40]
             if not key:
                 continue
-            sec = {"key": key, "label": s.get("label") or key}
+            sec = {"key": key, "label": s.get("label") or key, **({"optional": True} if s.get("optional") else {})}
             if it["kind"] == "url":
                 sec.update(header=s.get("header") or "Authorization", prefix=s.get("prefix", "Bearer "))
             else:
@@ -426,6 +427,15 @@ def install_skill(body):
         return 502, {"error": f"could not download it: {e}"}
 
 
+def market_skill(body):
+    """Installs one skill found in the catalog, from its GitHub repository."""
+    source, skill = str(body.get("source") or ""), str(body.get("skill") or "")
+    try:
+        return 200, {"ok": True, "installed": [_install_tree(M.skill_files(source, skill), f"https://github.com/{source} ({skill})")]}
+    except (M.MarketError, ValueError, zipfile.BadZipFile, OSError) as e:
+        return 400, {"error": str(e)}
+
+
 def skill_toggle(body):
     with lock:
         d = state()
@@ -545,8 +555,17 @@ def handle(method, path, q, body):
             return 200, overview()
         if p == "/skill":
             return skill_text(q("name"))
+        if p == "/search":
+            return 200, M.search(q("q"))
+        if p == "/picks":
+            return 200, {"picks": M.picks()}
+        if p == "/look":
+            try:
+                return 200, M.look(q("source"), q("skill"))
+            except (M.MarketError, zipfile.BadZipFile) as e:
+                return 400, {"error": str(e)}
         return 404, {"error": "not found"}
-    routes = {"/add": add, "/secret": set_secret, "/toggle": toggle, "/remove": remove, "/skill/install": install_skill,
+    routes = {"/add": add, "/secret": set_secret, "/toggle": toggle, "/remove": remove, "/skill/install": install_skill, "/market/skill": market_skill,
               "/skill/toggle": skill_toggle, "/skill/remove": skill_remove}
     if p in routes:
         return routes[p](body)

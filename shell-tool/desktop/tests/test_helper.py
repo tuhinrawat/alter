@@ -3,16 +3,19 @@
     python -I test_helper.py
 Everything is event-driven (the dummy app and the helper say when they are ready); only processes started here are ended.
 """
+import base64
 import ctypes
 import json
 import os
 import queue
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(os.path.dirname(HERE), "helper.ps1")
@@ -263,6 +266,35 @@ class HelperTest(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
         self.assertEqual(self.act(c["Save"])["code"], "disabled")                    # what is under a dialog cannot be pressed
         self.assertTrue(self.act(self.controls()["OK"])["ok"])
+
+    def test_by_sight(self):
+        png = base64.b64decode(self.ok("look", hwnd=self.hwnd)["png"])
+        w, h = struct.unpack(">II", png[16:24])
+        self.assertEqual((png[:8], struct.unpack(">II", base64.b64decode(self.ok("look", hwnd=self.hwnd, fx=.5, fy=.5)["png"])[16:24])), (b"\x89PNG\r\n\x1a\n", (520, 320)))
+        r, c = wintypes.RECT(), wintypes.POINT(630 + 100, 20 + 80)                   # the middle of the drawn Green button
+        u = ctypes.windll.user32
+        u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        u.GetWindowRect(ctypes.c_void_p(self.hwnd), ctypes.byref(r))
+        u.ClientToScreen(ctypes.c_void_p(self.hwnd), ctypes.byref(c))
+        at = {"fx": (c.x - r.left) / w, "fy": (c.y - r.top) / h}
+        spot = self.ok("spot", hwnd=self.hwnd, **at)
+        self.assertFalse(spot["field"])
+        say = {k: spot[k] for k in ("role", "name", "title")}
+        self.assertEqual(self.ask("click_at", hwnd=self.hwnd, **at, **{**say, "name": "other"})["code"], "changed")
+        u.GetForegroundWindow.restype = ctypes.c_void_p
+        before = u.GetForegroundWindow()
+        self.ok("click_at", hwnd=self.hwnd, **at, **say)
+        end = time.monotonic() + 5
+        while base64.b64decode(self.ok("look", hwnd=self.hwnd)["png"]) == png:
+            self.assertLess(time.monotonic(), end, "the click did not arrive")
+        self.assertTrue(u.GetForegroundWindow() != self.hwnd or before == self.hwnd, "the click took the keyboard")
+        self.act(self.controls()["Save"])
+        while not os.path.exists(self.state):
+            self.assertLess(time.monotonic(), end + 5)
+            time.sleep(0.02)
+        with open(self.state, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["drawn"], "Green")
+        self.assertEqual(self.ask("look", hwnd=self.hwnd, fx=1.5, fy=0)["code"], "bad")
 
     def test_only_listed_apps_start(self):
         apps = self.ok("apps")["apps"]

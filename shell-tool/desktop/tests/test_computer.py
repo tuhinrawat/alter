@@ -279,6 +279,11 @@ class ComputerTest(unittest.TestCase):
         for result in ("refused: x", "not run", "declined", "not known whether it happened (x)", "text set, but read back as \"x\": not as asked"):
             self.assertFalse(self.verdict(checked(proof=["S1"]), checked(proof=["S1"]), result=result)["ok"], result)
 
+    def test_a_fresh_look_at_the_picture_is_evidence(self):
+        self.model(checked(proof=["P1"]), checked(proof=["P2"]), checked(proof=["P2"]))
+        self.assertTrue(C.D.check("g", [], [], "", [("the 1 year view is shown", ["1 year"])], ["Showing: 1 year"])["ok"])
+        self.assertFalse(C.D.check("g", [], [], "", [("the 1 year view is shown", [])], ["Showing: 1 year"])["ok"])
+
     def test_exact_values_are_compared_here(self):
         r = self.verdict(checked(proof=["s9e2"]), name="Asha Varma")  # the model says met all the same
         self.assertEqual((r["ok"], r["parts"][0]["state"]), (False, "not met"))

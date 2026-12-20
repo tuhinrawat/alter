@@ -30,6 +30,7 @@ VRAM_RESERVE_MIB = "2048"
 MCP = {"exa": {"url": "https://mcp.exa.ai/mcp"},
        "shell": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "shell_mcp.py")]}}
 MCP_TIMEOUT = 660
+MCP_ROUNDS = 60             # how often one chat answer may use tools (Strata's own default is 8): a long job needs many
 
 sys.path.insert(0, UI)
 import apply_ui_patch as P      # noqa: E402  (the same file list and page tags the manual script uses)
@@ -109,7 +110,7 @@ def config_problems(d):
     for name, cfg in servers.items():
         if name not in wanted and ours(name, cfg):
             probs.append(f"{name} tool (switched off)")
-    if (d.get("mcp") or {}).get("timeout_s") != MCP_TIMEOUT:
+    if (d.get("mcp") or {}).get("timeout_s") != MCP_TIMEOUT or (d.get("mcp") or {}).get("max_rounds") != MCP_ROUNDS:
         probs.append("tool time limit")
     ua = d.get("user_args") or []
     if "--vram-reserve-mib" not in ua or ua[ua.index("--vram-reserve-mib") + 1:ua.index("--vram-reserve-mib") + 2] != [VRAM_RESERVE_MIB]:
@@ -123,7 +124,7 @@ def fix_config(path, d):
     for name in [n for n, c in servers.items() if n not in wanted and ours(n, c)]:
         del servers[name]
     servers.update(wanted)
-    d.setdefault("mcp", {})["timeout_s"] = MCP_TIMEOUT
+    d.setdefault("mcp", {}).update(timeout_s=MCP_TIMEOUT, max_rounds=MCP_ROUNDS)
     ua = list(d.get("user_args") or [])
     while "--vram-reserve-mib" in ua:
         i = ua.index("--vram-reserve-mib")
