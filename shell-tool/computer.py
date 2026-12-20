@@ -1,4 +1,6 @@
-"""computer.py - the Computer panel's backend (/computer/*, served by terminal_host.py): one desktop task at a time.
+"""computer.py - the Computer panel's backend (/computer/*, served by terminal_host.py): one browser task and one app task at a time.
+
+More tasks wait for their turn. A task the chat starts with wait: false goes on while the conversation does, and is asked for later.
 
 The person writes a goal and picks an open window, or lets the model choose; the local model works the controls of the windows it
 may use (desktop\\desktop.py). Opening an app, the first use of another window and every
@@ -21,7 +23,10 @@ H = None                                   # terminal_host, set by init()
 helper = D.Helper()
 lock = threading.Lock()
 signing = []                               # [(account id, process)] while the person's sign-in window is open; one window, a tab for each site
-task, history = None, []                   # the running or last task; earlier ones, newest first (this run of the host)
+task = None                                # the task that was started last
+active, finished = [], []                  # running or waiting, oldest first; ended, newest first (this run of the host)
+lanes = {"browser": threading.Lock(), "apps": threading.Lock()}          # held by the task that is at work there
+MAX_ACTIVE = 6
 
 
 def init(host):
@@ -92,36 +97,33 @@ def start(body, by=None, asked=None, call=None, tainted=False):
         if not win or win["blocked"]:
             return 400, {"error": "that window is closed, or Alter may not use it"}
     with lock:
-        if task and task["running"]:
-            return 409, {"error": "a task is already running; stop it first"}
-        remember_last()
+        if len(active) >= MAX_ACTIVE:
+            return 409, {"error": f"{len(active)} tasks are already running or waiting; stop one first"}
         task = new_task(goal, win["app"], win["title"], by, call, asked, tainted)
         threading.Thread(target=_run, args=(task, win["hwnd"]), daemon=True).start()
-    return 200, status()
+        mine = task["id"]
+    return 200, {**status(), "started": mine}
 
 
 def run_quiet(goal, by, proof=None):
     """One browser task that only reads, with the window minimized and nobody asked (the morning brief). Waits for its end. -> the task"""
     global task
     with lock:
-        if signing_in() or (task and task["running"]):
+        if signing_in() or busy("browser"):
             return {"done": False, "verified": False, "summary": "Alter's browser was in use", "why": ""}
-        remember_last()
         t = task = new_task(goal, "Alter's browser", "", by, None, None, False)
     _run(t, "browser", quiet=True, proof=proof)
     return t
 
 
-def remember_last():
-    if task:
-        history.insert(0, {k: task[k] for k in ("goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")})
-        del history[20:]
-
-
 def new_task(goal, app, title, by, call, asked, tainted):
-    return {"id": uuid.uuid4().hex[:8], "goal": goal, "app": app, "title": title, "running": True, "steps": [],
+    """Called with the lock held. waiting: another task of its kind is at work."""
+    lane = "browser" if app == "Alter's browser" else "apps"
+    t = {"lane": lane, "waiting": busy(lane), "background": False, "id": uuid.uuid4().hex[:8], "goal": goal, "app": app, "title": title, "running": True, "steps": [],
             "by": by, "done": None, "verified": None, "summary": "", "why": "", "parts": [], "secs": 0, "call": None, "started": time.time(),
             "stop": threading.Event(), "ended": threading.Event(), "tool_call": call, "asked": asked, "tainted": tainted, "private": False}
+    active.append(t)
+    return t
 
 
 def _run(t, hwnd, quiet=False, proof=None):
@@ -130,11 +132,17 @@ def _run(t, hwnd, quiet=False, proof=None):
         rows, flat = card(steps)
         # the key is new every time, so a step declined in an earlier task is asked again instead of being declined from memory
         decision, _ = H.ask(flat, why, False, t["call"],
-                            extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows, "app": app, "by": t["by"]}, key=f"{t['id']} {uuid.uuid4().hex}")
+                            extra={"kind": "desktop", "cwd": f"{app} - task {t['id']}", "goal": t["goal"], "steps": rows, "app": app, "by": t["by"], "stopped": t["stop"]}, key=f"{t['id']} {uuid.uuid4().hex}")
         t["call"] = None
         return decision == "allow"
+    lane, mine = lanes[t["lane"]], False
     try:
-        if hwnd == "browser":
+        while not t["stop"].is_set() and not (mine := lane.acquire(timeout=0.2)):
+            pass
+        t["waiting"], t["began"] = False, time.time()
+        if t["stop"].is_set():
+            r = {"done": False, "verified": False, "summary": "stopped by the person before it began", "why": ""}
+        elif hwnd == "browser":
             b = B.Browser(local=A.local_pairs(), **({"minimized": True} if quiet else {}))
             try:
                 r = W.run_task(b, t["goal"], confirm, t["stop"], t["steps"].append, log=A.note, asked=t["asked"], tainted=t["tainted"], **({"quiet": True, "proof": proof} if quiet else {}))
@@ -156,15 +164,21 @@ def _run(t, hwnd, quiet=False, proof=None):
     except Exception as e:      # noqa: BLE001 - the panel must never be left on "running"
         H.log(f"computer task {t['id']}: {e!r}")
         r = {"done": False, "verified": False, "summary": f"the task failed: {e}", "why": ""}
-    t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["started"], 1), running=False)
+    t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["began"], 1), ended_at=time.time(), running=False)
+    with lock:
+        active.remove(t)
+        finished.insert(0, t)
+        del finished[21:]
+    if mine:
+        lane.release()
     t["ended"].set()
     odd = [f"{n}:{s['action']}" for n, s in enumerate(t["steps"], 1) if any(w in s["result"] for w in ("not seen:", "not as asked", "not known", "nothing in the picture"))]
     H.log(f"computer task {t['id']} in {t['app'] or 'apps of its choice'}: done={t['done']} verified={t['verified']} steps={len(t['steps'])}" + (f" unclear={','.join(odd)}" if odd else ""))
 
 
-def stop():
-    t = task
-    if t and t["running"]:
+def stop(which=None):
+    """Stops one task, by its id, or all of them."""
+    for t in [t for t in list(active) if which in (None, t["id"])]:
         t["stop"].set()
         with H.lock:                                          # a card that is waiting goes away: the step does not happen
             item = H.pending.get(H.by_call.get(t["call"]))
@@ -186,10 +200,18 @@ def tool(name, args, by, call, asked, tainted=None):
                           bool(outbound.foreign(str(args.get("task") or ""))) if tainted is None else tainted)
         if code != 200:
             return f"error: {out['error']}", True, False
-    t = task
-    if not t or t["by"] != by:
-        return "error: you have not started a browser or app task", True, False
-    t["tool_call"] = call
+        t = next(x for x in [*active, *finished] if x["id"] == out["started"])
+        if args.get("wait") is False:
+            t["background"], t["tool_call"] = True, None
+            return (f"STARTED task {t['id']}" + (", which waits until the task before it has ended" if t["waiting"] else "") + ". It goes on by itself while you keep talking with the person; they see it above the message box. "
+                    f"Do not wait for it now: answer, or start the next task. Get its result with computer_result, task: \"{t['id']}\", when the person asks for it or you need it."), False, False
+    else:
+        own = [x for x in ([*active[::-1], *finished] or ([task] if task else [])) if x["by"] == by]
+        t = next((x for x in own if x["id"] == args["task"]), None) if args.get("task") else own[0] if own else None
+        if not t:
+            return "error: you have not started " + ("a task with that id; yours are: " + ", ".join(f"{x['id']} ({x['goal'][:60]})" for x in own[:6]) if own else "a browser or app task"), True, False
+    if not t.get("background"):
+        t["tool_call"] = call
     if not t["ended"].wait(TOOL_WAIT_S):
         last = t["steps"][-1] if t["steps"] else None
         return (f"Still working after {round(time.time() - t['started'])} s, {len(t['steps'])} step(s) so far" + (f", last: {last['action']} {last['control'][:120]}" if last else "")
@@ -207,19 +229,25 @@ def tool(name, args, by, call, asked, tainted=None):
 
 
 def cancel(call):
-    """The reply that asked for the task was stopped: so is the task."""
-    t = task
-    if t and t["running"] and t["by"] and t["tool_call"] == call:
-        stop()
+    """The reply that asked for the task was stopped: so is the task, unless it was meant to go on by itself."""
+    for t in list(active):
+        if t["by"] and t["tool_call"] == call:
+            stop(t["id"])
 
 
-def busy():
-    return bool(task and task["running"])
+def busy(lane=None):
+    return any(lane in (None, t["lane"]) for t in active)
+
+
+def shown(t):
+    return {k: v for k, v in t.items() if k not in ("stop", "call", "ended", "tool_call", "asked", "tainted")}
 
 
 def status():
-    t = task
-    return {"task": None if not t else {k: v for k, v in t.items() if k not in ("stop", "call", "ended", "tool_call", "asked", "tainted")}, "history": history}
+    """task: the one started last; tasks: what runs or waits, and what ended by itself in the last half hour, so that the page can tell."""
+    rows = list(active) + [t for t in finished if t["background"] and time.time() - t["ended_at"] < 1800]
+    return {"task": shown(task) if task else None, "tasks": [shown(t) for t in rows],
+            "history": [{k: t[k] for k in ("id", "goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")} for t in finished if t is not task][:20]}
 
 
 # ------------------------------------------------------------------ accounts
@@ -238,7 +266,7 @@ OPEN = "the sign-in window is still open, and Alter's browser can only be open o
 def browser_free(window=True):
     if window and signing_in():
         raise A.AccountError(OPEN)
-    if task and task["running"] and task["app"] == "Alter's browser":
+    if busy("browser"):
         raise A.AccountError("a browser task is running; stop it first")
 
 
@@ -279,7 +307,7 @@ def look_at_logins():
     """Opens Alter's browser unseen for under a second, only when nothing else uses it."""
     global looked
     with lock:
-        if signing_in() or (task and task["running"]):
+        if signing_in() or busy("browser"):
             return
         looked = time.time()
         try:
@@ -365,7 +393,7 @@ def handle(method, path, q, body):
         if method == "POST" and p == "/start":
             return start(body)
         if method == "POST" and p == "/stop":
-            return stop()
+            return stop(body.get("id"))
     except A.AccountError as e:
         return 400, {"error": str(e)}
     except (D.DesktopError, B.BrowserError) as e:

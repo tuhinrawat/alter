@@ -129,6 +129,18 @@ class Making(Base):
         self.assertTrue(any("Something may be missing" in p for p in b["problems"]))
 
 
+class InChat(Base):
+    def test_read_in_chat(self):
+        self.assertTrue(R.tool({})[1])                                                      # none yet
+        os.makedirs(R.DIR)
+        b = {"id": "2026-12-20-083000-ab12", "at": time.time(), "sources": [{"name": "Broker", "done": True, "checked": True}], "problems": [], "look": ["BETA: -6.0%"], "news": [], "totals": [{"account": "Broker", "value": 3205.0, "currency": "USD", "invested": None}],
+             "holdings": [{"name": "Beta Ltd", "symbol": "BETA", "quantity": 1000.0, "price": 3.0, "value": 3000.0, "invested": None, "currency": "USD"}], "mail": [{"sender": "Asha", "subject": "Draft", "why": "comments", "when": ""}]}
+        with open(os.path.join(R.DIR, b["id"] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(b, f)
+        text, bad, private = R.tool({})
+        self.assertTrue(private and not bad and text.startswith("PRIVATE") and "quantity 1000.0" in text and "EMAIL from Asha" in text, text)
+
+
 class Clock(Base):
     def test_when(self):
         s = {**R.DEFAULTS, "on": True, "time": "08:30", "days": [0, 1, 2, 3, 4]}

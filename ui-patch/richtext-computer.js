@@ -52,22 +52,30 @@
   // a task Qwen started from the chat or Code box: what it is doing and a Stop button, right above the message box
   const strip = document.createElement("div"); strip.className = "rt-pclive"; strip.hidden = true; strip.setAttribute("role", "status");
   const comp = document.querySelector(".st-composer") || document.querySelector("form"); if (comp) comp.parentNode.insertBefore(strip, comp);
-  function live(t) {
-    const on = !!(t && t.running && t.by), s = on && t.steps[t.steps.length - 1], w = s && (DID[s.action] || [s.action, s.action]);
-    strip.hidden = !on; if (!on) { strip.dataset.k = ""; return; }
-    const k = t.id + t.steps.length; if (strip.dataset.k === k) return; strip.dataset.k = k;
-    strip.innerHTML = `<span><b>${t.app === "Alter's browser" ? "Using Alter's browser" : "Using your apps"}</b> ${s ? `${E(w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])} ${E(String(s.control).slice(0, 90))}` : "Starting…"}</span>
-      <button type="button" class="rt-f__btn rt-pc__stop">Stop</button>`;
+  const seen = new Set();                                          // ended background tasks the person has dealt with
+  const last = (t) => { const s = t.steps[t.steps.length - 1], w = s && (DID[s.action] || [s.action, s.action]); return s ? `${E(w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])} ${E(String(s.control).slice(0, 90))}` : "Starting…"; };
+  function live(d) {
+    const rows = (d.tasks || []).filter((t) => t.by && !seen.has(t.id));
+    const k = rows.map((t) => [t.id, t.steps.length, t.running, t.waiting].join()).join("|"); strip.hidden = !rows.length;
+    if (strip.dataset.k === k) return; strip.dataset.k = k;
+    strip.innerHTML = rows.map((t) => { const what = `<small title="${E(t.goal)}">${E(t.goal.slice(0, 60))}${t.goal.length > 60 ? "…" : ""}</small>`;
+      return t.running ? `<div class="rt-pclive__row"><span><b>${t.waiting ? "Waiting its turn" : t.app === "Alter's browser" ? "Using Alter's browser" : "Using your apps"}</b> ${t.waiting ? "" : last(t)}${rows.length > 1 || t.waiting ? what : ""}</span><button type="button" class="rt-f__btn rt-pc__stop" data-live-stop="${E(t.id)}">Stop</button></div>`
+        : `<div class="rt-pclive__row"><span><b>${t.done ? "Finished" : "Not done"}</b> ${what}</span><button type="button" class="rt-f__btn" data-live-ask="${E(t.id)}">Ask for the result</button><button type="button" class="rt-f__btn" data-live-ok="${E(t.id)}" aria-label="Dismiss">✕</button></div>`; }).join("");
   }
-  strip.addEventListener("click", async (e) => { if (e.target.closest("button")) try { draw(await api("/stop", {})); } catch (err) { say("warn", "Computer", err.message); } });
+  strip.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return; const {liveStop, liveAsk, liveOk} = b.dataset;
+    if (liveStop) { try { draw(await api("/stop", {id: liveStop})); } catch (err) { say("warn", "Computer", err.message); } return; }
+    seen.add(liveAsk || liveOk); strip.dataset.k = "x";
+    if (liveAsk) { const box = (document.querySelector(".st-composer") || document).querySelector("textarea"); if (box) { box.value = `What is the result of the task ${liveAsk}?`; box.dispatchEvent(new Event("input", {bubbles: true})); box.focus(); } }
+    poll();
+  });
   function draw(d) {
-    live(d.task);
-    const t = d.task, run = !!(t && t.running);
-    $('[data-pc="start"]').disabled = run;
-    $('[data-pc="stop"]').hidden = !run;
-    W.StrataSidebar.badge("computer", run ? 1 : 0);
+    live(d);
+    const t = d.task, run = !!(t && t.running), some = (d.tasks || []).filter((x) => x.running).length;
+    $('[data-pc="stop"]').hidden = !some; $('[data-pc="stop"]').textContent = some > 1 ? `Stop all ${some}` : "Stop now";
+    W.StrataSidebar.badge("computer", some);
     if (!t) { $("[data-pc-out]").innerHTML = drawn = ""; return; }
-    const state = run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
+    const state = t.waiting ? ["wait", "Waiting its turn"] : run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
     const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
     drawn = now;
     const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · ${t.by === "brief" ? "for your morning brief" : `asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}`}` : ""}</div><div>${E(t.goal)}</div>
@@ -79,7 +87,7 @@
   async function poll() {
     clearTimeout(timer);
     let run = false;
-    try { const d = await api("/status"); draw(d); run = !!(d.task && d.task.running); } catch (e) { /* the host is restarting */ }
+    try { const d = await api("/status"); draw(d); run = (d.tasks || []).some((t) => t.running); } catch (e) { /* the host is restarting */ }
     if (!document.hidden) timer = setTimeout(poll, run ? 1000 : W.StrataSidebar.isOpen("computer") ? 5000 : 2500);
   }
   // ---- accounts: the sites Alter may use. A password goes in here and never comes back out.

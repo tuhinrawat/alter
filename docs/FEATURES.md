@@ -252,6 +252,26 @@ click, or let it be made every chosen day at a time you set. It is off until you
 
 `test_brief.py` checks the rules; `eval_brief.py` makes whole briefs with the local model from a made-up broker and inbox.
 
+In Chat and Code you can ask about the latest brief ("what is in my brief today", "put those holdings in Excel") without your accounts being
+read again.
+
+## Files and Windows settings
+
+Ask in Chat or Code: "sort my Downloads by type", "find the PDF with my rent agreement", "undo that", "set the volume to 30", "turn on dark mode".
+
+- **Files:** the model says what it wants, code works out the exact changes, and one card lists every file before anything happens. Nothing is
+  overwritten (a taken name becomes "name (2)"), deleting goes to the Recycle Bin, and the last changes can be undone, also from there.
+  Windows, programs, app data, hidden files and Alter itself are off limits. Finding files needs no card and reads names, never contents.
+- **Settings Alter can change**, each with a card and read back afterwards: dark mode, transparency, file extensions, hidden files, taskbar
+  alignment, volume, mute, mouse speed, scroll lines, screen-off and sleep time, wallpaper. For others it opens the right Settings page.
+  Security, sign-in, accounts, updates, privacy and network are on neither list.
+
+## Several tasks at once
+
+One browser task and one app task can run at the same time; more wait their turn. With "in the background" the conversation goes on
+meanwhile: each task has its own line and Stop button above the message box, and a finished one offers **Ask for the result**. All of them
+share one model, so each is slower while others work.
+
 ## Excel and Word files
 
 Ask "put my holdings in an Excel file with profit and totals" or "write this up as a Word document" in Chat or Code. The file is made,

@@ -26,7 +26,9 @@ def read_result(verified):
     ended = threading.Event()
     ended.set()
     C.task = {"by": "chat", "ended": ended, "started": time.time() - 1500, "secs": 133.0, "done": True, "verified": verified, "private": True, "steps": [],
-              "why": "" if verified else "the amounts were not seen on the page", "summary": HOLD, "tool_call": None}
+              "why": "" if verified else "the amounts were not seen on the page", "summary": HOLD, "tool_call": None, "id": "t1", "goal": ASK, "background": False}
+    C.active.clear()
+    C.finished.clear()
     return C.tool("computer_result", {}, "chat", "x", "")[0]
 
 

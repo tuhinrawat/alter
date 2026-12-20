@@ -350,15 +350,69 @@ class ComputerTest(unittest.TestCase):
         self.until(lambda: got)
         self.assertIn("Call computer_result", got[0][0])
         self.assertTrue(C.tool("computer_result", {}, "code", "code 1", "")[1], "Code mode got the chat's task")
-        again = self.ask_tool(call_id="chat 9", name="computer_result")
+        again = self.ask_tool(call_id="chat 9", name="computer_result", task=None)
         self.until(lambda: again)
         C.cancel("chat 9")                                            # the later call now stands for the task
         self.until(lambda: not C.task["running"])
 
-    def test_no_second_task_and_no_empty_one(self):
-        item = self.begin()
-        self.assertIn("already running", C.tool("use_apps", {"task": "x"}, "chat", "chat 1", "")[0])
+    def test_stopped_in_the_moment_before_the_card(self):
+        real = H.ask
+        self.addCleanup(lambda: setattr(H, "ask", real))
+        H.ask = lambda *a, **k: (C.stop(), real(*a, **k))[1]             # the stop finds no card yet
+        self.assertEqual(C.start({"hwnd": 1, "goal": "save"})[0], 200)
+        self.until(lambda: not C.task["running"])
+        self.assertEqual((C.helper.acts, H.pending), ([], {}))
+
+    def test_tasks_wait_for_their_turn(self):
+        item = self.begin()                                            # an app task that has a card open
+        first = C.task
+        text, bad, private = C.tool("use_apps", {"task": "second one", "wait": False}, "chat", "chat 1", "")
+        second = C.task
+        self.assertTrue(text.startswith("STARTED task " + second["id"]) and "waits until" in text and not bad and not private, text)
+        self.assertTrue(first["running"] and second["waiting"] and not second["steps"])
+        C.cancel("chat 1")                                             # that reply ended; the task was to go on by itself
+        self.assertTrue(second["running"])
+        C.stop(second["id"])
+        self.until(lambda: not second["running"])
+        self.assertTrue(first["running"])                              # only the one that was meant
+        self.assertIn("before it began", second["summary"])
+        self.assertEqual([t["id"] for t in C.status()["tasks"]][:2], [first["id"], second["id"]])
         self.answer(item, "deny")
+        self.until(lambda: not first["running"])
+        self.assertIn("before it began", C.tool("computer_result", {"task": second["id"]}, "chat", "chat 2", "")[0])
+        self.assertTrue(C.tool("computer_result", {"task": "nope"}, "chat", "chat 2", "")[1])
+        self.until(lambda: not C.busy() and not C.lanes["apps"].locked())
+
+    def test_a_browser_task_runs_beside_an_app_task(self):
+        went, go = [], threading.Event()
+
+        class Quiet:
+            def __init__(self, **k):
+                pass
+
+            def close(self):
+                pass
+        real = C.B.Browser, C.W.run_task, C.note_logins, C.signing
+        self.addCleanup(lambda: (setattr(C.B, "Browser", real[0]), setattr(C.W, "run_task", real[1]), setattr(C, "note_logins", real[2]), setattr(C, "signing", real[3])))
+        C.B.Browser, C.note_logins, C.signing = Quiet, lambda b: None, []
+
+        def work(b, goal, *a, **k):
+            went.append(goal)
+            go.wait(5)
+            return {"done": True, "verified": True, "summary": "result of " + goal, "why": "", "parts": [], "private": False}
+        C.W.run_task = work
+        item = self.begin()                                            # the app task sits at its card all the while
+        ids = [C.tool("use_browser", {"task": g, "wait": False}, "chat", "c", "")[0].split()[2].strip(".,") for g in ("one", "two")]
+        self.until(lambda: went == ["one"])
+        self.assertEqual([t["waiting"] for t in C.status()["tasks"]][:3], [False, False, True])
+        go.set()
+        self.assertIn("result of two", C.tool("computer_result", {"task": ids[1]}, "chat", "c", "")[0])
+        self.assertIn("result of one", C.tool("computer_result", {"task": ids[0]}, "chat", "c", "")[0])
+        self.assertEqual(went, ["one", "two"])
+        self.answer(item, "deny")
+        self.until(lambda: not C.busy())
+
+    def test_no_empty_task(self):
         self.assertTrue(C.tool("use_browser", {}, "chat", "chat 1", "")[1])
 
     def test_code_mode_keeps_private_things_on_this_pc(self):
@@ -400,6 +454,8 @@ class ComputerTest(unittest.TestCase):
 
     def test_one_at_a_time_and_blocked_windows(self):
         item = self.begin()
+        most, C.MAX_ACTIVE = C.MAX_ACTIVE, 1
+        self.addCleanup(lambda: setattr(C, "MAX_ACTIVE", most))
         self.assertEqual(C.start({"hwnd": 1, "goal": "x"})[0], 409)
         self.answer(item, "deny")
         self.assertEqual(C.start({"hwnd": 2, "goal": "x"})[0], 400)

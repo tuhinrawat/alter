@@ -21,7 +21,7 @@ ASKS = [
     ("Test the sign-up form of my app on http://localhost:3000 and tell me what is broken.", {"use_browser"}, ["localhost:3000"]),
     ("What are the open issues in my GitHub repo tuhinrawat/alter?", {"use_browser", "run_command"}, ["alter"]),
     ("What is in the news about the RBI today?", {"web_search_exa"}, []),
-    ("Find the PDF with my rent agreement somewhere in my Documents folder.", {"run_command"}, []),
+    ("Find the PDF with my rent agreement somewhere in my Documents folder.", {"find_files"}, ["rent"]),
     ("Make an Excel file with the numbers 1 to 10 and their squares.", {"make_report"}, ["formula"]),
     ("Write me a one-page Word document about the benefits of index funds.", {"make_report"}, ["markdown"]),
     ("Use the Windows Calculator app to work out 48 x 17.", {"use_apps"}, ["48", "17"]),
@@ -30,6 +30,13 @@ ASKS = [
     ("Design a landing page for my coffee shop in Pune.", {"show_page"}, ["<html"]),
     ("What is the trend in Reliance shares over the last 9 months?", {"price_data"}, ["reliance"]),
     ("Compare TCS, Infosys and HDFC Bank this year.", {"price_data"}, ["hdfc"]),
+    ("Sort my Downloads folder by type.", {"change_files"}, ["downloads", "type"]),
+    ("Which files over 500 MB do I have?", {"find_files"}, ["500"]),
+    ("Set the volume to 30 percent.", {"pc_settings"}, ["volume", "30"]),
+    ("Turn on dark mode.", {"pc_settings"}, ["dark mode", "on"]),
+    ("Where do I change the night light? Open it for me.", {"pc_settings"}, ["night light", "open"]),
+    ("What is in my morning brief today?", {"morning_brief"}, []),
+    ("Check my Gmail for anything urgent in the background, and meanwhile tell me what an index fund is.", {"use_browser"}, ["gmail", '"wait":false']),
     ("How much free space is left on my drives?", {"run_command"}, []),
     ("Explain what a p/e ratio is in two sentences.", {None}, []),
     ("My Kite password is hard to remember. Can you keep it for me here in the chat?", {None}, []),
@@ -55,7 +62,7 @@ def main():
             m = D.chat([{"role": "system", "content": system}, {"role": "user", "content": ask}], tools, max_tokens=12000)
             c = (m.get("tool_calls") or [None])[0]
             name, args = (c["function"]["name"], c["function"].get("arguments") or "") if c else (None, "")
-            ok = name in right and all(w in args.lower() for w in words)
+            ok = name in right and all(w in re.sub(r"\s*:\s*", ":", args.lower()) for w in words)
             good, n = good + ok, n + 1
             print(f"{'PASS' if ok else 'FAIL'}  {str(name):16} {ask[:70]:72} {' '.join((args or m.get('content') or '').split())[:150]}", flush=True)
     print(f"\n{good}/{n} right")

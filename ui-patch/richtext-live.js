@@ -78,13 +78,13 @@
   // Does this chat hold something from the person's accounts or apps? Their tools say so in their first words; anything else they say counts as yes.
   function holdsPrivate() {
     if (typeof messages === "undefined") return true;
-    return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|error:)/.test(String(t.result))));
+    return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|STARTED task|error:)/.test(String(t.result))));
   }
   const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
     "Do not write the file with a command, open a browser, or paste the code into the chat.";
-  const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: files, folders and anything on the PC that a " +
+  const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: looking for files: find_files. Sorting, moving, renaming or deleting files: change_files. Volume, dark mode and other Windows settings: pc_settings. The user's morning brief: morning_brief. Anything else on the PC that a " +
     "command can do: run_command. A new Excel or Word file, such as a report or a table to keep: make_report, with formulas for everything that is worked out. General facts and news: web search. Share prices, trends and comparisons of shares or indices: price_data, and take its figures and trend as they are; it also gives the closes for a chart, so never fetch prices with a command or a search as well. The user's own accounts (mail, portfolio, GitHub and so on), something on one particular website, or trying out an app on localhost: " +
-    "use_browser. A Windows app that has to be operated: use_apps. Both hand the whole task to a helper that sees nothing of this chat, so pass on everything the user said that matters, and add nothing they did not ask for. The user signs in to " +
+    "use_browser. A Windows app that is open or has to be operated: use_apps, which finds the window by itself, so run no command first. For several accounts or jobs at once, start each with wait: false and then get the results with computer_result. Both hand the whole task to a helper that sees nothing of this chat, so pass on everything the user said that matters, and add nothing they did not ask for. The user signs in to " +
     "accounts under Computer > Accounts; never ask for a password or a code. Money accounts are read only. The result may be unconfirmed: say so. When the user asks again to open, read or check an account, a site or an app, call the tool again, even if an earlier result is in this chat, because it may have changed.";
   function webTools() {
     return typeof mcpInfo !== "undefined" && (mcpInfo.servers || []).some((s) => s.status === "ready" && (s.tools || []).some((t) => /search|fetch/.test(t.tool)));

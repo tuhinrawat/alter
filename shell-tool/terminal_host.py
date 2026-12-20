@@ -36,6 +36,8 @@ import agent                        # noqa: E402  Code mode
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import brief                        # noqa: E402  the morning brief
+import files                        # noqa: E402  finding and changing files
+import pc_settings                  # noqa: E402  everyday Windows settings
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import pages                        # noqa: E402  pages Qwen makes, shown in the Preview panel (the list lives in memory: never hot-reloaded)
@@ -267,6 +269,9 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
         pending[aid] = item
         if call_id:
             by_call[call_id] = aid
+        if item.get("stopped") and item["stopped"].is_set():      # stopped in the moment before this card was there: nobody is asked
+            item["decision"] = "cancel"
+            item["event"].set()
     entry = None
     if (extra or {}).get("kind", "command") == "command":
         entry = transcript.add(id=aid, kind="job" if background else "run", command=command, cwd=item["cwd"],
@@ -570,6 +575,9 @@ class Handler(BaseHTTPRequestHandler):
                                       lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": "Yahoo Finance"}, key="outbound " + shown)[0])
             text, err = prices.tool(args) if ok else (f"error: {text}", True)
             return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/pc-tool":                         # files, Windows settings and the morning brief
+            text, err, _ = pc_tool(body.get("name"), body.get("arguments") or {}, "chat", body.get("call_id"))
+            return self._reply(200, {"text": text, "isError": err})
         if u.path == "/report-tool":
             text, err = reports.tool(body.get("arguments") or {})
             return self._reply(200, {"text": text, "isError": err})
@@ -597,6 +605,20 @@ class Handler(BaseHTTPRequestHandler):
                     pending[aid]["event"].set()
             return self._reply(200, {"ok": True})
         return self._reply(404, {"error": "not found"})
+
+
+PC_TOOLS = ("find_files", "change_files", "pc_settings", "morning_brief")
+
+
+def pc_tool(name, args, by, call_id=None):
+    """-> (text for the model, failed, whether private things were read)"""
+    if name in ("find_files", "change_files"):
+        return files.tool(name, args, by, call_id)
+    if name == "pc_settings":
+        return pc_settings.tool(args, by, call_id)
+    if name == "morning_brief":
+        return brief.tool(args)
+    return f"error: no tool called {name}", True, False
 
 
 def idle_watch():
@@ -628,6 +650,8 @@ def main():
     frontier.init(log)
     computer.init(sys.modules[__name__])
     brief.init(sys.modules[__name__])
+    files.init(sys.modules[__name__])
+    pc_settings.init(sys.modules[__name__])
     if not pages.serve():
         log(f"the page preview could not start: port {pages.PORT} is in use")
     with open(TOKEN_FILE, "w", encoding="utf-8") as f:
