@@ -138,6 +138,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {'do': {'type': 'string', 'enum': ['read', 'set', 'open']}, 'name': {'type': 'string', 'description': 'the setting or page; leave out with read to see all'}, 'value': {'type': 'string', 'description': 'on, off, a number, left, center, or the path of a picture'}}, "required": ['do']}},
     {"name": "morning_brief", "description": "The person's morning brief: their holdings with moves, headlines about them, and emails that wait for them, as made last. Use it for questions about today's brief, and for the holdings when a recent reading is enough. new: true makes a fresh one, which takes a few minutes; only when they ask for that.",
      "inputSchema": {"type": "object", "properties": {'new': {'type': 'boolean'}}, "required": []}},
+    {"name": "read_long", "description": 'Read a very long text file completely and answer a question about it: months of an exported WhatsApp chat (.txt or .zip), a log, notes. It studies the whole file part by part and counts messages exactly. The person approves the file once. For WhatsApp this is the most complete way: in the phone app, open the chat, menu, More, Export chat, Without media, and save it to the PC.',
+     "inputSchema": {"type": "object", "properties": {'path': {'type': 'string', 'description': 'full path, or starting with Downloads, Documents, Desktop'}, 'question': {'type': 'string', 'description': 'everything the person wants to know, complete'}, 'since': {'type': 'string', 'description': 'only from this day on, such as 2026-06-20'}}, "required": ["path", "question"]}},
     {"name": "show_page", "description": 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.',
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "A short name; the same name again replaces the page"},
@@ -174,8 +176,8 @@ def handle(msg):
                 r = call("/price-tool", {"arguments": args, "call_id": str(mid)}, timeout=400)
             elif name == "make_report":
                 r = call("/report-tool", {"arguments": args}, timeout=200)
-            elif name in ("find_files", "change_files", "pc_settings", "morning_brief"):
-                r = call("/pc-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=650)
+            elif name in ("find_files", "change_files", "pc_settings", "morning_brief", "read_long"):
+                r = call("/pc-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=3600 if name == "read_long" else 650)
             elif name == "show_page":
                 r = call("/page-tool", {"arguments": args}, timeout=30)
             elif name in ("use_browser", "use_apps", "computer_result"):

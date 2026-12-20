@@ -45,9 +45,9 @@
       // written before the terminal was added). Say what is available now next to the latest question. Only the request
       // carries it; the chat on screen and the saved chat keep the person's own words.
       if (hasShell()) {
-        let i = out.length - 1;
-        while (i >= 0 && out[i].role !== "user") i--;
-        if (i >= 0) {
+        // on every eighth message of the user, always the same ones: nothing that was sent before changes, so the model need not read it again
+        const marked = out.map((m, i) => m.role === "user" ? i : -1).filter((i) => i >= 0).filter((_, n) => n % 8 === 0);
+        for (const i of marked) {
           const note = "\n\n[Note from the chat app, not written by the user: right now you have a persistent PowerShell terminal on " +
             "this Windows PC through the run_command tool (the user approves each command), plus read_output and stop_job for " +
             "background jobs" + (webTools() ? ", and web search and page reading" : "") + (hasTool("show_page") ? ", show_page (shows a page you write live next to the chat)" : "") + (hasTool("use_browser") ? ", and use_browser (websites and the user's signed-in accounts) and use_apps (Windows apps)" : "") + ". If earlier replies in this chat said you " +
@@ -68,11 +68,11 @@
   // Does this chat hold something from the person's accounts or apps? Their tools say so in their first words; anything else they say counts as yes.
   function holdsPrivate() {
     if (typeof messages === "undefined") return true;
-    return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|STARTED task|error:)/.test(String(t.result))));
+    return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief|read_long)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|STARTED task|error:)/.test(String(t.result))));
   }
   const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
     "Do not write the file with a command, open a browser, or paste the code into the chat.";
-  const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: looking for files: find_files. Sorting, moving, renaming or deleting files: change_files. Volume, dark mode and other Windows settings: pc_settings. The user's morning brief: morning_brief. Anything else on the PC that a " +
+  const COMPUTER_NOTE = " You can also use websites and Windows apps for the user. Choose the simplest way that fits: looking for files: find_files. Sorting, moving, renaming or deleting files: change_files. Volume, dark mode and other Windows settings: pc_settings. The user's morning brief: morning_brief. Months of a chat such as a WhatsApp group: use_browser on WhatsApp Web, whose helper collects all of it in one step (never use_apps, and never scroll by hand); or read_long when the user has exported the chat to a file, which is the most complete. Anything else on the PC that a " +
     "command can do: run_command. A new Excel or Word file, such as a report or a table to keep: make_report, with formulas for everything that is worked out. General facts and news: web search. Share prices, trends and comparisons of shares or indices: price_data, and take its figures and trend as they are; it also gives the closes for a chart, so never fetch prices with a command or a search as well. The user's own accounts (mail, portfolio, GitHub and so on), something on one particular website, or trying out an app on localhost: " +
     "use_browser. A Windows app that is open or has to be operated: use_apps, which finds the window by itself, so run no command first. For several accounts or jobs at once, start each with wait: false and then get the results with computer_result. Both hand the whole task to a helper that sees nothing of this chat, so pass on everything the user said that matters, and add nothing they did not ask for. The user signs in to " +
     "accounts under Computer > Accounts; never ask for a password or a code. Money accounts are read only. The result may be unconfirmed: say so. When the user asks again to open, read or check an account, a site or an app, call the tool again, even if an earlier result is in this chat, because it may have changed.";

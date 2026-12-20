@@ -36,7 +36,7 @@
     return (m.tools || []).filter((t) => t.result && t.state !== "skipped").map((t) => ({title: t.name || t.tool || "tool", text: String(t.result)})).slice(0, 8);
   }
   // a chat that has used the person's accounts or apps stays on this PC, also its later replies: they can repeat what was read
-  const COMPUTER = /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief)$/;
+  const COMPUTER = /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief|read_long)$/;
   function usedComputer(m) {
     if (typeof messages === "undefined" || messages.indexOf(m) < 0) return true;                   // cannot tell: do not send
     return messages.some((x) => (x.tools || []).some((t) => COMPUTER.test(t.name || "") || COMPUTER.test(t.tool || "")));

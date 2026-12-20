@@ -130,7 +130,7 @@ class Browser:
         if profile:
             args[1] = f"--user-data-dir={profile}"
         self.p = subprocess.Popen([*args, "--remote-debugging-pipe", f"--remote-debugging-io-pipes={theirs[0]},{theirs[1]}",
-                                   *(["--headless=new"] if headless else []), "--no-startup-window" if minimized else "about:blank"], startupinfo=si, close_fds=True)
+                                   *(["--headless=new"] if headless else []), "--no-startup-window" if minimized else "about:blank", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"], startupinfo=si, close_fds=True)
         os.close(r1)
         os.close(w2)
         self.out, self.inp = os.fdopen(w1, "wb", 0), os.fdopen(r2, "rb", 0)
@@ -451,6 +451,56 @@ class Browser:
         moved = self.page("Runtime.evaluate", expression=js, returnByValue=True)["result"]["value"]
         self.ready(4)
         return moved
+
+    # one step through a long list: what is shown now, then on by most of a screen, then until something new is there
+    STEP = r"""(async (up, tries) => {
+      const big = [...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 40 && e.clientHeight > 200 && e.clientWidth > 250 && /auto|scroll|overlay/.test(getComputedStyle(e).overflowY));
+      const marked = big.filter(e => e.querySelector('[data-pre-plain-text]'));
+      const area = e => e.clientHeight * e.clientWidth, pane = (marked.length ? marked : big).sort((a, b) => area(b) - area(a))[0] || document.scrollingElement;
+      const look = () => {
+        const tagged = [...pane.querySelectorAll('[data-pre-plain-text]')];
+        if (tagged.length) return tagged.map(e => { const pre = e.getAttribute('data-pre-plain-text') || '', t = (e.innerText || '').trim(), box = e.closest('[data-id]'); return [box ? box.getAttribute('data-id') : pre + t, (pre + t.replace(/\n\d{1,2}:\d{2}(\s?[ap]m)?$/i, '')).trim()]; });
+        let list = pane, best = 0; for (const e of [pane, ...pane.querySelectorAll('*')]) { const n = e.children.length; if (n > best && e.clientHeight > pane.clientHeight * 0.5) { best = n; list = e; } }
+        return [...list.children].map(e => { const t = (e.innerText || '').trim(); return [e.getAttribute('data-id') || e.id || t, t]; }).filter(x => x[1]);
+      };
+      const rows = look(), was = rows.map(r => r[0]).join('|'), top = pane.scrollTop, high = pane.scrollHeight;
+      const older = [...pane.querySelectorAll('button,[role=button]')].find(b => /older messages|load more|show more|see more/i.test(b.innerText || '') && (b.innerText || '').length < 120);
+      pane.scrollTop = up ? Math.max(0, top - pane.clientHeight * 0.85) : top + pane.clientHeight * 0.85;
+      if (older && (up ? top < 200 : true)) older.click();
+      const edge = () => up ? pane.scrollTop < 2 : pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2;
+      let moved = false;
+      // more is loaded at the edge, which can take a while; on the way there a moment is enough for a list that draws only what is visible
+      for (let i = 0; i < (edge() ? tries : 2); i++) { await new Promise(r => setTimeout(r, 60)); if (look().map(r => r[0]).join('|') !== was) { moved = true; break; } }
+      return JSON.stringify({rows, moved, edge: edge()});
+    })(%s, %d)"""
+
+    def collect(self, up, enough, stop, tell, limit=1800, most=200000):
+        """Walks through the largest scrolling part of the page and keeps every row once, in order. enough(row text) ends it. -> (rows, why it ended)"""
+        have, order, still, gaps, end, told = {}, [], 0, 0, time.monotonic() + limit, 0.0
+        while True:
+            d = json.loads(self.page("Runtime.evaluate", 40, expression=self.STEP % ("true" if up else "false", 25 if still < 2 else 100), awaitPromise=True, returnByValue=True)["result"].get("value") or "{}")
+            new = [(k, t) for k, t in d.get("rows") or [] if k not in have]
+            gaps += bool(have and new and len(new) == len(d["rows"]))     # nothing in common with what was there: something in between was missed
+            for k, t in new:
+                have[k] = t
+            order = [k for k, _ in new] + order if up else order + [k for k, _ in new]
+            if time.monotonic() - told > 4:
+                told = time.monotonic()
+                tell(len(order), have[order[0 if up else -1]] if order else "")
+            if any(enough(t) for _, t in new):
+                why = "reached the day that was asked for"
+            elif stop():
+                why = "stopped by the person"
+            elif len(order) >= most:
+                why = f"stopped at {most:,} rows"
+            elif time.monotonic() > end:
+                why = f"stopped after {limit // 60} minutes"
+            else:
+                still = 0 if new or d.get("moved") or not d.get("edge") else still + 1
+                if still < 5:
+                    continue
+                why = "reached the end of what the page gives"
+            return [have[k] for k in order], why + (f", but rows may be missing in {gaps} place{'s' if gaps > 1 else ''}" if gaps else "")
 
     def close(self):
         try:

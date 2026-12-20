@@ -41,6 +41,9 @@ TOOLS = [
     D.fn("open", "Open a web address.", {"url": S, "why": WHY}, ["url", "why"]),
     D.fn("read_pages", "Read several pages one after the other, for example all items of a list. Much faster than opening them one by one.",
          {"urls": {"type": "array", "items": S, "maxItems": MAX_READ, "description": "their addresses; a link's address is its site plus the path"}, "why": WHY}, ["urls", "why"]),
+    D.fn("collect", "For a long conversation or list, such as months of a WhatsApp group or a long feed: open it first, then call this once. It scrolls through all of it by itself, keeps every message, studies it part by part and answers the question. Never scroll a long list by hand.",
+         {"question": {**S, "description": "everything the person wants to know from it, complete, for example a summary and what each member is like"}, "direction": {"type": "string", "enum": ["up", "down"], "description": "up for chats, where older messages are above; down for lists and feeds"},
+          "since": {**S, "description": "how far back, as a day such as 2026-06-20; leave out for all"}, "why": WHY}, ["question", "direction", "why"]),
     D.fn("prices", 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.', {"symbols": {"type": "array", "items": S, "description": 'Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'}, "period": {"type": "string", "enum": list(P.PERIODS)}, "why": WHY}, ["symbols", "why"]),
     D.fn("click", "Click a link, button, tab or box on the page.", {"name": NAME, "ref": S, "why": WHY}, ["name", "ref", "why"]),
     D.fn("type", "Replace the text of a field. Set enter to true to search with a search field.", {"name": NAME, "ref": S, "text": S, "enter": {"type": "boolean"}, "why": WHY}, ["name", "ref", "text", "why"]),
@@ -429,6 +432,38 @@ def run_task(b, goal, confirm, stop=None, on_step=None, log=None, asked=None, ta
                     note("click_seen", label, None, "clicked, and the picture changed" if changed else "clicked, but nothing in the picture changed")
                     result = "clicked" + ("" if changed else ", but nothing in the picture changed: do not just repeat it")
                     read()
+                elif name == "collect":
+                    if not page:
+                        raise BrowserError("stale", "open the conversation or list first")
+                    import digest as G
+                    try:
+                        day, up = G.day_of(a.get("since")), a.get("direction") != "down"
+                        first = {"v": None}
+
+                        def enough(text):
+                            if not day:
+                                return False
+                            m = G.HEAD.match(text.translate(G.MARKS).split("\n", 1)[0])
+                            d = m and (m["d1"] or m["d2"])
+                            return bool(d and (x := G.to_day(d, G.day_first([d]) if first["v"] is None else first["v"])) and x < day)
+                        note("collect", f"the long list on {site(here())}", None, "started")
+                        where = steps[-1]
+                        rows, why_end = b.collect(up, enough, stop.is_set, lambda n, t: where.update(result=f"collected {n:,} rows so far"))
+                        if not rows:
+                            raise BrowserError("page", "nothing that scrolls was found on this page; open the conversation first")
+                        text = "\n".join(rows)
+                        path, chat = G.keep(text, site(here())), G.parse(text)
+                        if day and chat:
+                            chat = G.since(chat, day) or chat
+                        where.update(result=f"collected {len(rows):,} rows: {why_end}")
+                        answer, share = G.study(text, str(a.get("question") or goal)[:2000], lambda s: where.update(result=f"collected {len(rows):,} rows; {s}"), stop.is_set, rows=chat)
+                        where.update(result=f"collected {len(rows):,} rows ({why_end}) and studied {share}")
+                        whole = False
+                        result = (f"COLLECTED {len(rows):,} rows; {why_end}. Studied: {share}. The text is kept at {path}.\n" + (G.facts(chat) + "\n\n" if chat else "") + "ANSWER to the question:\n" + answer
+                                  + "\n\nPut this answer into finish in full, with the figures and how far back it goes. If it ended before the day that was asked for, say so.")
+                        older[f"collected by Alter from {here()}"] = result[:9000]
+                    except G.DigestError as e:
+                        raise BrowserError("page", str(e))
                 elif name == "look":
                     b.ready(5)
                     read()

@@ -236,6 +236,26 @@ Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and H
 
 `test_prices.py` checks the arithmetic on prices with known answers; `eval_prices.py` checks that the model reports it correctly.
 
+## Replies that keep going
+
+- **The PC runs the reply, the page only shows it.** Switch to another app on the phone, lose the connection or close the page: the work goes
+  on, and the page catches up when it is back, also on another device. Only Stop ends it.
+- **Keep going** (the switch under the message box, on by default): when a job that used tools ends, the local model checks the result against
+  what you asked. If something is missing it goes on by itself with another approach. It ends when the goal is met, when only you can help (a
+  sign-in, a declined card, a choice), when attempts bring nothing new, after 25 attempts or 4 hours, or with Stop. Approvals stay as they are.
+
+## Very long chats and texts
+
+- **On a website**, such as WhatsApp Web: the browser helper's `collect` scrolls through months of messages by itself and keeps each one
+  once. Code does this, not the model, so 3,000 messages of a test page took 50 seconds. It says how far back it got and whether anything may
+  be missing.
+- **From a file**: `read_long` reads a text file or WhatsApp's exported chat (.txt or .zip) after one approval. This is the most complete way.
+- Both study the text part by part and bring the notes together. How many messages, by whom and from when to when is counted in code. People
+  are described by how they write and act in the group, without guesses about health, religion, politics or other private matters.
+- Collected texts stay in `collected/` on this PC.
+
+`test_replies.py` checks all of this with a stand-in; `eval_goal.py` checks the model's judgement and its study of a made-up half year.
+
 ## Lessons from its own work
 
 The **Lessons** panel holds everything Alter has learned, from Chat, Code and computer tasks, in one place: search, approve, edit, pause, delete.

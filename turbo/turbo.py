@@ -27,6 +27,9 @@ SHELL = AP.HOST
 STRATA = AP.STRATA_HOME
 LOG = os.path.join(HERE, "turbo.log")
 VRAM_RESERVE_MIB = "2048"
+# the engine keeps 4 conversations in RAM; the short side requests of one computer task push a long chat out, which is then read again from the
+# start (up to 84 s). The RAM they may take, and what stays free, is bounded by the engine's own options.
+KEEP_CHATS = {"--vram-reserve-mib": VRAM_RESERVE_MIB, "--conversation-cache-slots": "16", "--conversation-cache-min-tokens": "1500"}
 # web search goes through mcp_launch.py, which asks outbound.py before anything is sent
 MCP = {"exa": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "mcp_launch.py"), "--url", "exa", "https://mcp.exa.ai/mcp"]},
        "shell": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "shell_mcp.py")]}}
@@ -114,8 +117,9 @@ def config_problems(d):
     if (d.get("mcp") or {}).get("timeout_s") != MCP_TIMEOUT or (d.get("mcp") or {}).get("max_rounds") != MCP_ROUNDS:
         probs.append("tool time limit")
     ua = d.get("user_args") or []
-    if "--vram-reserve-mib" not in ua or ua[ua.index("--vram-reserve-mib") + 1:ua.index("--vram-reserve-mib") + 2] != [VRAM_RESERVE_MIB]:
-        probs.append("GPU memory reserve")
+    for flag, value in KEEP_CHATS.items():
+        if flag not in ua or ua[ua.index(flag) + 1:ua.index(flag) + 2] != [value]:
+            probs.append("GPU memory reserve" if flag == "--vram-reserve-mib" else "memory for conversations")
     return probs
 
 
@@ -127,10 +131,11 @@ def fix_config(path, d):
     servers.update(wanted)
     d.setdefault("mcp", {}).update(timeout_s=MCP_TIMEOUT, max_rounds=MCP_ROUNDS)
     ua = list(d.get("user_args") or [])
-    while "--vram-reserve-mib" in ua:
-        i = ua.index("--vram-reserve-mib")
-        del ua[i:i + 2]
-    d["user_args"] = ua + ["--vram-reserve-mib", VRAM_RESERVE_MIB]
+    for flag in KEEP_CHATS:
+        while flag in ua:
+            i = ua.index(flag)
+            del ua[i:i + 2]
+    d["user_args"] = ua + [x for kv in KEEP_CHATS.items() for x in kv]
     tmp = path + ".turbo-tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(json.dumps(d, indent=1) + "\n")
