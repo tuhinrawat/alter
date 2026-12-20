@@ -58,10 +58,10 @@ def save(s):
 
 
 def choices():
-    """The accounts a brief can read: money accounts for holdings, Gmail for mail."""
+    """The accounts a brief can read: brokers and the like for holdings (shops and banks are money sites too, but hold no shares), Gmail for mail."""
     out = {"holdings": [], "mail": []}
     for a in A.load()["accounts"]:
-        kind = "holdings" if a["kind"] == "money" else "mail" if urllib.parse.urlsplit(a["url"]).hostname == "mail.google.com" else None
+        kind = "holdings" if a["kind"] == "money" and a.get("group", "Added by you") in ("Investing and trading", "Added by you") else "mail" if urllib.parse.urlsplit(a["url"]).hostname == "mail.google.com" else None
         if kind:
             out[kind].append({"id": a["id"], "name": a["name"], "read": a["read"], "login": (a.get("login") or {}).get("state", "unknown")})
     return out

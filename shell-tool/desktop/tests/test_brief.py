@@ -16,6 +16,7 @@ from desktop import web as W   # noqa: E402
 
 ACC = [{"id": "broker", "name": "Broker", "url": "https://broker.test/", "domains": ["broker.test"], "kind": "money", "read": "allow", "change": "never"},
        {"id": "slow", "name": "Slow bank", "url": "https://slow.test/", "domains": ["slow.test"], "kind": "money", "read": "ask", "change": "never"},
+       {"id": "shop", "name": "Shop", "url": "https://shop.test/", "domains": ["shop.test"], "kind": "money", "group": "Shopping, food and travel", "read": "allow", "change": "never"},
        {"id": "gmail", "name": "Gmail", "url": "https://mail.google.com/", "domains": ["google.com"], "kind": "mail", "read": "allow", "change": "ask"}]
 TEXT = "Holdings in USD. Acme Corp (ACME): 10 shares, price $20.50, value $205.00, invested $150.00. Beta Ltd (BETA): 1,000 shares, price $3.00, value $3,000.00, invested $2,500.00. Total current value $3,205.00."
 GOT = {"currency": "USD", "total_value": 3205, "holdings": [{"name": "Acme Corp", "symbol": "ACME", "quantity": 10, "price": 20.5, "value": 205, "invested": 150},
@@ -140,7 +141,8 @@ class Clock(Base):
     def test_settings(self):
         self.assertEqual(R.change({"on": True})[0], 400)                                    # nothing ticked yet
         self.assertEqual(R.change({"time": "8:3"})[0], 400)
-        code, d = R.change({"holdings": ["broker", "gmail", "nope"], "mail": ["gmail"], "on": True, "time": "00:00"})
+        self.assertEqual([c["id"] for c in R.choices()["holdings"]], ["broker", "slow"])        # a shop is a money site, but holds no shares
+        code, d = R.change({"holdings": ["broker", "shop", "gmail", "nope"], "mail": ["gmail"], "on": True, "time": "00:00"})
         self.assertEqual((code, d["settings"]["holdings"], d["settings"]["mail"]), (200, ["broker"], ["gmail"]))
         self.assertFalse(R.due(dt.datetime.now().replace(hour=1), R.load()))                # its time today is over: tomorrow
 
