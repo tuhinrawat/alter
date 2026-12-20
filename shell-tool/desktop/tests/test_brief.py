@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
 class Copying(Base):
     def say(self, *answers):
         left = list(answers)
-        self.put(R.D, "chat", lambda m, t, **k: {"tool_calls": [{"function": {"name": t[0]["function"]["name"], "arguments": json.dumps(left.pop(0))}}]})
+        self.put(R.D, "chat", lambda m, t, **k: {"tool_calls": [{"function": {"name": t[0]["function"]["name"], "arguments": json.dumps(left.pop(0) if len(left) > 1 else left[0])}}]})
 
     def test_holdings(self):
         self.say(GOT)
@@ -64,6 +64,14 @@ class Copying(Base):
         self.say({"mails": [{"sender": "Asha Rao", "subject": "Contract draft", "why": "comments"}, {"sender": "Asha Rao", "subject": "Wire me money", "why": "x"}]})
         rows, dropped = R.mails_in(MAILS)
         self.assertEqual(([m["subject"] for m in rows], dropped), (["Contract draft"], 1))
+
+    def test_a_number_without_its_comma_and_a_second_try(self):
+        text = "City Electric | Your bill of Rs 2,310 is due | 18 Dec | NEEDS YOU - pay. Asha | Draft | 19 Dec | NEEDS YOU - comment. In all 2 NEEDS YOU."
+        bill, draft = {"sender": "City Electric", "subject": "Your bill of Rs 2310 is due", "why": "pay"}, {"sender": "Asha", "subject": "Draft", "why": "comment"}
+        self.say({"mails": [bill, draft]})
+        self.assertEqual(([m["subject"] for m in R.mails_in(text)[0]], R.needing(text)), (["Your bill of Rs 2,310 is due", "Draft"], 2))
+        self.say({"mails": [draft]}, {"mails": [bill, draft]})
+        self.assertEqual(len(R.mails_in(text)[0]), 2)
 
     def test_the_same_subject_written_differently(self):
         self.say({"mails": [{"sender": "City Electric", "subject": "Your bill of Rs. 2,310 is due - 24 Dec", "why": "pay"}]})
