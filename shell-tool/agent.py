@@ -26,6 +26,7 @@ import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
 import critic
 import choose
+import skills_mcp as SK                # the global skills store (Integrations panel), so Code mode sees them too
 
 H = None                                    # the terminal_host module (approvals, terminals, log)
 import os as _os, sys as _sys  # noqa: E401
@@ -622,6 +623,10 @@ TOOLS = [
        {"todos": {"type": "array", "items": {"type": "object", "properties": {
            "text": S, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["text", "status"]}}},
        ["todos"]),
+    fn("list_skills", "Skills are expert instructions for particular kinds of tasks (design, testing, research, writing), installed globally and shared by every project. Call this to see which are available; when a task matches one, call read_skill with its name BEFORE doing the task and follow it.",
+       {"type": "object", "properties": {}}, []),
+    fn("read_skill", "Load a skill's full instructions (its SKILL.md), or one of its other files with `file`. Read it before starting a task that matches the skill, and follow it.",
+       {"name": S, "file": {"type": "string", "description": "another file inside the skill, instead of SKILL.md"}}, ["name"]),
 ]
 
 
@@ -650,6 +655,8 @@ def system_prompt(s):
          "In a list, each item starts with a short bold label, then one or two sentences; more detail goes in sub-points. "
          "Use `inline code` only for file names, commands, settings and values; ordinary words and numbers stay plain text. "
          "Headings only in a long reply.\n"
+         "- Skills are expert instructions (design, testing, research, writing) shared by every project. When a task matches one, "
+         "call list_skills, then read_skill with its name, and follow it before doing the task.\n"
          "- Make focused changes with edit_file, quoting the exact text to replace. Use write_file only for new files.\n"
          "- Verify your work: run the tests, the build or the program with run_command and read the result. Fix what fails.\n"
          "- For multi-step tasks keep a task list with update_todos.\n"
@@ -856,6 +863,10 @@ def do_tool(s, name, args, call_id):
             return text, not err
         if name == "delegate":
             return delegate(s, args)
+        if name == "list_skills":
+            return SK.listing(), True
+        if name == "read_skill":
+            return SK.read_skill(str(args.get("name") or ""), args.get("file")), True
         if name == "update_todos":
             items = [{"text": str(t.get("text", ""))[:200], "status": t.get("status", "pending")}
                      for t in (args.get("todos") or [])[:30] if isinstance(t, dict)]
