@@ -110,6 +110,11 @@ class Transcript:
         with lock:
             return {"rev": self.rev, "entries": [dict(x) for x in self.entries if x["rev"] > rev]}
 
+    def clear(self):
+        with lock:
+            self.entries = []
+            self.rev += 1                      # a lower rev than the page's makes it re-render from scratch
+
 
 transcript = Transcript()
 
@@ -615,6 +620,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(403, {"error": "not allowed"})
             if u.path == "/reset":
                 session.restart("the person clicked Restart in the Terminal panel")
+                transcript.clear()             # the old runs go with the old PowerShell: nothing to show them
                 transcript.add(id=uuid.uuid4().hex[:12], kind="note", command="", cwd=session.cwd, status="note",
                                output="Terminal restarted: earlier variables and settings are gone.")
                 return self._reply(200, {"ok": True})
