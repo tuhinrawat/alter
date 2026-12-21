@@ -43,6 +43,17 @@ DRAWINGS = """(() => { const big = (e) => { const r = e.getBoundingClientRect(),
     return all.map((e, i) => { const r = e.getBoundingClientRect(); return {id: 'd' + (i + 1), what: held.get(e).tagName.toLowerCase() === 'img' ? 'picture' : 'drawing', name: (e.getAttribute('aria-label') || e.getAttribute('alt') || e.title || '').trim().slice(0, 100), size: Math.round(r.width) + ' x ' + Math.round(r.height)}; }); })()"""
 
 
+SAID = r"""(() => {
+  const tagged = [...document.querySelectorAll('[data-pre-plain-text]')];
+  if (!tagged.length) return [];
+  const h = innerHeight;
+  return tagged.filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.bottom > 0 && r.top < h; })
+    .map(e => { const pre = (e.getAttribute('data-pre-plain-text') || '').trim(), t = (e.innerText || '').trim().replace(/\n\d{1,2}:\d{2}(\s?[ap]\.?m\.?)?$/i, '');
+                return (pre + ' ' + t.replace(/\s+/g, ' ')).slice(0, 1500); })
+    .slice(-150);
+})()"""
+
+
 class BrowserError(Exception):
     def __init__(self, code, msg):
         super().__init__(msg)
@@ -279,8 +290,12 @@ class Browser:
     def url(self):
         return self.page("Runtime.evaluate", expression="location.href", returnByValue=True)["result"].get("value") or ""
 
+    # A chat site's messages on screen, each with its sender: WhatsApp Web tags every message "[10:32, 12/20/2026] Name: " even where the
+    # page shows the name only on the first message of a run. Media without text have no tag and are left out.
+    SAID_MAX = 150
+
     def read(self):
-        """-> {url, title, lines: [{ref, role, name, value, states, can}], more, dialog, snap}. Only the latest read's refs can be used."""
+        """-> {url, title, lines: [{ref, role, name, value, states, can}], more, dialog, snap, said}. Only the latest read's refs can be used."""
         nodes = self.page("Accessibility.getFullAXTree", 30)["nodes"]
         self.snap += 1
         self.refs, lines, more, whole = {}, [], 0, []
@@ -318,8 +333,12 @@ class Browser:
                 self.refs[x["ref"]] = (n["backendDOMNodeId"], role, name)
             lines.append(x)
         self.drawings = self.page("Runtime.evaluate", returnByValue=True, expression=DRAWINGS)["result"].get("value") or []
+        try:                                                          # chat messages with their sender, from the site's own tags
+            said = self.page("Runtime.evaluate", returnByValue=True, expression=SAID)["result"].get("value") or []
+        except BrowserError:
+            said = []
         return {"drawings": self.drawings, "url": self.url(), "title": self.page("Runtime.evaluate", expression="document.title", returnByValue=True)["result"].get("value") or "",
-                "lines": lines, "whole": whole, "more": more, "dialog": self.dialog, "snap": self.snap}
+                "lines": lines, "whole": whole, "more": more, "dialog": self.dialog, "snap": self.snap, "said": said}
 
     def _element(self, ref, role, name):
         """The element behind a ref, only if it still is what the person approved."""
