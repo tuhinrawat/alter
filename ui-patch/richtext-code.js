@@ -39,13 +39,17 @@
       <span class="rt-code__right">
         <select class="rt-code__modesel" aria-label="Ask" title="What Qwen may do without asking">
           <option value="ask">Ask</option><option value="accept">Accept edits</option><option value="plan">Plan only</option></select>
-        <button type="button" class="rt-code__btn rt-code__iconbtn rt-planfirst" data-code-planfirst aria-pressed="false" title="Plan first: for the next message the frontier model writes a plan and acceptance tests before Qwen starts">◍ Plan</button>
-        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-check hidden title="Check: ask the frontier model to review everything this session changed">◍</button>
-        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-undoall hidden title="Undo all: revert every file change Qwen made in this session">↶</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-new title="New session in this project">＋</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__stop" data-code-stop hidden title="Stop the session">■</button>
       </span>
-      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-mmenu aria-label="More">⋯</button>
+      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-menu aria-expanded="false" aria-label="More" title="Plan, Check, Undo, New and Stop">⋯</button>
+      <div class="rt-code__menu" hidden>
+        <button type="button" class="rt-code__btn rt-code__menuitem rt-planfirst" data-code-planfirst aria-pressed="false" title="Plan first: for the next message the frontier model writes a plan and acceptance tests before Qwen starts">◍ Plan first</button>
+        <button type="button" class="rt-code__btn rt-code__menuitem" data-code-check hidden title="Check: ask the frontier model to review everything this session changed">◍ Check</button>
+        <button type="button" class="rt-code__btn rt-code__menuitem" data-code-undoall hidden title="Undo all: revert every file change Qwen made in this session">↶ Undo all</button>
+        <button type="button" class="rt-code__btn rt-code__menuitem" data-code-new title="New session in this project">＋ New session</button>
+        <button type="button" class="rt-code__btn rt-code__menuitem rt-code__stop" data-code-stop hidden title="Stop the session">■ Stop</button>
+      </div>
     </div>
     <div class="rt-git" hidden>
       <div class="rt-git__head"><b class="rt-git__branch"></b><span class="rt-git__count"></span>
@@ -454,14 +458,13 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
-    // on a phone, tapping any control in the ⋯ menu closes the menu again
-    const bar = view.querySelector(".rt-code__bar");
-    if (bar && bar.classList.contains("rt-code__bar--menu") && e.target.closest(".rt-code__right") && !e.target.closest("[data-code-mmenu]")) bar.classList.remove("rt-code__bar--menu");
     if (e.target.closest("[data-session]")) loadSession(e.target.closest("[data-session]").dataset.session);
     else if (e.target.closest("[data-sessionnew]")) newSession(e.target.closest("[data-sessionnew]").dataset.sessionnew);
+    else if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
+      e.target.closest("[data-code-menu]").setAttribute("aria-expanded", String(!menu.hidden)); }
+    else if (e.target.closest(".rt-code__menuitem")) { const menu = view.querySelector(".rt-code__menu"); if (!menu.hidden) menu.hidden = true; }   // one action, then the menu closes
     else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
-    else if (e.target.closest("[data-code-mmenu]")) { const bar = view.querySelector(".rt-code__bar"); bar.classList.toggle("rt-code__bar--menu"); }
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
     else if (e.target.closest("[data-code-undo]")) doUndo(e.target.closest("[data-code-undo]").dataset.codeUndo);
