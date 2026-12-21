@@ -1,6 +1,7 @@
 // richtext-terminal.js - the Terminal panel of Strata's chat: what the persistent terminal (<Alter>\shell-tool\terminal_host.py)
-// ran, live. Every command with its folder, status and output as it arrives, background jobs included. A Terminal button in
-// the message bar opens and closes it; it opens by itself when a command starts. Restart gives a fresh PowerShell.
+// ran, live, newest at the top. The ten newest runs stay in view; older ones fold into a collapsible you open if you want them.
+// The bar at the bottom runs a command you type, like Claude Code's prompt. A Terminal button in the message bar opens and
+// closes it; it opens by itself when a command starts. Restart gives a fresh PowerShell.
 "use strict";
 (function (W) {
   const BASE = window.StrataHostBase;
@@ -14,9 +15,11 @@
   panel.innerHTML = `<div class="rt-term__head"><span class="rt-term__title">Terminal</span><span class="rt-term__cwd"></span>
     <span class="rt-term__btns"><button type="button" class="rt-term__btn" data-term-restart title="Start a fresh PowerShell: earlier variables and settings are dropped">Restart</button>
     <button type="button" class="rt-term__btn" data-term-close aria-label="Close the terminal panel">✕</button></span></div>
-    <div class="rt-term__body" tabindex="0"><div class="rt-term__empty">No commands yet. When Qwen runs one (after you approve it), it shows here live.</div></div>`;
+    <div class="rt-term__body" tabindex="0"><div class="rt-term__empty">No commands yet. When Qwen runs one (after you approve it), it shows here live.</div></div>
+    <div class="rt-term__runbar"><span class="rt-term__prompt">PS &gt;</span><input class="rt-term__input" type="text" placeholder="Run a command… (Enter runs it, ↑ recalls the last)" autocomplete="off" spellcheck="false"></div>`;
   composer.parentNode.insertBefore(panel, composer);
   const body = panel.querySelector(".rt-term__body");
+  const input = panel.querySelector(".rt-term__input");
 
   const btn = document.createElement("button");
   btn.type = "button"; btn.className = "st-btn rt-term__toggle"; btn.title = "Show the terminal";
@@ -27,6 +30,8 @@
 
   let rev = 0, autoOpened = false, failures = 0, last = 0, reachable = false;
   const nodes = new Map();      // entry id -> element
+  const KEEP = 10;              // newest runs shown in view; the rest fold into the older-runs group
+  const history = []; let hi = 0;   // the commands this person typed, for the up/down recall
 
   const hl = (cmd) => {
     if (W.hljs && W.hljs.getLanguage("powershell")) { try { return W.hljs.highlight(cmd, {language: "powershell", ignoreIllegals: true}).value; } catch (e) {} }
@@ -37,15 +42,14 @@
                   "not answered": ["muted", "Not answered"], note: ["muted", ""]};
   function paint(e) {
     let el = nodes.get(e.id);
-    const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     if (!el) {
+      const empty = body.querySelector(".rt-term__empty");
+      if (empty) empty.remove();
       el = document.createElement("div");
       el.className = "rt-term__entry";
       nodes.set(e.id, el);
-      const empty = body.querySelector(".rt-term__empty");
-      if (empty) empty.remove();
-      body.append(el);
-      while (body.children.length > 60) { const first = body.firstElementChild; for (const [k, v] of nodes) if (v === first) nodes.delete(k); first.remove(); }
+      const top = body.firstElementChild;           // newest at the top
+      if (top) body.insertBefore(el, top); else body.append(el);
     }
     const [cls, label] = STATUS[e.status] || ["muted", e.status];
     const extra = e.status === "done" || e.status === "failed" ? ` · exit ${e.exit ?? 0}${e.secs != null ? ` · ${e.secs} s` : ""}` : e.job ? ` · ${E(e.job)}` : "";
@@ -55,7 +59,6 @@
       const head = `<div class="rt-term__cmdline"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code class="hljs">${hl(e.command)}</code></div>`;
       const chip = `<span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span>`;
       const out = e.output ? `<pre class="rt-term__out">${E(e.output.replace(/\n+$/, ""))}</pre>` : "";
-      // keep the output box (and its scroll) while it grows
       const prevOut = el.querySelector(".rt-term__out");
       if (prevOut && out && el.dataset.cmd === e.command) {
         el.querySelector(".rt-term__chip").outerHTML = chip;
@@ -67,24 +70,74 @@
         el.dataset.cmd = e.command;
       }
     }
-    if (atBottom) body.scrollTop = body.scrollHeight;
+  }
+  // Newest first: the KEEP newest runs stay in view (newest at the top), older ones fold into a group.
+  function arrange(entries) {
+    const el = (id) => { let n = nodes.get(id); if (!n) { n = document.createElement("div"); n.className = "rt-term__entry"; nodes.set(id, n); } return n; };
+    const recent = entries.slice(-KEEP), older = entries.slice(0, -KEEP);   // entries are oldest-first
+    let olderBox = body.querySelector(".rt-term__older");
+    if (!olderBox && older.length) {
+      olderBox = document.createElement("details");
+      olderBox.className = "rt-term__older";
+      olderBox.innerHTML = `<summary class="rt-term__older-sum"></summary><div class="rt-term__older-list"></div>`;
+    }
+    if (olderBox) {
+      olderBox.querySelector(".rt-term__older-sum").textContent =
+        `${older.length} older run${older.length === 1 ? "" : "s"}`;
+      const list = olderBox.querySelector(".rt-term__older-list");
+      for (const e of older) list.appendChild(el(e.id));                    // oldest at the bottom of the fold
+      body.insertBefore(olderBox, body.firstElementChild || null);          // the fold sits at the top
+    } else if (olderBox) {
+      olderBox.remove();
+    }
+    // the recent ones, newest at the very top, just under the fold
+    let anchor = olderBox ? olderBox.nextSibling : null;
+    for (const e of [...recent].reverse()) {
+      const n = el(e.id);
+      if (anchor) body.insertBefore(n, anchor); else body.prepend(n);
+      anchor = n;
+    }
+    // anything the host no longer has leaves the panel
+    const live = new Set(entries.map((e) => e.id));
+    for (const [id, n] of nodes) if (!live.has(id)) { n.remove(); nodes.delete(id); }
+    const empty = body.querySelector(".rt-term__empty");
+    if (empty && entries.length) empty.remove();
+  }
+  // A command the person typed: run it in the same PowerShell, newest first like any other run.
+  async function runUserCommand() {
+    const cmd = input.value.trim();
+    if (!cmd) return;
+    input.value = "";
+    history.push(cmd); hi = history.length;
+    try {
+      const r = await fetch(`${BASE}/termrun`, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({command: cmd})});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || String(r.status));
+      await poll();                                    // the new entry shows up right away
+    } catch (err) {
+      input.value = cmd;
+      if (typeof toast === "function") toast("warn", "Terminal", String(err.message || err));
+    }
   }
   async function poll() {
     try {
-      const r = await fetch(`${BASE}/terminal?since=${rev}`, {cache: "no-store"});
+      const r = await fetch(`${BASE}/terminal?since=${rev}&full=1`, {cache: "no-store"});
       if (!r.ok) throw new Error(r.status);
       const d = await r.json();
       failures = 0; reachable = true;
       if (d.rev < rev) { rev = 0; nodes.clear(); body.innerHTML = ""; return; }     // the terminal host was restarted
       rev = d.rev;
       panel.querySelector(".rt-term__cwd").textContent = d.cwd || "";
+      const runningNow = [];
       for (const e of d.entries) {
         paint(e);
-        const shown = W.StrataSidebar ? W.StrataSidebar.isOpen("terminal") : !panel.hidden;
-        if ((e.status === "running" || e.status === "background") && !autoOpened && !shown) { autoOpened = true; open(true); }
+        if (e.status === "running" || e.status === "background") runningNow.push(e);
       }
-      const running = d.entries.length || nodes.size ? [...body.querySelectorAll(".rt-term__chip--running")].length : 0;
-      badge.hidden = !running; badge.textContent = running ? String(running) : "";
+      arrange(d.entries);
+      const shown = W.StrataSidebar ? W.StrataSidebar.isOpen("terminal") : !panel.hidden;
+      if (runningNow.length && !autoOpened && !shown) { autoOpened = true; open(true); }
+      badge.hidden = !runningNow.length; badge.textContent = runningNow.length ? String(runningNow.length) : "";
       if (!W.StrataSidebar) btn.hidden = false;      // docked in the sidebar: the strip opens it
     } catch (e) { failures++; reachable = false; }
   }
@@ -108,6 +161,11 @@
       catch (err) { if (typeof toast === "function") toast("warn", "Could not reach the terminal", String(err.message || err)); }
       poll();
     }
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); runUserCommand(); }
+    else if (e.key === "ArrowUp" && history.length) { e.preventDefault(); hi = Math.max(0, hi - 1); input.value = history[hi] || ""; }
+    else if (e.key === "ArrowDown") { e.preventDefault(); hi = Math.min(history.length, hi + 1); input.value = hi === history.length ? "" : history[hi] || ""; }
   });
   setInterval(() => {
     const writing = typeof busy !== "undefined" && !!busy;

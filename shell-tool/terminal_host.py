@@ -540,8 +540,12 @@ class Handler(BaseHTTPRequestHandler):
                          for k, v in pending.items() if v["decision"] is None]
             return self._reply(200, {"pending": items, "timeout_s": APPROVAL_TIMEOUT_S})
         if u.path == "/terminal":
-            since = int((parse_qs(u.query).get("since") or ["0"])[0] or 0)
+            qs = parse_qs(u.query)
+            since = int((qs.get("since") or ["0"])[0] or 0)
             d = transcript.since(since)
+            if (qs.get("full") or ["0"])[0] == "1":     # the panel wants every entry, newest last, to re-render its list
+                with lock:
+                    d = {"rev": transcript.rev, "entries": [dict(x) for x in transcript.entries]}
             d.update(cwd=session.cwd, started=session.started,
                      jobs=[{"id": j["id"], "running": j["proc"].poll() is None} for j in jobs.values()])
             return self._reply(200, d)
@@ -587,6 +591,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._module("chats", "POST", u, body)
         if u.path == "/turbo/repair":
             return self._turbo("POST")
+        if u.path == "/termrun":                      # a command the person typed in the Terminal panel, run like one Qwen ran
+            if not self._page():
+                return self._reply(403, {"error": "not allowed"})
+            command = str(body.get("command") or "").strip()
+            if not command:
+                return self._reply(400, {"error": "no command"})
+            if len(command) > 8000:
+                return self._reply(400, {"error": "that command is too long"})
+            entry = transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=session.cwd,
+                                   status="running", output="")
+            def worker():
+                t0 = time.time()
+                try:
+                    out, code, errs, timed_out = session.run(command, 120, entry)
+                    transcript.update(entry, output=out, status=("failed" if code else "done"), exit=code, secs=round(time.time() - t0))
+                except Exception as e:      # noqa: BLE001
+                    transcript.update(entry, output=str(e), status="failed", exit=1, secs=round(time.time() - t0))
+            threading.Thread(target=worker, daemon=True).start()
+            return self._reply(200, {"ok": True, "id": entry["id"]})
         if u.path in ("/decide", "/reset"):
             if not self._page():
                 return self._reply(403, {"error": "not allowed"})
