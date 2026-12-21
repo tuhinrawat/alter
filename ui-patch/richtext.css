@@ -1124,3 +1124,15 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 #composer .st-composer__bar > .rt-cbar__hint { flex: 1; min-width: 0; text-align: right; padding-right: 8px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rt-msheet__note { padding: 8px 14px; color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
 #composer .st-composer__bar > #attach-btn { display: none; }   /* attach is in the + menu */
+
+/* ---- the phone's message box, as the Claude and ChatGPT apps lay it out: the words on their own row, then + ... meter, send */
+@media (max-width: 720px) {
+  #composer.st-composer { grid-template-columns: 34px 1fr auto 40px; grid-template-areas: "att att att att" "input input input input" "plus . ctx send";
+    align-items: center; row-gap: 4px; column-gap: 6px; padding: 10px 10px 8px; border-radius: 22px; }
+  #composer > #input { min-height: 44px; padding: 4px 6px; font-size: 16px; line-height: 1.45; }
+  .rt-m__plus { position: relative; width: 34px; height: 34px; background: var(--st-surface); border: 1px solid var(--st-line); color: var(--st-ink-muted); font-size: 22px; }
+  .rt-m__plus.rt-plus--auto { border-color: var(--st-warn); }
+  .rt-m__plus.rt-plus--auto::after { content: ""; position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--st-warn); box-shadow: 0 0 0 2px var(--st-surface); }
+  #composer .st-composer__bar > .rt-ctx:not([hidden]) { display: inline-flex !important; grid-area: ctx; justify-self: end; padding: 4px 2px; }
+  #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) { width: 40px; height: 40px; }
+}

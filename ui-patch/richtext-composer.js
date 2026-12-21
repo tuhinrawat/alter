@@ -43,6 +43,7 @@
     const on = !!auto && auto.getAttribute("aria-checked") === "true";
     plus.querySelector(".rt-plus__dot").hidden = !on;
     plus.classList.toggle("rt-plus--auto", on);
+    const mp = document.querySelector(".rt-m__plus"); if (mp) mp.classList.toggle("rt-plus--auto", on);           // the phone's + too
     plus.title = on ? "Auto-approve is ON: every card is answered yes by itself. Click to change." : "Attach, working folder, Keep going, Auto-approve";
   }
   const openFolder = () => { const b = document.querySelector(".rt-wf__btn"); if (b) b.click(); };
@@ -68,8 +69,7 @@
     const f = W.AlterFolder && W.AlterFolder();
     const sw = (sel, label) => { const t = document.querySelector(sel); return t ? `<button type="button" class="rt-msheet__item" data-rt-pm="${sel}"><span class="rt-msheet__ico">${t.getAttribute("aria-checked") === "true" ? "●" : "○"}</span><span>${label}: ${t.getAttribute("aria-checked") === "true" ? "on" : "off"}</span></button>` : ""; };
     box.insertAdjacentHTML("beforeend", `<button type="button" class="rt-msheet__item" data-rt-pm="folder"><span class="rt-msheet__ico">📁</span><span>Working folder: ${f && f.path ? f.name.replace(/[<&>"]/g, "") : "none"}</span></button>` +
-      sw(".rt-goal:not(.rt-auto)", "Keep going") + sw(".rt-auto", "Auto-approve") +
-      (document.querySelector(".rt-ctx") && document.querySelector(".rt-ctx").textContent ? `<div class="rt-msheet__note">Context: ${document.querySelector(".rt-ctx").textContent.replace(/[<&>"]/g, "")}</div>` : ""));
+      sw(".rt-goal:not(.rt-auto)", "Keep going") + sw(".rt-auto", "Auto-approve"));
     box.querySelectorAll("[data-rt-pm]").forEach((b) => b.addEventListener("click", (e) => {
       e.stopPropagation(); sheet.hidden = true;
       if (b.dataset.rtPm === "folder") setTimeout(openFolder, 0); else { const t = document.querySelector(b.dataset.rtPm); if (t) t.click(); }
