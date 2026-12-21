@@ -22,6 +22,8 @@ import urllib.request
 import uuid
 
 import agent_tools as T
+import codemap                       # the project's map: code_map and find_symbol
+import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
 import critic
@@ -581,6 +583,18 @@ TOOLS = [
     fn("read_file", "Read a text file of the project, with line numbers. Long files: read on with offset.",
        {"path": S, "offset": {"type": "integer", "description": "First line (1-based)"},
         "limit": {"type": "integer", "description": "How many lines (max 2000)"}}, ["path"]),
+    fn("read_files", "Read several files, or parts of files, in one step - faster than one read_file after another. Each with line numbers, "
+       "like read_file. Use it whenever you already know two or more places to read (from code_map, find_symbol or a search).",
+       {"files": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
+           "path": S, "offset": {"type": "integer", "description": "First line (1-based)"}, "limit": {"type": "integer", "description": "How many lines"}},
+           "required": ["path"]}}}, ["files"]),
+    fn("code_map", "A map of the project's code: every code file with its classes, functions and methods and their line numbers. Start here in a "
+       "project you do not know, instead of reading files one by one. Too big for one look, it shows one line per file: call it again with a folder "
+       "or file as path to see that part in full. Then read_file only the lines you need.",
+       {"path": {**S, "description": "A folder or file inside the project (default: the whole project)"}}, []),
+    fn("find_symbol", "Where a function, class, method or variable is defined and every line that uses it, in the whole project. Call it before "
+       "changing or renaming something, to see every caller you must keep working.",
+       {"name": {**S, "description": "One name, e.g. build_invoice, Cart, Cart.total"}}, ["name"]),
     fn("search_files", "Search file contents with a regular expression (ripgrep). Returns path:line:text.",
        {"pattern": S, "path": {**S, "description": "Folder to search (default: whole project)"},
         "glob": {**S, "description": "Only files matching this glob, e.g. *.py"}}, ["pattern"]),
@@ -626,7 +640,8 @@ TOOLS = [
 
 
 COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page", "price_data", "make_report", "find_files", "change_files", "pc_settings", "morning_brief", "read_long"}        # only for the main session, not for helpers
-READ_ONLY = {"list_files", "read_file", "search_files", "update_todos"}
+READ_ONLY = {"list_files", "read_file", "read_files", "search_files", "code_map", "find_symbol", "update_todos"}
+TOGETHER = READ_ONLY - {"update_todos"}       # several of these in one reply run at the same time
 
 
 def tools_for(s):
@@ -644,7 +659,8 @@ def system_prompt(s):
     p = (f"You are Strata Code, a coding agent working in the project folder {s.root} on the user's Windows PC. "
          f"Today is {time.strftime('%Y-%m-%d')}. {g}\n\n"
          "How to work:\n"
-         "- Understand before changing: use list_files, search_files and read_file. Read a file before editing it.\n"
+         "- Understand before changing: in a project you do not know, start with code_map (then code_map of the folder you need); use find_symbol to see where "
+         "something is defined and every caller before you change it; read_file only the lines you need. Read a file before editing it.\n"
          "- Formatting the final reply: start with one or two sentences that answer or sum up. Code blocks only for code, commands and file contents; "
          "a set of things with a short description each (services and ports, files and what they do) goes in a table, never in a code block. "
          "In a list, each item starts with a short bold label, then one or two sentences; more detail goes in sub-points. "
@@ -662,9 +678,10 @@ def system_prompt(s):
          "unless the user asked for it.\n"
          "- Be brief while working; at the end, say what you changed and how you checked it. Write GitHub Markdown "
          "(code blocks with a language, tables where they help).")
+    p += ("\n- Work in few steps: every step costs time. When you need several files, parts of files or searches, get them in one step: read_files "
+          "with all of them, or several tool calls in one reply. Do not read again what you have just read.")
     if FAST:
-        p += ("\n- Work in few steps: when you need several files or searches, ask for all of them in one turn, as several tool calls at once. "
-              "Do not read a file again that you have just read. Change only the lines that need changing; never rewrite a whole file to change a part of it.")
+        p += "\n- Change only the lines that need changing; never rewrite a whole file to change a part of it."
     role = {"explore": "You are an EXPLORE helper: read-only. Find and read what the brief asks about, then answer with a concise "
                        "report: the facts, with file paths and line numbers. Do not change anything.",
             "plan": "You are a PLAN helper: read-only. Study the code and answer with a concrete plan (files, changes, tests, risks).",
@@ -691,6 +708,30 @@ def short(v, n=MAX_RESULT):
     return v if len(v) <= n else v[:n // 2] + f"\n... [{len(v) - n} characters cut] ...\n" + v[-n // 2:]
 
 
+def together(s, calls):
+    """Two or more read-only calls in one reply run at the same time. -> {call id: (result, ok)}; the rest run in turn as before."""
+    mine = []
+    for tc in calls:
+        try:
+            a = json.loads(tc["function"]["arguments"] or "{}")
+        except ValueError:
+            continue
+        if tc["function"]["name"] in TOGETHER and isinstance(a, dict):
+            mine.append((tc["id"], tc["function"]["name"], a))
+    if len(mine) < 2:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(6, len(mine))) as pool:
+        futs = {cid: pool.submit(do_tool, s, name, a, cid) for cid, name, a in mine}
+    out = {}
+    for cid, f in futs.items():
+        try:
+            out[cid] = f.result()
+        except Exception as e:      # noqa: BLE001 - as do_tool would say it
+            out[cid] = (f"error: {e}", False)
+    return out
+
+
 def record_change(s, ch):
     """Apply a prepared change and remember how to undo it."""
     cid = uuid.uuid4().hex[:10]
@@ -712,7 +753,7 @@ def record_change(s, ch):
             H.pages.show(ch["full"], by="code", private=s.private)                       # live in the Preview panel, and again after every edit
         except (ValueError, OSError):
             pass
-    return msg
+    return msg + editcheck.after_edit(s.root, ch["full"], ch["path"])
 
 
 def undo(s, cid=None, force=False):
@@ -754,7 +795,7 @@ def do_tool(s, name, args, call_id):
     a = args if isinstance(args, dict) else {}
     s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
                "delegate": "working with a helper", "show_page": "showing a page", "make_report": "making a file", "find_files": "looking for files", "change_files": "changing files", "pc_settings": "Windows settings", "morning_brief": "reading the morning brief", "read_long": "reading a long text", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
-               "list_files": "listing files"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
+               "list_files": "listing files", "read_files": "reading files", "code_map": "mapping the code", "find_symbol": "finding where it is used"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
                                                                   if (a.get('path') or a.get('command') or a.get('title')) else "")
     root = s.root
     try:
@@ -767,6 +808,24 @@ def do_tool(s, name, args, call_id):
             return out, True
         if name == "search_files":
             return T.search(root, str(args.get("pattern") or ""), args.get("path") or ".", args.get("glob")), True
+        if name == "read_files":
+            parts, ok_all = [], True
+            for f in (args.get("files") or [])[:12]:
+                if not isinstance(f, dict):
+                    continue
+                try:
+                    out = T.read_file(root, f.get("path"), f.get("offset") or 1, min(int(f.get("limit") or 400), 2000))
+                    full = T.resolve(root, f.get("path"))
+                    s.reads[full] = os.path.getmtime(full)
+                    parts.append(f"=== {f.get('path')} ===\n{out}")
+                except (T.ToolError, OSError, ValueError, TypeError) as e:
+                    ok_all = False
+                    parts.append(f"=== {f.get('path')} ===\nerror: {e}")
+            return ("\n\n".join(parts) or "error: give files: [{path, offset, limit}, ...]"), bool(parts) and (ok_all or len(parts) > 1)
+        if name == "code_map":
+            return codemap.code_map(root, args.get("path") or "."), True
+        if name == "find_symbol":
+            return codemap.find_symbol(root, args.get("name")), True
         if name in ("edit_file", "write_file"):
             if s.mode == "plan":
                 return "error: plan mode is read-only. Finish the plan; the user switches modes to carry it out.", False
@@ -1117,6 +1176,7 @@ def run(s, user_text, pics=None):
                     if finish == "length":
                         s.add(kind="error", text="The reply hit the length limit. Ask it to continue.")
                     break
+                early = together(s, msg["tool_calls"])                # read-only calls of this reply, already run side by side
                 for tc in msg["tool_calls"]:
                     if s.stop:
                         s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": "Stopped by the user."})
@@ -1134,7 +1194,7 @@ def run(s, user_text, pics=None):
                         te = s.add(kind="tool", name=name, args=args, status="running")
                         s.last_change = None
                         began = time.time()
-                        result, ok = do_tool(s, name, args, tc["id"])
+                        result, ok = early[tc["id"]] if tc["id"] in early else do_tool(s, name, args, tc["id"])
                         if not s.kind:
                             usage.event(getattr(s, "mrid", ""), "tool", name, secs=time.time() - began, ok=bool(ok), result=usage.result_of(result) if ok else "error")
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),

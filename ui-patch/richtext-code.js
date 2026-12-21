@@ -129,14 +129,14 @@
 
   // ------------------------------------------------------------------ drawing what the agent does
   const md = (t) => (typeof settings !== "undefined" && settings.math && W.StrataMath ? W.StrataMath.markdown(t, W.markdown) : W.markdown(t));
-  const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], search_files: ["🔎", "Search"], edit_file: ["✏️", "Edit"],
+  const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], read_files: ["📚", "Read files"], search_files: ["🔎", "Search"], code_map: ["🗺", "Code map"], find_symbol: ["🎯", "Find uses"], edit_file: ["✏️", "Edit"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
                 show_page: ["▣", "Show a page"], price_data: ["📈", "Prices"], compare_options: ["⚖", "Compare options"], make_report: ["📊", "Make a file"], find_files: ["🔎", "Find files"], change_files: ["🗂", "Change files"], pc_settings: ["🎛", "Windows settings"], morning_brief: ["☀", "Morning brief"], read_long: ["📚", "Read a long text"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);
-    return a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
+    return a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
   }
   function draw(e) {
     let el = nodes.get(e.id);
@@ -212,7 +212,7 @@
   // between) folds into one line - "9 steps · read 2 · edited 4 · ran 3" - that opens to every step, Undo buttons included. While Qwen works
   // the line shows the step it is on. Errors, reviews, plans and hand-offs stay in view. Nothing moves: steps are only hidden.
   const KEEP = /\brt-c--(user|error)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
-  const VERB = {read_file: "read", list_files: "looked at", search_files: "searched", edit_file: "edited", write_file: "wrote", run_command: "ran",
+  const VERB = {read_file: "read", read_files: "read", list_files: "looked at", search_files: "searched", code_map: "mapped", find_symbol: "traced", edit_file: "edited", write_file: "wrote", run_command: "ran",
                 read_output: "checked", delegate: "asked a helper", update_todos: "planned", use_browser: "used the browser", computer_result: "used the browser",
                 change_files: "changed files", web_search: "searched the web", web_fetch: "read a page"};
   const foldOpen = new Map();
