@@ -261,9 +261,11 @@
       `<li class="rt-toc--${h.tagName.toLowerCase()}"><button type="button" data-rt-goto="${i}">${E(h.textContent)}</button></li>`).join("")}</ol>`);
     if (!old) el.insertBefore(d, bubble);
   }
-  // Steps, as Claude shows them: a run of tool calls (with the short lines between them) folds into one line - "6 steps · 47 s · 1 retried" -
-  // that opens to every step; each step says what it was for, not the first line of its output. A failed step that a later one made good is
-  // quiet. Nothing is taken out of the page: the steps are only hidden, and the header is put back after every redraw.
+  // Steps, as Claude shows them: every tool call folds into one line - "1 step · 4 s", "6 steps · 47 s · 1 retried" -
+  // that opens to every call; each step says what it was for, not the first line of its output. Alter's own process lines
+  // (going on by myself, compared with the request, needs you, stopped) tuck into the same fold, so only the answer stays
+  // in plain view. A failed step that a later one made good is quiet. Nothing is taken out of the page: the steps are
+  // only hidden, and the header is put back after every redraw.
   const PURPOSE = ["description", "objective", "query", "goal", "title", "why", "question", "name", "path", "folder", "url"];
   function purpose(t) {
     const a = t && t.arguments;
@@ -281,6 +283,8 @@
       const t = tools[+d.dataset.tool], p = purpose(t), pv = d.querySelector(".tool-call__preview");
       if (pv && p && pv.textContent !== p) { pv.title = pv.textContent.trim().slice(0, 300); pv.textContent = p; }
     }
+    const PROCESS = /^(Not finished yet|Compared with your request|I need you|I stopped)/;
+    const isProcess = (n) => (n.tagName === "P" || n.classList.contains("rt-callout")) && PROCESS.test(n.textContent.trim());
     const kids = [...bubble.children], runs = [];
     for (let i = 0; i < kids.length; i++) {
       if (!kids[i].classList.contains("tool-call")) continue;
@@ -288,6 +292,7 @@
       while (j + 1 < kids.length) {
         const n = kids[j + 1];
         if (n.classList.contains("tool-call")) { last = j + 1; j++; continue; }
+        if (isProcess(n)) { last = j + 1; j++; continue; }                                     // Alter's own notes fold with the steps
         if (n.tagName === "P" && n.textContent.length <= 280 && kids.slice(j + 2).some((x) => x.classList.contains("tool-call"))) { j++; continue; }
         break;
       }
@@ -298,7 +303,6 @@
       const calls = run.filter((n) => n.classList.contains("tool-call"));
       const ts = calls.map((d) => tools[+d.dataset.tool] || {});
       calls.forEach((d, k) => d.classList.toggle("rt-step--fixed", ts[k].state === "error" && ts.slice(k + 1).some((x) => x.state === "done")));
-      if (calls.length < 2) { run.forEach((n) => n.classList.remove("rt-step")); return; }
       const open = !!m._rtSteps[r];
       const ms = ts.reduce((s, t) => s + (t.ms || 0), 0);
       const fixed = calls.filter((d) => d.classList.contains("rt-step--fixed")).length;
@@ -307,7 +311,7 @@
       const h = document.createElement("button");
       h.type = "button"; h.className = "rt-steps"; h.setAttribute("aria-expanded", String(open));
       h.dataset.run = r;
-      const bits = [`${calls.length} steps`];
+      const bits = [`${calls.length} ${calls.length === 1 ? "step" : "steps"}`];
       if (ms) bits.push(secs(ms));
       if (fixed) bits.push(`${fixed} retried`);
       if (failed) bits.push(`${failed} failed`);
