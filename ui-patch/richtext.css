@@ -220,13 +220,18 @@
 .rt-term__body { max-height: min(42vh, 420px); overflow: auto; padding: 8px 14px 10px; font: 400 12.5px/1.5 var(--st-font-mono); }
 .rt-term__empty { color: #8b949e; font-family: var(--st-font); font-size: var(--st-fs-sm); padding: 6px 0; }
 .rt-term__entry + .rt-term__entry { margin-top: 6px; }
-/* each run folds: the command line is the summary, the output opens under it */
-.rt-term__entry > summary { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; cursor: pointer;
+/* each run folds whole: a one-line preview while closed, the full command and output when open */
+.rt-term__entry > summary { display: flex; gap: 10px; align-items: center; justify-content: space-between; cursor: pointer;
   list-style: none; padding: 4px 0; }
 .rt-term__entry > summary::-webkit-details-marker { display: none; }
 .rt-term__entry > summary::before { content: "▸ "; flex: none; color: #7ee787; font-weight: 700; }
 .rt-term__entry.rt-term__open > summary::before { content: "▾ "; }
-.rt-term__sum { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; flex: 1; min-width: 0; }
+.rt-term__sum { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex: 1; min-width: 0; }
+.rt-term__preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-term__preview code { font: inherit; background: none; }
+/* the full command and its output are only rendered inside the open run */
+.rt-term__body-in { display: none; }
+.rt-term__entry.rt-term__open > .rt-term__body-in { display: block; }
 .rt-term__row { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
 .rt-term__cmdline { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rt-term__prompt { color: #7ee787; }

@@ -34,7 +34,8 @@
   const history = []; let hi = 0;   // the commands this person typed, for the up/down recall
   const openIds = new Set(), closedIds = new Set();   // which runs the person opened or collapsed by hand
   let latestId = "";
-  const isOpen = (id) => id === latestId ? !closedIds.has(id) : openIds.has(id);   // the latest run stays open on its own
+  const runningIds = new Set();                       // a run still going: its output is worth watching live
+  const isOpen = (id) => (runningIds.has(id) && !closedIds.has(id)) || (id === latestId && !closedIds.has(id)) || openIds.has(id);
   function applyOpen(id) { const n = nodes.get(id); if (n) n.classList.toggle("rt-term__open", isOpen(id)); }
 
   const hl = (cmd) => {
@@ -44,12 +45,19 @@
   const STATUS = {waiting: ["waiting", "Waiting for you"], running: ["running", "Running"], background: ["running", "Background"],
                   done: ["ok", "Done"], failed: ["bad", "Failed"], denied: ["muted", "Denied"], cancelled: ["muted", "Cancelled"],
                   "not answered": ["muted", "Not answered"], note: ["muted", ""]};
+  // A short one-line preview of a command: its first line, cut so a long script still reads as one row.
+  const preview = (cmd) => {
+    const line = String(cmd).split(/\r?\n/)[0].trim();
+    const rest = String(cmd).split(/\r?\n/).length - 1;
+    const cut = line.length > 90 ? line.slice(0, 87) + "…" : line;
+    return cut + (rest ? `  (+${rest} more line${rest === 1 ? "" : "s"})` : "");
+  };
   function paint(e) {
     let el = nodes.get(e.id);
     if (!el) {
       const empty = body.querySelector(".rt-term__empty");
       if (empty) empty.remove();
-      // every run folds: the command line is the summary, the output opens under it
+      // every run folds whole: a one-line preview while closed, the full command and its output when open
       el = document.createElement("details");
       el.className = "rt-term__entry";
       el.dataset.id = e.id;
@@ -59,20 +67,24 @@
     }
     const [cls, label] = STATUS[e.status] || ["muted", e.status];
     const extra = e.status === "done" || e.status === "failed" ? ` · exit ${e.exit ?? 0}${e.secs != null ? ` · ${e.secs} s` : ""}` : e.job ? ` · ${E(e.job)}` : "";
+    const chip = `<span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span>`;
     if (e.kind === "note") {
       el.innerHTML = `<summary class="rt-term__sum"><span class="rt-term__note">${E(e.output)}</span></summary>`;
     } else {
-      const head = `<summary class="rt-term__sum"><span class="rt-term__cmdline"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code class="hljs">${hl(e.command)}</code></span><span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span></summary>`;
+      // the summary is the preview; the full command and the output live under it
+      const head = `<summary class="rt-term__sum"><span class="rt-term__preview"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code>${E(preview(e.command))}</code></span>${chip}</summary>`;
+      const full = `<div class="rt-term__cmdline"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code class="hljs">${hl(e.command)}</code></div>`;
       const out = e.output ? `<pre class="rt-term__out">${E(e.output.replace(/\n+$/, ""))}</pre>` : "";
       const prevSum = el.querySelector(".rt-term__sum");
-      if (prevSum && out && el.dataset.cmd === e.command) {
-        prevSum.outerHTML = head;
-        const prevOut = el.querySelector(".rt-term__out");
-        const stick = prevOut && prevOut.scrollHeight - prevOut.scrollTop - prevOut.clientHeight < 30;
-        if (prevOut) { prevOut.textContent = e.output.replace(/\n+$/, ""); if (stick) prevOut.scrollTop = prevOut.scrollHeight; }
-        else el.insertAdjacentHTML("beforeend", out);
+      if (prevSum && el.dataset.cmd === e.command) {
+        prevSum.outerHTML = head;                                   // the chip and preview refresh as the run progresses
+        const prevFull = el.querySelector(".rt-term__cmdline");
+        const stick = el.querySelector(".rt-term__out") && el.querySelector(".rt-term__out").scrollHeight - el.querySelector(".rt-term__out").scrollTop - el.querySelector(".rt-term__out").clientHeight < 30;
+        const oldOut = el.querySelector(".rt-term__out");
+        if (oldOut) { oldOut.textContent = e.output.replace(/\n+$/, ""); if (stick) oldOut.scrollTop = oldOut.scrollHeight; }
+        else el.insertAdjacentHTML("beforeend", full + out);
       } else {
-        el.innerHTML = `${head}${out}`;
+        el.innerHTML = `${head}<div class="rt-term__body-in">${full}${out}</div>`;
         el.dataset.cmd = e.command;
       }
     }
@@ -136,9 +148,10 @@
       rev = d.rev;
       panel.querySelector(".rt-term__cwd").textContent = d.cwd || "";
       const runningNow = [];
+      runningIds.clear();
       for (const e of d.entries) {
         paint(e);
-        if (e.status === "running" || e.status === "background") runningNow.push(e);
+        if (e.status === "running" || e.status === "background" || e.status === "waiting") { runningIds.add(e.id); runningNow.push(e); }
       }
       if (d.entries.length) latestId = d.entries[d.entries.length - 1].id;    // the newest run stays open on its own
       arrange(d.entries);
