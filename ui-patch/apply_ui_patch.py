@@ -77,20 +77,30 @@ def apply(web: Path) -> str:
     early = with_early(html)
     if early != html:
         html = early
-        index.write_text(html, encoding="utf-8", newline="")
     if JS_TAG in html:
-        return "updated files"
-    for old_tag in OLD_TAGS:                              # an earlier version of this patch: add the newer scripts
-        if old_tag in html:
-            index.write_text(html.replace(old_tag, JS_TAG, 1), encoding="utf-8", newline="")
-            return "upgraded"
-    css_anchor = '<link rel="stylesheet" href="web/app.css">'
-    js_anchor = '<script src="web/app.js"></script>'
-    if css_anchor not in html or js_anchor not in html:
-        return "SKIPPED: page layout changed, anchors not found"
-    html = html.replace(css_anchor, css_anchor + "\n" + CSS_TAG, 1).replace(js_anchor, js_anchor + "\n" + JS_TAG, 1)
+        result = "updated files"
+    else:
+        upgraded = False
+        for old_tag in OLD_TAGS:                          # an earlier version of this patch: add the newer scripts
+            if old_tag in html:
+                html = html.replace(old_tag, JS_TAG, 1)
+                upgraded = True
+                break
+        result = "upgraded" if upgraded else "added"
+        if not upgraded:
+            css_anchor = '<link rel="stylesheet" href="web/app.css">'
+            js_anchor = '<script src="web/app.js"></script>'
+            if css_anchor not in html or js_anchor not in html:
+                return "SKIPPED: page layout changed, anchors not found"
+            html = html.replace(css_anchor, css_anchor + "\n" + CSS_TAG, 1).replace(js_anchor, js_anchor + "\n" + JS_TAG, 1)
+    # stamp a version on every richtext.css / richtext-*.js reference so a phone's browser (which caches
+    # aggressively and whose "hard refresh" often does not bypass it) fetches the new files after every deploy
+    import re, time
+    v = str(int(time.time()))
+    html = re.sub(r'(href="web/richtext[^"?]*\.css)(\?v=\d+)?">', rf'\1?v={v}">', html)
+    html = re.sub(r'(src="web/richtext[^"?]*\.js)(\?v=\d+)?">', rf'\1?v={v}">', html)
     index.write_text(html, encoding="utf-8", newline="")
-    return "added"
+    return result
 
 
 def undo(web: Path) -> str:
@@ -122,7 +132,8 @@ def main():
         if mode == "--undo":
             print(f"{ver}: {undo(web)}")
         elif mode == "--status":
-            on = JS_TAG in (web / "index.html").read_text(encoding="utf-8")
+            import re
+            on = bool(re.search(r'src="web/richtext[^"?]*\.js', (web / "index.html").read_text(encoding="utf-8")))
             print(f"{ver}: {'patched' if on else 'stock'}")
         else:
             print(f"{ver}: {apply(web)}")
