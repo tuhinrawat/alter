@@ -55,6 +55,7 @@ __pycache__/
 !/research/compare/guard.py
 !/research/compare/run_compare.py
 !/research/compare/report.md
+!/research/compare/hard.py
 /research/frontier-eval/*
 !/research/frontier-eval/run_ab.py
 !/research/frontier-eval/tools/

@@ -23,6 +23,7 @@ import uuid
 
 import agent_tools as T
 import askcheck
+import critic
 import choose
 
 H = None                                    # the terminal_host module (approvals, terminals, log)
@@ -646,6 +647,9 @@ def system_prompt(s):
          "unless the user asked for it.\n"
          "- Be brief while working; at the end, say what you changed and how you checked it. Write GitHub Markdown "
          "(code blocks with a language, tables where they help).")
+    if FAST:
+        p += ("\n- Work in few steps: when you need several files or searches, ask for all of them in one turn, as several tool calls at once. "
+              "Do not read a file again that you have just read. Change only the lines that need changing; never rewrite a whole file to change a part of it.")
     role = {"explore": "You are an EXPLORE helper: read-only. Find and read what the brief asks about, then answer with a concise "
                        "report: the facts, with file paths and line numbers. Do not change anything.",
             "plan": "You are a PLAN helper: read-only. Study the code and answer with a concrete plan (files, changes, tests, risks).",
@@ -862,10 +866,26 @@ def model_info():
         return None, 131072
 
 
+FAST = os.environ.get("ALTER_FAST", "0") == "1"                       # fewer steps and short thinking on routine ones; on once measured
+ROUGH = re.compile(r"^error|Traceback|FAILED|\bfailed\b|exit code [1-9]|not found|denied|\bfail(?:ures|ed)?=", re.I | re.M)
+
+
+def step_effort(msgs):
+    """Thinking for the next turn: medium at the start and after anything that went wrong, low after an ordinary result."""
+    if not FAST:
+        return "medium"
+    tail = []
+    for m in reversed(msgs):
+        if m.get("role") != "tool":
+            break
+        tail.append(str(m.get("content") or "")[:4000])
+    return "low" if tail and not any(ROUGH.search(t) for t in tail) else "medium"
+
+
 def stream(s, msgs, model, entry):
     """One model turn, streamed into `entry`. Returns (text, tool_calls, finish)."""
     body = {"model": model, "messages": msgs, "tools": tools_for(s), "stream": True, "max_tokens": 16384,
-            "reasoning_effort": "medium"}
+            "reasoning_effort": step_effort(msgs)}
     req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
@@ -1053,6 +1073,7 @@ def run(s, user_text):
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
                 track_acceptance(s, [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"])
                 maybe_rescue(s, rs, start_entry)
+                maybe_critic(s, rs, start_entry)
                 s.save()
             else:
                 s.add(kind="error", text=f"Stopped after {MAX_STEPS} steps. Say 'continue' to go on.")
@@ -1925,6 +1946,27 @@ def err_sig(text):
     m = re.search(r"(\w*(Error|Exception|error|FAIL|failed)[^\n]{0,120})", t)
     t = m.group(1) if m else t[:160]
     return re.sub(r"\d+|0x[0-9a-f]+|'[^']*'|\"[^\"]*\"|[A-Z]:\\[^\s]*|/[^\s]*", "#", t).strip().lower()
+
+
+def maybe_critic(s, rs, start_entry):
+    """Every few steps a local look at the work so far (critic.py); off unless critic.EVERY is set."""
+    if s.kind or s.stop or s.mode == "plan":
+        return
+    tools = [e for e in s.entries[start_entry:] if e.get("kind") == "tool"]
+    if not critic.due(rs, len(tools)):
+        return
+    rs["critic_at"] = len(tools)
+    request = " ".join(e["text"] for e in s.entries[start_entry:] if e.get("kind") == "user" and e.get("text"))[:4000]
+    try:
+        probs, direction = critic.look(request, critic.record(s.entries[start_entry:]))
+    except (OSError, ValueError, KeyError, TypeError) as e:      # a look that fails never holds the work up
+        H.log(f"critic: {e!r}")
+        return
+    rs.setdefault("critic_log", []).append({"step": len(tools), "problems": probs, "direction": direction})
+    if probs:
+        rs["critiques"] = rs.get("critiques", 0) + 1
+        s.add(kind="note", text="A quick look at the work so far: " + "; ".join(critic.KINDS[k] for k, _ in probs) + ". " + direction)
+        s.messages.append({"role": "user", "content": critic.note(probs, direction)})
 
 
 def maybe_rescue(s, rs, start_entry):

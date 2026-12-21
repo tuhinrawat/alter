@@ -24,6 +24,7 @@ SHELL = os.path.join(os.path.dirname(os.path.dirname(HERE)), "shell-tool")
 sys.path[:0] = [HERE, SHELL, os.path.join(SHELL, "pylib")]
 import guard                        # noqa: E402
 import tasks as T                   # noqa: E402
+import hard                         # noqa: E402,F401  the harder tasks register themselves
 
 RESULTS, REPORT = os.path.join(HERE, "results.jsonl"), os.path.join(HERE, "report.md")
 MODEL, TASK_LIMIT, MOST_S = "claude-opus-5-5", 1.00, 900
