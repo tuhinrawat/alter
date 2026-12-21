@@ -604,27 +604,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(400, {"error": "no command"})
             if len(command) > 8000:
                 return self._reply(400, {"error": "that command is too long"})
-            # Where it runs: the working folder the page picked, else the project Code mode works in (its most
-            # recent), else the folder this terminal is already in. Never the home directory by accident.
+            # Where it runs: Code mode's own terminal for the project, so a typed command lands where the code
+            # is and shares its variables. The working folder the page picked wins over that; the host's own
+            # terminal (which starts in the home folder) is the last resort.
             top = workfolder.get()
             if top and not os.path.isdir(top):
                 top = None
-            if not top:
-                try:
-                    import agent as AG
-                    top = next((r["root"] for r in AG.recent() if os.path.isdir(r.get("root", ""))), None)
-                except Exception:      # noqa: BLE001
-                    top = None
-            if not top or not os.path.isdir(top):
-                top = session.cwd if os.path.isdir(session.cwd) and session.cwd != os.path.expanduser("~") else None
-            if top:
-                session.go_to = top                      # Session.run moves there before the command
-            entry = transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=top or session.cwd,
+            try:
+                proj = next((r["root"] for r in agent.recent() if os.path.isdir(r.get("root", ""))), None)
+            except Exception:      # noqa: BLE001
+                proj = None
+            sess = None
+            if proj and agent.terminals.get(proj):
+                sess = agent.terminals[proj]             # the project's PowerShell, already in F:\…
+            elif top:
+                sess = session
+            elif proj:
+                sess = agent.terminal(proj)              # Code mode's terminal for that project
+            else:
+                sess = session
+            if sess is session and top:
+                session.go_to = top                      # move the host's terminal there before the command
+            entry = transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd,
                                    status="running", output="")
             def worker():
                 t0 = time.time()
                 try:
-                    out, code, errs, timed_out = session.run(command, 120, entry)
+                    out, code, errs, timed_out = sess.run(command, 120, entry)
                     transcript.update(entry, output=out, status=("failed" if code else "done"), exit=code, secs=round(time.time() - t0))
                 except Exception as e:      # noqa: BLE001
                     transcript.update(entry, output=str(e), status="failed", exit=1, secs=round(time.time() - t0))
