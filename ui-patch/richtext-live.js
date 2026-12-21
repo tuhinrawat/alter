@@ -24,10 +24,16 @@
   // ------------------------------------------------------------------ 1. the system note
   const DATE_NOTE = " Today is {today}. In web searches about the present (who holds a post now, the latest version, news, prices), write this year or no year at all, never an earlier one.";
   const today = () => new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
-  const STYLE_NOTE = " How to write the reply: lead with the answer or the result, then what supports it. While you work with tools, write at most one short sentence " +
-    "between tool calls, or nothing; do not announce each step or repeat what a tool printed. Use headings only in a reply longer than about 300 words; " +
-    "a shorter reply is plain paragraphs, lists and a table if it helps. Use stats and chart blocks when numbers are the point of the question, not by habit. " +
+  const STYLE_NOTE = " How to write the reply: lead with the answer or the result, then what supports it. Structure earns its place: prose for a short or conversational " +
+    "answer, and lists, a table or headings only when the content is multifaceted enough that they help the person scan it; bold is for labels and key values, never for emphasis. " +
+    "While you work with tools, write at most one short sentence between tool calls, or nothing; do not announce each step or repeat what a tool printed. " +
+    "Use headings only in a reply longer than about 300 words. Use stats and chart blocks when numbers are the point of the question, not by habit. " +
     "Do not end by restating the reply.";
+  const SHAPE_NOTE = " An answer shaped the way this page likes it looks like this:\n\n" +
+    "The build passed: 14 of 14 tests, 0.8 s.\n\n" +
+    "| Check | Result |\n|---|---|\n| unit tests | **14 passed** |\n| runtime | 0.8 s |\n\n" +
+    "One thing to watch: the timeout is still 10 s.\n\n" +
+    "Short answers like that need no headings; a longer one may use ## and ###, a table for comparisons and a list only for truly discrete items.";
   const NOTE = "Formatting: this chat shows GitHub Markdown. Use short paragraphs, headings only for long replies, tables for comparisons, " +
     "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
@@ -41,7 +47,7 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (W.AlterStyleNote === false ? "" : STYLE_NOTE) + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (W.AlterStyleNote === false ? "" : STYLE_NOTE + SHAPE_NOTE) + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
