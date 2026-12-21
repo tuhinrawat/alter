@@ -13,6 +13,11 @@
     ["sunburn", "Sunburn", "Warm cream paper, orange accent, soft corners", "#ea580c", "#fff8ef", "#3a2418"],
     ["reader", "Reader", "Paper-white, high contrast, minimal chrome", "#1a1a1a", "#ffffff", "#111111"],
     ["magazine", "Magazine", "Editorial serif, warm ivory, book-like feel", "#8b5e34", "#faf6ee", "#2a2018"],
+    ["catppuccin", "Catppuccin", "Soft pastel lavender-pink; the everything-matches one", "#cba6f7", "#1e1e2e", "#cdd6f4"],
+    ["dracula", "Dracula", "Vampire purple and pink on deep charcoal", "#ff79c6", "#282a36", "#f8f8f2"],
+    ["rosepine", "Rose Pine", "Elegant low-contrast plum, warm natural accents", "#eb6f92", "#191724", "#e0def4"],
+    ["nord", "Nord", "Arctic cool, frosty and quiet; low saturation", "#88c0d0", "#2e3440", "#d8dee9"],
+    ["cyberpunk", "Cyberpunk", "Electric neon on deep black; futuristic glow", "#ff2a6d", "#01012b", "#e8f4ff"],
   ];
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const get = () => { try { return localStorage.getItem(KEY) || "default"; } catch (e) { return "default"; } };
