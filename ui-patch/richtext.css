@@ -288,7 +288,7 @@
 .rt-code__meta { flex: 1; min-width: 120px; font: 400 var(--st-fs-xs) var(--st-font-mono); color: #8bd99a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-code__branch { color: #d2a8ff; }                                              /* the branch glows violet, like git's own log colours */
 .rt-code__right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; }
-.rt-code__sessions { max-width: 260px; font: inherit; font-size: var(--st-fs-xs); padding: 4px 6px; border-radius: 6px; border: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); }
+.rt-code__sessions { font: inherit; font-size: var(--st-fs-xs); padding: 4px 6px; border-radius: 6px; background: var(--st-surface); color: var(--st-ink); }
 .rt-code__btn { font: 600 var(--st-fs-xs) var(--st-font); padding: 5px 10px; border-radius: 6px; border: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); cursor: pointer; white-space: nowrap; }
 .rt-code__btn:hover { background: var(--st-surface-2); }
 .rt-code__stop { border-color: var(--st-danger); color: var(--st-danger-text); }
