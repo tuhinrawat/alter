@@ -604,12 +604,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(400, {"error": "no command"})
             if len(command) > 8000:
                 return self._reply(400, {"error": "that command is too long"})
-            # Where it runs: the working folder the page picked, else the folder the terminal has been working in
-            # (the project), so a typed command never lands in the home directory by accident.
+            # Where it runs: the working folder the page picked, else the project Code mode works in (its most
+            # recent), else the folder this terminal is already in. Never the home directory by accident.
             top = workfolder.get()
             if top and not os.path.isdir(top):
                 top = None
             if not top:
+                try:
+                    import agent as AG
+                    top = next((r["root"] for r in AG.recent() if os.path.isdir(r.get("root", ""))), None)
+                except Exception:      # noqa: BLE001
+                    top = None
+            if not top or not os.path.isdir(top):
                 top = session.cwd if os.path.isdir(session.cwd) and session.cwd != os.path.expanduser("~") else None
             if top:
                 session.go_to = top                      # Session.run moves there before the command
