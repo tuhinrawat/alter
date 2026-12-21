@@ -45,7 +45,7 @@
         <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-new title="New session in this project">＋</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__stop" data-code-stop hidden title="Stop the session">■</button>
       </span>
-      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-mmenu aria-label="More" hidden>⋯</button>
+      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-mmenu aria-label="More">⋯</button>
     </div>
     <div class="rt-git" hidden>
       <div class="rt-git__head"><b class="rt-git__branch"></b><span class="rt-git__count"></span>
