@@ -1057,3 +1057,16 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .st-msg__meta .st-btn--icon { color: var(--st-ink-muted); }
 .st-msg__meta .st-btn--icon:hover { color: var(--st-ink); background: var(--st-surface-2); }
 @media (max-width: 640px) { .st-bubble > .tool-call .tool-call__name + .muted.small { display: none; } .st-bubble > .rt-step { margin-left: 2px; padding-left: 8px; } }
+
+/* ---- easier reading (Chat and Code): prose at a reading width, lighter inline code, calmer lists and headings, plain blocks left plain */
+.st-msg--assistant .st-bubble > :is(p, ul, ol, blockquote, h1, h2, h3, h4, .rt-h),
+.rt-c__md > :is(p, ul, ol, blockquote, h1, h2, h3, h4, .rt-h) { max-width: min(72ch, 44em); }
+.st-msg--assistant .st-bubble li + li, .rt-c__md li + li { margin-top: .45em; }
+.st-msg--assistant .st-bubble li > :is(ul, ol), .rt-c__md li > :is(ul, ol) { margin-top: .3em; }
+.st-msg--assistant .st-bubble li > p, .rt-c__md li > p { margin: 0; }
+.st-msg--assistant .st-bubble > :is(ul, ol), .rt-c__md > :is(ul, ol) { padding-left: 1.25em; }
+.st-bubble code.inline { font-size: .86em; padding: .08em .36em; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--st-ink) 8%, transparent); white-space: break-spaces; }
+.st-msg--assistant .st-bubble h1, .rt-c__md h1 { font-size: 1.4em; margin: .2em 0 .6em; }
+.st-msg--assistant .st-bubble h2, .rt-c__md h2 { font-size: 1.2em; margin: 1.6em 0 .5em; }
+.st-msg--assistant .st-bubble h3, .rt-c__md h3 { font-size: 1.05em; margin: 1.3em 0 .4em; }
+.st-msg--assistant .st-bubble :is(h1, h2, h3) code.inline, .rt-c__md :is(h1, h2, h3) code.inline { font-size: .82em; }

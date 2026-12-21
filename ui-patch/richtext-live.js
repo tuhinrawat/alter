@@ -28,7 +28,10 @@
     "answer, and lists, a table or headings only when the content is multifaceted enough that they help the person scan it; bold is for labels and key values, never for emphasis. " +
     "While you work with tools, write at most one short sentence between tool calls, or nothing; do not announce each step or repeat what a tool printed. " +
     "Use headings only in a reply longer than about 300 words. Use stats and chart blocks when numbers are the point of the question, not by habit. " +
-    "Do not end by restating the reply.";
+    "Do not end by restating the reply." +
+    " Code blocks are only for code, commands and file contents; a set of things with a short description each (services and ports, files and what they do, options) " +
+    "goes in a table, never in a code block. In a list, each item starts with a short bold label, then one or two sentences; more detail goes in sub-points under it. " +
+    "Use `inline code` only for file names, commands, settings and values the reader would type or search for; ordinary words and numbers stay plain text.";
   const SHAPE_NOTE = " An answer shaped the way this page likes it looks like this:\n\n" +
     "The build passed: 14 of 14 tests, 0.8 s.\n\n" +
     "| Check | Result |\n|---|---|\n| unit tests | **14 passed** |\n| runtime | 0.8 s |\n\n" +
@@ -156,7 +159,7 @@
     let r = null;
     try {
       if (lang && W.hljs.getLanguage(lang)) r = W.hljs.highlight(text, {language: lang, ignoreIllegals: true});
-      else if (!lang && done && text.length < 20000) r = W.hljs.highlightAuto(text);
+      else if (!lang) { box.dataset.rtPlain = "1"; const h = box.querySelector(".st-code__head > span:first-child"); if (h && h.textContent === "code") h.textContent = "text"; }
     } catch (e) { r = null; }
     if (!r) return;
     HTML.set.call(code, r.value);                              // highlight.js escapes the code itself
@@ -168,7 +171,9 @@
     const pre = box.querySelector(":scope > pre");
     if (!pre) return;
     const lines = pre.textContent.replace(/\n$/, "").split("\n").length;
-    if (lines >= 4 && !box.querySelector(":scope > .rt-ln")) {
+    const plain = !(box.dataset.rtLang || "").trim();
+    if (plain) { box.dataset.rtPlain = "1"; const h = box.querySelector(".st-code__head > span:first-child"); if (h && h.textContent === "code") h.textContent = "text"; }
+    if (lines >= 4 && !(plain && lines <= 15) && !box.querySelector(":scope > .rt-ln")) {
       const ln = document.createElement("div");
       ln.className = "rt-ln"; ln.setAttribute("aria-hidden", "true");
       ln.textContent = Array.from({length: lines}, (_, i) => i + 1).join("\n");
