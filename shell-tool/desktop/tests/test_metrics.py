@@ -1,0 +1,150 @@
+"""test_metrics.py - the records behind the Analytics panel: no words of anybody, the engine's numbers per request, and the rules that find problems.
+
+    python -I test_metrics.py
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHELL = os.path.dirname(os.path.dirname(HERE))
+sys.path[:0] = [SHELL, os.path.join(SHELL, "pylib")]
+import metrics as M                 # noqa: E402
+
+LOG = "strata serve: prompt {} tokens = {} reused + {} read in {} ms (1 tok/s), {} generated in {} ms (1 tok/s), drafts accepted 1 of 2, 1 checkpoints\n"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        old = M.DIR, M.ENGINE, M.ON
+        self.addCleanup(lambda: (setattr(M, "DIR", old[0]), setattr(M, "ENGINE", old[1]), setattr(M, "ON", old[2]), M.active.clear()))
+        M.ON = True
+        M.DIR, M.ENGINE = os.path.join(t.name, "metrics"), t.name
+        self.log = os.path.join(t.name, "x-compact.engine.log")
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write("[strata] started\n" + LOG.format(500, 0, 500, 100, 50, 500))
+
+    def engine(self, *lines):
+        with open(self.log, "a", encoding="utf-8") as f:
+            for x in lines:
+                f.write(LOG.format(*x))
+
+    def records(self):
+        return M.rows(1)
+
+
+class Recording(Base):
+    def test_no_words_get_in(self):
+        rid = M.begin("chat", goal=True, note="Dear Ms Rao, your order 5521 is late.\\nKind regards")
+        M.event(rid, "tool", "use_apps", secs=3, ok=True, app="Order form - Cafe Office", text="x" * 200, path="C:\\Users\\Someone\\secret.txt")
+        M.end(rid, "checked")
+        raw = open(os.path.join(M.DIR, os.listdir(M.DIR)[0]), encoding="utf-8").read()
+        for word in ("Rao", "5521", "secret", "Someone", "x" * 90):
+            self.assertNotIn(word, raw)
+        self.assertIn("Order form - Cafe Office", raw)                 # names of apps stay: they are needed to find a problem
+
+    def test_the_engine_numbers_belong_to_the_request(self):
+        rid = M.begin("code")
+        self.engine((1200, 1000, 200, 300, 400, 4000), (20000, 1000, 19000, 9000, 50, 600))
+        M.end(rid, "done")
+        e = [r for r in self.records() if r["e"] == "end"][0]
+        self.assertEqual((e["calls"], e["read_tokens"], e["written_tokens"], e["rereads"], e["read_s"], e["write_s"], e["reread_s"]), (2, 19200, 450, 1, 9.3, 4.6, 9.0))
+        self.assertEqual(e["outcome"], "done")
+
+    def test_a_new_engine_log_is_read_from_its_start(self):
+        rid = M.begin("chat")
+        with open(self.log, "w", encoding="utf-8") as f:                  # the engine was started again
+            f.write(LOG.format(10, 0, 10, 5, 5, 50))
+        M.end(rid, "plain")
+        self.assertEqual([r for r in self.records() if r["e"] == "end"][0]["calls"], 1)
+
+    def test_current_and_unknown(self):
+        a = M.begin("chat")
+        time.sleep(.01)
+        b = M.begin("chat")
+        self.assertEqual((M.current("chat"), M.current("code")), (b, ""))
+        M.end("nothing", "done")                                     # never begun: no record, no error
+        self.assertEqual(sum(r["e"] == "end" for r in self.records()), 0)
+        M.end(a, "done")
+
+    def test_result_of(self):
+        self.assertEqual([M.result_of(t) for t in ("error: no such file", "PRIVATE. SAID TO BE DONE, but the check could not confirm it: x", "PRIVATE. NOT DONE.", "The person declined to run this command.", "Saved as report.docx", None)],
+                         ["error", "unconfirmed", "not_done", "declined", "done", "done"])
+
+    def test_old_records_go(self):
+        os.makedirs(M.DIR)
+        old = os.path.join(M.DIR, "2020-01-01.jsonl")
+        open(old, "w").close()
+        os.utime(old, (0, 0))
+        M.pruned[0] = ""
+        M.begin("chat")
+        self.assertFalse(os.path.exists(old))
+
+    def test_nothing_is_written_outside_the_host(self):
+        M.ON = False
+        M.end(M.begin("chat"), "done")
+        self.assertFalse(os.path.exists(M.DIR))
+
+    def test_a_record_that_cannot_be_written_holds_nothing_up(self):
+        M.DIR = os.path.join(self.log, "not-a-folder")
+        M.end(M.begin("chat"), "done")
+
+
+class Problems(Base):
+    def run_one(self, outcome="checked", tools=(), cards=(), checks=(), secs=None):
+        rid = M.begin("chat")
+        for name, result in tools:
+            M.event(rid, "tool", name, secs=2, ok=result == "done", result=result)
+        for decision, wait in cards:
+            M.event(rid, "card", "command", secs=wait, decision=decision)
+        for kinds in checks:
+            M.event(rid, "check", "request", found=len(kinds), kinds=kinds)
+        M.end(rid, outcome)
+        if secs:
+            M.active.clear()
+        return rid
+
+    def titles(self):
+        return [p["title"] for p in M.summary(1)["problems"]]
+
+    def test_quiet_when_all_is_well(self):
+        for _ in range(6):
+            self.run_one(tools=[("use_browser", "done"), ("run_command", "done")], cards=[("allow", 4)], checks=[[]])
+        self.assertEqual(self.titles(), [])
+
+    def test_a_tool_that_fails_often(self):
+        for r in ("error", "error", "done", "not_done"):
+            self.run_one(tools=[("use_apps", r)])
+        self.assertTrue(any(t.startswith("use_apps fails often: 3 of 4") for t in self.titles()))
+
+    def test_unconfirmed_timeouts_limits_and_repeated_findings(self):
+        for n in range(4):
+            self.run_one(tools=[("use_browser", "unconfirmed" if n < 2 else "done")], cards=[("timeout", 300)] if n < 2 else [], checks=[["stand_in"]] if n < 3 else [], outcome="limit" if n == 0 else "checked")
+        t = " | ".join(self.titles())
+        for part in ("often ends unconfirmed: 2 of 4", "ran out of time: 2", "step limit: 1", "same kind of mistake (stand in): 3"):
+            self.assertIn(part, t)
+
+    def test_rereads_only_when_they_matter(self):
+        rid = M.begin("chat")
+        self.engine((30000, 100, 29900, 40000, 10, 100))
+        M.end(rid, "checked")
+        self.assertTrue(any("read again from the start: 40 s" in t for t in self.titles()))
+
+    def test_summary_and_the_page(self):
+        rid = self.run_one(tools=[("run_command", "done")], cards=[("allow", 2), ("deny", 1)], checks=[["requirement"]])
+        s = M.summary(1)
+        self.assertEqual((s["requests"], s["finished"], s["outcomes"], s["cards"]["declined"], s["checks"]["final_check_found"]), (1, 1, {"checked": 1}, 1, 1))
+        self.assertIn("Tool: run_command", s["stages"])
+        self.assertEqual(M.handle("GET", "/metrics/request", lambda k: rid if k == "id" else "", {})[1]["rid"], rid)
+        self.assertEqual(M.handle("GET", "/metrics/request", lambda k: "nope", {})[0], 404)
+        self.assertEqual(M.handle("GET", "/metrics/summary", lambda k: "abc", {})[1]["days"], 7)
+        json.dumps(s)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -16,6 +16,7 @@ import uuid
 
 import accounts as A
 import jobplan
+import metrics
 import outbound
 from desktop import browser as B
 from desktop import desktop as D
@@ -190,6 +191,8 @@ def _run(t, hwnd, quiet=False, proof=None):
         r = {**r, "done": False, "verified": False, "summary": t["held"] + " Nothing was changed there."}
     elif t["by"] == "chat" and r["done"] and r["verified"] and (t.get("final") or jobplan.names_final(t["goal"])):
         jobplan.mark(t.get("final") or t["goal"], "done")
+    metrics.event(metrics.current(t["by"]) if t["by"] in ("chat", "code") else "", "task", t["lane"], secs=time.time() - t.get("began", time.time()), ok=bool(r["done"]), verified=bool(r["verified"]),
+                  held=bool(t.get("held")), steps=len(t["steps"]), by=t["by"] or "panel")
     t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["began"], 1), ended_at=time.time(), running=False)
     with lock:
         active.remove(t)

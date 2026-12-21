@@ -23,6 +23,7 @@ import uuid
 
 import agent_tools as T
 import askcheck
+import metrics
 import critic
 import choose
 
@@ -978,6 +979,8 @@ def run(s, user_text):
             s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
             return
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
+        if not s.kind and user_text:
+            s.mrid = metrics.begin("code")
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
         check_round, previous, looked, began = 0, None, False, time.time()
@@ -1067,7 +1070,10 @@ def run(s, user_text):
                     else:
                         te = s.add(kind="tool", name=name, args=args, status="running")
                         s.last_change = None
+                        began = time.time()
                         result, ok = do_tool(s, name, args, tc["id"])
+                        if not s.kind:
+                            metrics.event(getattr(s, "mrid", ""), "tool", name, secs=time.time() - began, ok=bool(ok), result=metrics.result_of(result) if ok else "error")
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
@@ -1209,6 +1215,8 @@ def run(s, user_text):
                                               for e in fes],
                                    "errors": sum(1 for e in ents if e.get("kind") == "error"), "stopped": s.stop,
                                    "secs": round(time.time() - (ents[0].get("time", time.time()) if ents else time.time()), 1)})
+                    metrics.end(getattr(s, "mrid", ""), "stopped" if s.stop else "limit" if any(e.get("kind") == "error" and str(e.get("text", "")).startswith("Stopped after") for e in ents) else "error" if any(e.get("kind") == "error" for e in ents) else "done",
+                                steps=sum(1 for e in ents if e.get("kind") == "tool"), files=facts["files"], tests_passed=facts["tests_passed"], cost=round(sum(c.get("cost", 0) for c in calls), 5))
         except Exception as e:      # noqa: BLE001
             H.log(f"run record failed: {e!r}")
         with lock:
@@ -1872,7 +1880,9 @@ def against_request(s, task, start_change, start_entry, began):
         H.log(f"check against the request: {e!r}")
         return False
     if s.stop or not (wrong or inputs):
+        metrics.event(getattr(s, "mrid", ""), "check", "request", found=0, kinds=[])
         return False
+    metrics.event(getattr(s, "mrid", ""), "check", "request", found=len(wrong), kinds=["stand_in" if w.startswith(askcheck.ALWAYS[0][1]) else "exact_value" if "cannot be read" in w else "requirement" for w, _ in wrong], inputs=len(inputs))
     s.add(kind="note", text="Compared with your request before handing it over: " + "; ".join([w for w, _ in wrong] + ([f"trying {len(inputs)} inputs that must be refused"] if inputs else []))[:600])
     s.messages.append({"role": "user", "content": askcheck.handoff(wrong, inputs)})
     return True
@@ -1962,6 +1972,7 @@ def maybe_critic(s, rs, start_entry):
     except (OSError, ValueError, KeyError, TypeError) as e:      # a look that fails never holds the work up
         H.log(f"critic: {e!r}")
         return
+    metrics.event(getattr(s, "mrid", ""), "check", "critic", found=len(probs), kinds=[k for k, _ in probs])
     rs.setdefault("critic_log", []).append({"step": len(tools), "problems": probs, "direction": direction})
     if probs:
         rs["critiques"] = rs.get("critiques", 0) + 1

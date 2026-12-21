@@ -1,0 +1,275 @@
+"""metrics.py - what every request went through, stage by stage, for the Analytics panel. Local only, kept KEEP_DAYS days.
+
+Recorded: when a request starts and ends and how it ended, each tool with its time and outcome, each approval card with its waiting time,
+the checks and their findings by kind, the job plan, Claude's costs, and from the engine's own log the reading, writing and re-reading
+of that request. Never recorded: what anybody wrote, read or was shown. Names of tools, apps and websites are kept, because without them
+a problem cannot be found; they stay on this PC like everything else here.
+Writing never holds a request up: a record that cannot be written is dropped.
+"""
+import collections
+import glob
+import json
+import os
+import re
+import statistics as st
+import threading
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DIR = os.path.join(os.path.dirname(HERE), "metrics")                 # not in the repository (allow-list)
+KEEP_DAYS = 90
+ENGINE = os.path.expandvars(r"%LOCALAPPDATA%\Strata\launch")
+LINE = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read in (\d+) ms.*?, (\d+) generated in (\d+) ms")
+WORDS = re.compile(r"^[\w .:/@+-]{0,80}$")                            # what may be kept of a name: a tool, an app, a host
+ON = False                                                            # only the running host records; tests and comparisons never do
+lock = threading.Lock()
+active, pruned = {}, [""]                                             # rid -> {via, t0, mark}; the day old files were last removed
+
+
+# ------------------------------------------------------------------ writing
+def clean(v):
+    """Only numbers, yes/no and short names go into a record."""
+    if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [clean(x) for x in v][:20]
+    v = str(v)
+    return v if WORDS.fullmatch(v) else v[:0] + "(other)"
+
+
+def write(rec):
+    if not ON:
+        return
+    rec = {"t": round(time.time(), 3), **{k: clean(v) for k, v in rec.items()}}
+    day = time.strftime("%Y-%m-%d")
+    try:
+        with lock:
+            os.makedirs(DIR, exist_ok=True)
+            with open(os.path.join(DIR, day + ".jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+            if pruned[0] != day:
+                pruned[0] = day
+                for p in glob.glob(os.path.join(DIR, "*.jsonl")):
+                    if os.path.getmtime(p) < time.time() - KEEP_DAYS * 86400:
+                        os.remove(p)
+    except OSError:
+        pass
+
+
+def engine_log():
+    files = glob.glob(os.path.join(ENGINE, "*.engine.log"))
+    return max(files, key=os.path.getmtime) if files else ""
+
+
+def mark():
+    p = engine_log()
+    try:
+        return (p, os.path.getsize(p)) if p else ("", 0)
+    except OSError:
+        return ("", 0)
+
+
+def engine_since(m):
+    """The engine's own numbers since a mark: what this request (and anything running at the same time) cost."""
+    p, at = m
+    out = {"calls": 0, "read_tokens": 0, "reused_tokens": 0, "read_s": 0.0, "written_tokens": 0, "write_s": 0.0, "rereads": 0, "reread_s": 0.0}
+    if not p or not os.path.exists(p):
+        return out
+    try:
+        with open(p, "rb") as f:
+            f.seek(at if os.path.getsize(p) >= at else 0)              # a new engine start begins a new log
+            text = f.read(50_000_000).decode("utf-8", "replace")
+    except OSError:
+        return out
+    for total, reused, new, read_ms, written, write_ms in (tuple(map(int, x)) for x in LINE.findall(text)):
+        out["calls"] += 1
+        out["read_tokens"] += new
+        out["reused_tokens"] += reused
+        out["read_s"] += read_ms / 1000
+        out["written_tokens"] += written
+        out["write_s"] += write_ms / 1000
+        if total > 8000 and reused < total * .3:                      # a long conversation read again from the start
+            out["rereads"] += 1
+            out["reread_s"] += read_ms / 1000
+    return {k: round(v, 2) if isinstance(v, float) else v for k, v in out.items()}
+
+
+# ------------------------------------------------------------------ what happens
+def begin(via, **kw):
+    """A request starts: Chat, Code, the phone, the morning brief. -> its id"""
+    rid = uuid.uuid4().hex[:10]
+    with lock:
+        active[rid] = {"via": via, "t0": time.time(), "mark": mark()}
+    write({"e": "begin", "rid": rid, "via": via, **kw})
+    return rid
+
+
+def end(rid, outcome, **kw):
+    """outcome: done, checked, needs_you, stopped, gave_up, limit, error, plain"""
+    with lock:
+        a = active.pop(rid, None)
+    if not a:
+        return
+    write({"e": "end", "rid": rid, "via": a["via"], "outcome": outcome, "secs": round(time.time() - a["t0"], 1), **engine_since(a["mark"]), **kw})
+
+
+def current(via="chat"):
+    """The newest request of this kind that is still running, for tools that are called without knowing their request."""
+    with lock:
+        mine = [(a["t0"], r) for r, a in active.items() if a["via"] == via]
+    return max(mine)[1] if mine else ""
+
+
+def event(rid, stage, name, secs=None, ok=None, **kw):
+    """stage: tool, card, check, plan, model, error"""
+    write({"e": stage, "rid": rid, "name": name, **({"secs": round(secs, 2)} if secs is not None else {}), **({"ok": ok} if ok is not None else {}), **kw})
+
+
+def result_of(text):
+    """How a tool's text says it went: done, unconfirmed, not_done, declined, error."""
+    t = str(text or "")[:400]
+    if re.search(r"declined|did not approve|nobody approved|not allowed", t, re.I):
+        return "declined"
+    if t.startswith("error") or "FAILED" in t[:60]:
+        return "error"
+    if "could not confirm" in t:
+        return "unconfirmed"
+    if "NOT DONE" in t:
+        return "not_done"
+    return "done"
+
+
+# ------------------------------------------------------------------ reading it back
+def rows(days):
+    since, out = time.time() - days * 86400, []
+    for p in sorted(glob.glob(os.path.join(DIR, "*.jsonl"))):
+        if os.path.getmtime(p) < since:
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if r.get("t", 0) >= since:
+                        out.append(r)
+        except OSError:
+            pass
+    return out
+
+
+def requests(rs):
+    """{rid: {begin, end, events}}"""
+    by = collections.defaultdict(lambda: {"begin": None, "end": None, "events": []})
+    for r in rs:
+        x = by[r.get("rid") or ""]
+        if r["e"] in ("begin", "end"):
+            x[r["e"]] = r
+        else:
+            x["events"].append(r)
+    return {k: v for k, v in by.items() if k and v["begin"]}
+
+
+def share(n, of):
+    return round(100 * n / of) if of else 0
+
+
+def problems(reqs):
+    """Rules that find what goes wrong again and again. -> [{title, count, of, advice, rids}]"""
+    out, ev = [], [(rid, e) for rid, x in reqs.items() for e in x["events"]]
+    done = [x for x in reqs.values() if x["end"]]
+
+    def add(title, hits, of, advice, least=2):
+        if len(hits) >= least:
+            out.append({"title": title, "count": len(hits), "of": of, "advice": advice, "rids": list(dict.fromkeys(hits))[:12]})
+    tools = collections.defaultdict(list)
+    for rid, e in ev:
+        if e["e"] == "tool":
+            tools[e["name"]].append((rid, e))
+    for name, xs in tools.items():
+        bad = [rid for rid, e in xs if e.get("result") in ("error", "not_done")]
+        if len(xs) >= 3 and len(bad) / len(xs) > .25:
+            add(f"{name} fails often: {len(bad)} of {len(xs)} times", bad, len(xs), "Open one of these requests to see the step that failed; the tool or its instructions may need a fix.")
+        unsure = [rid for rid, e in xs if e.get("result") == "unconfirmed"]
+        if len(xs) >= 3 and len(unsure) / len(xs) > .3:
+            add(f"{name} often ends unconfirmed: {len(unsure)} of {len(xs)} times", unsure, len(xs), "The check could not see the result. Often a fact stands somewhere the check does not look, or the task was worded loosely.")
+    cards = [(rid, e) for rid, e in ev if e["e"] == "card" and e.get("covered") != "auto"]
+    add(f"Approval cards ran out of time: {sum(e.get('decision') == 'timeout' for _, e in cards)}", [rid for rid, e in cards if e.get("decision") == "timeout"], len(cards),
+        "Nobody answered within 5 minutes, so the step did not happen. A job plan can cover routine steps with one yes.")
+    slow_cards = [rid for rid, e in cards if (e.get("secs") or 0) > 60 and e.get("decision") == "allow"]
+    add(f"Waiting for approval took long: {len(slow_cards)} cards over a minute", slow_cards, len(cards), "These waits count into the time of the request; a job plan can cover routine steps.", least=3)
+    rr = [x for x in done if (x["end"].get("rereads") or 0) > 0]
+    cost = sum(x["end"].get("reread_s") or 0 for x in done)
+    read = sum(x["end"].get("read_s") or 0 for x in done)
+    if rr and cost > 30 and cost > read * .2:
+        add(f"Long conversations read again from the start: {round(cost)} s, {share(cost, read)}% of all reading", [r["end"]["rid"] for r in rr], len(done),
+            "The engine had lost what it had already read. More conversations at once, or one long chat per job, can cause it.", least=1)
+    limit = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "limit"]
+    add(f"Requests stopped at the step limit: {len(limit)}", limit, len(done), "Qwen went round in circles or the job was too big for one request.", least=1)
+    gave = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "gave_up"]
+    add(f"Keep going gave up: {len(gave)}", gave, len(done), "The last attempts brought nothing new. The request may need information that only you have.", least=2)
+    found = collections.Counter(k for _, e in ev if e["e"] == "check" and e.get("name") == "request" for k in (e.get("kinds") or []))
+    for k, n in found.items():
+        if n >= 3:
+            add(f"The final check keeps finding the same kind of mistake ({k.replace('_', ' ')}): {n} times", [rid for rid, e in ev if e["e"] == "check" and e.get("name") == "request" and k in (e.get("kinds") or [])], n,
+                "A rule or a lesson for this kind could prevent it earlier.", least=3)
+    errs = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "error"]
+    add(f"Requests that ended with an error: {len(errs)}", errs, len(done), "Open one to see where it broke.", least=1)
+    long = sorted(done, key=lambda x: -x["end"].get("secs", 0))
+    if len(done) >= 5:
+        p90 = sorted(x["end"]["secs"] for x in done)[int(len(done) * .9)]
+        if p90 > 300:
+            add(f"The slowest tenth of requests take over {round(p90 / 60)} minutes", [x["end"]["rid"] for x in long[:max(1, len(done) // 10)]], len(done), "See where their time went in the list of requests.", least=1)
+    return sorted(out, key=lambda p: -p["count"])
+
+
+def timeline(x):
+    b, e = x["begin"], x["end"] or {}
+    return {"rid": b["rid"], "via": b.get("via"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"), "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "written_tokens", "rereads", "reread_s")} if e else None,
+            "cost": round(sum(v.get("cost") or 0 for v in x["events"]), 4),
+            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"]][:200]}
+
+
+def summary(days=7):
+    reqs = requests(rows(days))
+    done = [x for x in reqs.values() if x["end"]]
+    ends = [x["end"] for x in done]
+    ev = [e for x in reqs.values() for e in x["events"]]
+    total = sum(e.get("secs", 0) for e in ends)
+    tool_s = collections.defaultdict(float)
+    for e in ev:
+        if e["e"] == "tool":
+            tool_s[e["name"]] += e.get("secs") or 0
+    card_s = sum(e.get("secs") or 0 for e in ev if e["e"] == "card")
+    stages = {"Qwen reading": sum(e.get("read_s") or 0 for e in ends), "Qwen writing": sum(e.get("write_s") or 0 for e in ends), "Waiting for your approval": card_s}
+    for name, s in sorted(tool_s.items(), key=lambda x: -x[1])[:8]:
+        stages[f"Tool: {name}"] = s
+    fails = collections.Counter()
+    uses = collections.Counter()
+    for e in ev:
+        if e["e"] == "tool":
+            uses[e["name"]] += 1
+            fails[e["name"]] += e.get("result") in ("error", "not_done", "unconfirmed")
+    outcomes = collections.Counter(e.get("outcome") for e in ends)
+    return {"days": days, "requests": len(reqs), "finished": len(done), "by_via": dict(collections.Counter(x["begin"].get("via") for x in reqs.values())),
+            "outcomes": dict(outcomes), "median_s": round(st.median([e["secs"] for e in ends]), 1) if ends else None, "total_s": round(total), "cost": round(sum(e.get("cost") or 0 for e in ev), 4),
+            "cards": {"shown": sum(e["e"] == "card" and not e.get("covered") for e in ev), "covered_by_plan": sum(e["e"] == "card" and e.get("covered") is True for e in ev), "auto_approved": sum(e["e"] == "card" and e.get("covered") == "auto" for e in ev), "declined": sum(e.get("decision") == "deny" for e in ev), "timed_out": sum(e.get("decision") == "timeout" for e in ev)},
+            "checks": {"final_check_found": sum(e["e"] == "check" and e.get("name") == "request" and (e.get("found") or 0) > 0 for e in ev), "final_checks": sum(e["e"] == "check" and e.get("name") == "request" for e in ev), "keep_going_rounds": sum(e["e"] == "check" and e.get("name") == "keep_going" and e.get("ok") is False for e in ev)},
+            "stages": {k: round(v) for k, v in stages.items()}, "tools": [{"name": n, "uses": uses[n], "failed": fails[n], "secs": round(tool_s[n])} for n in sorted(uses, key=lambda n: -uses[n])],
+            "problems": problems(reqs), "recent": [timeline(x) for x in sorted(reqs.values(), key=lambda x: -x["begin"]["t"])[:60]]}
+
+
+def handle(method, path, q, body):
+    p = path[len("/metrics"):]
+    if method == "GET" and p == "/summary":
+        try:
+            days = max(1, min(90, int(q("days") or 7)))
+        except ValueError:
+            days = 7
+        return 200, summary(days)
+    if method == "GET" and p == "/request":
+        x = requests(rows(KEEP_DAYS)).get(q("id") or "")
+        return (200, timeline(x)) if x else (404, {"error": "no such request in the records"})
+    return 404, {"error": "not found"}

@@ -16,6 +16,7 @@ import time
 import uuid
 
 import askcheck
+import metrics
 import learned
 from desktop import desktop as D
 
@@ -186,35 +187,49 @@ def progress(x):
     return any(t.get("ok") and not re.match(r"(STARTED|Still working|error|.*NOT DONE)", str(t.get("result") or "")) for t in x.tools)
 
 
+def kinds(wrong):
+    """What kind of thing the final check found, without its words."""
+    return ["stand_in" if w.startswith(askcheck.ALWAYS[0][1]) else "exact_value" if "cannot be read" in w else "only_offered" if w.startswith(askcheck.ALWAYS[1][1]) else "requirement" for w, _ in wrong]
+
+
 def run(r):
     body, offset, rounds, idle, before = {**r.body, "stream": True}, 0, [], 0, set()
+    rid, how = metrics.begin("chat", goal=bool(r.goal)), "error"
     try:
         while True:
             got = ask_model(r, body, offset)
             if got is None or r.stop.is_set():
+                how = "stopped" if r.stop.is_set() else "error"
                 return
             rounds.append(got)
             offset = max([offset, *[t["round"] + 1 for t in got.tools if isinstance(t.get("round"), int)]])
             if got.error and len(rounds) > 1 and not got.text and not got.tools:
                 return
             if not r.goal or not any(x.tools for x in rounds):           # a plain answer is not checked
+                how = "error" if got.error else "plain"
                 return
             v = verdict(r, rounds)
+            metrics.event(rid, "check", "keep_going", ok=bool(v["met"]))
             if v["met"] and not r.stop.is_set() and not r.looked:        # done, it seems: once more next to the person's exact words
                 r.looked = True
-                if wrong := exactly(r, rounds):
+                wrong = exactly(r, rounds)
+                metrics.event(rid, "check", "request", found=len(wrong), kinds=kinds(wrong))
+                if wrong:
                     r.say("\n\n*Compared with your request, and putting this right: " + "; ".join(w for w, _ in wrong)[:500] + "*\n\n")
                     body = {**body, "messages": [*body["messages"], *got.messages(), {"role": "user", "content": askcheck.handoff(wrong, [])}]}
                     continue
             if v["met"] or r.stop.is_set():
+                how = "stopped" if r.stop.is_set() else "checked"
                 return
             if v["only_the_user_can"]:
                 r.say(f"\n\n> [!NOTE]\n> I need you before I can go on: {v['only_the_user_can']}")
+                how = "needs_you"
                 return
             words = set(learned.terms(v["missing"]))
             same = bool(words and before) and len(words & before) / len(words | before) > 0.6
             idle, before = (idle + 1 if same and not progress(got) else 0), words
             if idle >= 2 or r.rounds >= MAX_ROUNDS or time.time() - r.at > MAX_S:
+                how = "gave_up" if idle >= 2 else "limit"
                 r.say(f"\n\n> [!NOTE]\n> I stopped after {r.rounds} attempts, because the last ones brought nothing new. Still missing: {v['missing']}" if idle >= 2 else f"\n\n> [!NOTE]\n> I stopped at my limit of {MAX_ROUNDS} attempts or {MAX_S // 3600} hours. Still missing: {v['missing']}")
                 return
             r.rounds += 1
@@ -225,6 +240,7 @@ def run(r):
         H.log(f"reply {r.id}: {e!r}")
         r.event({"error": {"message": f"the reply ended with an error ({type(e).__name__})"}})
     finally:
+        metrics.end(rid, how, rounds=r.rounds)
         r.status = r.status or 200
         r.end()
 

@@ -18,6 +18,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import files
+import metrics
 import outbound
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -290,7 +291,10 @@ def tool(args, by="chat", call_id=None):
             if not goal:
                 raise PlanError("give the goal in one sentence")
             plan = {"id": time.strftime("%Y%m%d-%H%M%S-") + f"{time.time_ns() // 1000000 % 1000:03d}" + uuid.uuid4().hex[:4], "at": time.time(), "goal": goal, "words": person(), "steps": steps, "facts": {}, "scope": {k: args.get(k) or [] for k in ("websites", "windows", "folders")}}
-            yes = ask(plan, what, left, call_id)
+            try:
+                yes = ask(plan, what, left, call_id)
+            finally:
+                metrics.event(metrics.current("chat"), "plan", "start", ok="yes" in locals(), steps=len(steps), websites=len(what["websites"]), windows=len(what["windows"]), folders=len(what["folders"]))
             now = {**plan, "yes": yes}
         elif do == "resume":
             plan = latest()
@@ -326,6 +330,7 @@ def tool(args, by="chat", call_id=None):
                 elif s and s["state"] != "done":
                     extra.append(f"step {n}, which counts as done by itself once it was carried out and checked")
             save()
+            metrics.event(metrics.current("chat"), "plan", "facts", ok=not bad, refused=len(bad))
             if bad:
                 return "error: " + "; ".join(bad) + "\n" + shown(), True
             return "Recorded." + (f" Not needed here: {', '.join(extra)}." if extra else "") + "\n" + shown(), False

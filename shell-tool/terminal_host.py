@@ -38,7 +38,9 @@ import computer                     # noqa: E402  the Computer panel (its runnin
 import brief                        # noqa: E402  the morning brief
 import files                        # noqa: E402  finding and changing files
 import pc_settings                  # noqa: E402  everyday Windows settings
-import jobplan                      # noqa: E402  the plan of a longer job and its one yes (job_plan)
+import jobplan                      # noqa: E402
+import autoapprove                  # noqa: E402  the person's switch that answers every card with yes
+import metrics                      # noqa: E402  what each request went through, for the Analytics panel  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import learned                      # noqa: E402  lessons from its own work
@@ -253,10 +255,18 @@ denied = {}
 by_call = {}        # the MCP request's call id -> approval id
 
 
+def card_event(extra, decision, secs, covered=False):
+    e = extra or {}
+    via = "code" if e.get("session") else "chat"
+    metrics.event(metrics.current(via), "card", e.get("kind", "command"), secs=secs, decision=decision, covered=covered, app=e.get("app") or e.get("cwd") if e.get("kind") in ("desktop", "outbound") else "")
+
+
 def ask(command, description, background, call_id, sess=None, extra=None, key=None):
     sess = sess or session
+    asked_at = time.time()
     if jobplan.covers(command, background, extra, None if sess is session else sess):          # on the card of the job plan the person said yes to
         log(f"covered by the plan: {command[:300]}")
+        card_event(extra, "allow", 0, covered=True)
         return "allow", None if (extra or {}).get("kind") else transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd, description=description + " (in the plan you approved)", status="running")
     key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
     if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
@@ -264,6 +274,11 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
                                description=description + " (always allowed)", status="running")
         log(f"always-allowed in {sess.cwd}: {command}")
         return "allow", entry
+    if autoapprove.on() and not ((extra or {}).get("stopped") and extra["stopped"].is_set()):      # the person's own switch: every card is a yes
+        log(f"approved automatically: {command[:300]}")
+        card_event(extra, "allow", 0, covered="auto")
+        return "allow", None if (extra or {}).get("kind", "command") != "command" else transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
+                                                                                                    description=description + " (approved automatically)", status="running")
     with lock:
         for k in [k for k, t in denied.items() if time.time() - t > DENY_MEMORY_S]:
             denied.pop(k, None)
@@ -291,6 +306,7 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
         decision = item["decision"] if answered else "timeout"
         if decision == "deny":
             denied[key] = time.time()
+    card_event(extra, decision, time.time() - asked_at)
     if decision != "allow" and entry is not None:
         transcript.update(entry, status={"deny": "denied", "cancel": "cancelled", "timeout": "not answered"}[decision])
         log(f"{decision} {aid}")
@@ -493,6 +509,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=learned)
         if u.path.startswith("/plan/"):
             return self._notify("GET", u, mod=jobplan)
+        if u.path.startswith("/metrics/"):
+            return self._notify("GET", u, mod=metrics)
+        if u.path.startswith("/autoapprove/"):
+            return self._notify("GET", u, mod=autoapprove)
         if u.path.startswith("/replies/"):
             return self._notify("GET", u, mod=replies)
         if u.path.startswith("/pages/"):
@@ -544,6 +564,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=learned)
         if u.path.startswith("/plan/"):
             return self._notify("POST", u, body, mod=jobplan)
+        if u.path.startswith("/autoapprove/"):
+            return self._notify("POST", u, body, mod=autoapprove)
         if u.path.startswith("/replies/"):
             return self._notify("POST", u, body, mod=replies)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
@@ -577,15 +599,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self._tool():
             return self._reply(403, {"error": "not allowed"})
         global last_used
-        last_used = time.time()
+        last_used = began = time.time()
+
+        def done(name, text, err):                                    # what the chat's tools did, for the Analytics panel
+            metrics.event(metrics.current("chat"), "tool", name, secs=time.time() - began, ok=not err, result=metrics.result_of(text))
         if u.path == "/run":
             text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
             jobplan.saw("run_command", text, err)
+            done("run_command", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/computer-tool":                   # the chat's use_browser, use_apps and computer_result
             heard = computer.said["text"] if time.time() - computer.said["at"] < 3600 else ""
             text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
             jobplan.saw(body.get("name"), text, err)
+            done(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/outbound":                        # asked by mcp_launch.py before every call of an online tool
             ok, text = outbound.check(body, lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": str(body.get("server") or "")}, key="outbound " + shown)[0])
@@ -596,13 +623,16 @@ class Handler(BaseHTTPRequestHandler):
                                       lambda shown, why, cid: ask(shown, why, False, cid, extra={"kind": "outbound", "cwd": "Yahoo Finance"}, key="outbound " + shown)[0])
             text, err = prices.tool(args) if ok else (f"error: {text}", True)
             jobplan.saw("price_data", text, err)
+            done("price_data", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/pc-tool":                         # files, Windows settings and the morning brief
             text, err, _ = pc_tool(body.get("name"), body.get("arguments") or {}, "chat", body.get("call_id"))
             jobplan.saw(body.get("name"), text, err)
+            done(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/report-tool":
             text, err = reports.tool(body.get("arguments") or {})
+            done("make_report", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/page-tool":
             text, err = pages.tool(body.get("arguments") or {}, "chat", private=outbound.holds_private())
@@ -681,6 +711,8 @@ def main():
     replies.init(sys.modules[__name__])
     files.init(sys.modules[__name__])
     jobplan.init(sys.modules[__name__])
+    autoapprove.init(sys.modules[__name__])
+    metrics.ON = True                                                 # this is the real host: requests are recorded
     pc_settings.init(sys.modules[__name__])
     if not pages.serve():
         log(f"the page preview could not start: port {pages.PORT} is in use")
