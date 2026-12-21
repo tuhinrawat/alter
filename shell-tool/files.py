@@ -22,6 +22,7 @@ import uuid
 from ctypes import wintypes as wt
 
 import outbound
+import workfolder
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -79,21 +80,22 @@ def off_limits(p):
         return "network places are not supported"
     if any(x.startswith(".") and len(x) > 1 for x in parts) or any(x.lower() in ("$recycle.bin", "system volume information", "node_modules") for x in parts):
         return "that is a hidden or program folder"
-    if within(p, os.environ.get("SystemDrive", "C:") + "\\") and not within(p, HOME):
+    if within(p, os.environ.get("SystemDrive", "C:") + "\\") and not within(p, HOME) and not workfolder.inside(p):
         return "on the Windows drive only your own folders can be used"
     return None
 
 
 def place(text, must=True):
     """A folder or file the model named -> its real path, if Alter may work there."""
-    t = os.path.expandvars(str(text or "").strip().strip('"'))
+    t = workfolder.resolve(text)                                    # a relative path is inside the working folder
     first, _, rest = t.replace("/", "\\").partition("\\")
     if first.lower() in KNOWN:
         t = os.path.join(known(first.lower()), rest) if rest else known(first.lower())
     elif first == "~":
         t = os.path.join(HOME, rest)
     if not re.match(r"[A-Za-z]:\\", t.replace("/", "\\")):
-        raise FileError(f"{text!r} is not a full path; give one such as C:\\Users\\...\\file.pdf, or start with Downloads, Desktop, Documents, Pictures, Videos or Music")
+        raise FileError(f"{text!r} is not a full path; give one such as C:\\Users\\...\\file.pdf, or start with Downloads, Desktop, Documents, Pictures, Videos or Music"
+                        + ("" if workfolder.get() else ", or pick a working folder next to the message box"))
     if ":" in t[2:]:
         raise FileError("that is not a file name")
     p = os.path.realpath(t)
@@ -130,7 +132,7 @@ def size(n):
 # ------------------------------------------------------------------ finding
 def find(args):
     """Names, sizes and dates only; contents are never read."""
-    tops = [place(args["folder"])] if args.get("folder") else [p for p in dict.fromkeys(os.path.realpath(known(n)) for n in KNOWN) if os.path.isdir(p) and not off_limits(p)]
+    tops = [place(args["folder"])] if args.get("folder") else [workfolder.get()] if workfolder.get() and not args.get("everywhere") else [p for p in dict.fromkeys(os.path.realpath(known(n)) for n in KNOWN) if os.path.isdir(p) and not off_limits(p)]
     q = str(args.get("name") or "").casefold().strip()
     wild, words = any(c in q for c in "*?"), q.split()
     kind = str(args.get("kind") or "").strip().lower()
@@ -510,7 +512,10 @@ def tool(name, args, by, call_id=None):
         ops, left = plan(args)
         if not ops:
             return "Nothing to change: everything is already as asked." + (f" Left alone: {', '.join(left[:20])}" if left else ""), False, False
-        if not ask(card(ops), f"{len(ops)} changes. Nothing is overwritten, and it can be undone", ("copies", ops)):
+        top = workfolder.get()
+        out = [o for o in ops if top and not all(workfolder.inside(x, top) for x in (o.get("from"), o.get("to")) if x)]
+        warn = [{"what": f"Outside your working folder ({len(out)} of {len(ops)})", "text": top}] if out else []
+        if not ask(warn + card(ops), f"{len(ops)} changes. Nothing is overwritten, and it can be undone", ("copies", ops)):
             return "error: the person declined. Nothing was changed. Do not try it another way.", True, False
         i = time.strftime("%Y%m%d-%H%M%S-") + f"{time.time_ns() // 1000000 % 1000:03d}" + uuid.uuid4().hex[:4]      # two changes in one second keep their order
         write(i, {"at": dt.datetime.now().isoformat(), "done": ops, "made": [], "unfinished": True})      # if the PC stops now, undo still knows what was meant

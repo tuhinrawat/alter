@@ -22,6 +22,8 @@
   const isDark = () => document.documentElement.dataset.theme === "dark";
 
   // ------------------------------------------------------------------ 1. the system note
+  const DATE_NOTE = " Today is {today}. In web searches about the present (who holds a post now, the latest version, news, prices), write this year or no year at all, never an earlier one.";
+  const today = () => new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
   const NOTE = "Formatting: this chat shows GitHub Markdown. Use headings and short paragraphs, tables for comparisons, " +
     "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
@@ -35,7 +37,7 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (hasShell() ? SHELL_NOTE : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},

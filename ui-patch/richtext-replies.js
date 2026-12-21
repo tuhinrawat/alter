@@ -97,8 +97,8 @@
   // ---- the switch
   const spot = document.querySelector("#composer") || document.querySelector(".st-composer");
   if (spot) {
-    const b = document.createElement("button"); b.type = "button"; b.className = "rt-goal"; b.title = "When a job is not finished, Alter goes on by itself with another approach, until it is done, needs you, or you press Stop";
-    const draw = () => { b.setAttribute("aria-pressed", String(goal())); b.textContent = goal() ? "🎯 Keep going: on" : "🎯 Keep going: off"; };
+    const b = document.createElement("button"); b.type = "button"; b.className = "rt-goal rt-sw"; b.setAttribute("role", "switch"); b.title = "When a job is not finished, Alter goes on by itself with another approach, until it is done, needs you, or you press Stop";
+    const draw = () => { b.setAttribute("aria-checked", String(goal())); b.innerHTML = '<span class="rt-sw__track" aria-hidden="true"></span><span class="rt-sw__label">Keep going</span>'; };
     b.addEventListener("click", () => { try { localStorage.setItem(GOAL, goal() ? "0" : "1"); } catch (e) { /* storage blocked */ } draw(); }); draw(); spot.parentNode.insertBefore(b, spot.nextSibling);
   }
   W.StrataReplies = {catchUp};

@@ -15,6 +15,8 @@ SHELL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 sys.path.insert(0, SHELL)
 sys.path.insert(1, os.path.join(SHELL, "pylib"))
 import terminal_host as H      # noqa: E402
+import tempfile                 # noqa: E402
+H.autoapprove.FILE = os.path.join(tempfile.mkdtemp(), "auto-approve.json")      # the person's own switch (maybe on) must not answer these cards
 import computer as C           # noqa: E402
 import agent as G              # noqa: E402
 

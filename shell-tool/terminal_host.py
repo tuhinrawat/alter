@@ -39,6 +39,7 @@ import brief                        # noqa: E402  the morning brief
 import files                        # noqa: E402  finding and changing files
 import pc_settings                  # noqa: E402  everyday Windows settings
 import jobplan                      # noqa: E402
+import workfolder                   # noqa: E402  the folder Chat works in, picked next to the message box
 import autoapprove                  # noqa: E402  the person's switch that answers every card with yes
 import metrics                      # noqa: E402  what each request went through, for the Analytics panel  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
@@ -118,7 +119,8 @@ class Session:
     def __init__(self, cwd=None):
         self.p = None
         self.q = None
-        self.cwd = cwd or os.path.expanduser("~")
+        self.cwd = cwd or workfolder.get() or os.path.expanduser("~")
+        self.go_to = None              # the working folder was changed: move there before the next command
         self.run_lock = threading.Lock()
         self.started = 0
         self.start()
@@ -151,6 +153,10 @@ class Session:
         with self.run_lock:
             if self.p.poll() is not None:
                 self.restart("the previous PowerShell had exited")
+            if self.go_to and os.path.isdir(self.go_to):
+                b64 = base64.b64encode(self.go_to.encode("utf-8")).decode()
+                self._send(f"Set-Location -LiteralPath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
+                self.cwd, self.go_to = self.go_to, None
             marker = "__STRATA_DONE_" + uuid.uuid4().hex[:10]
             b64 = base64.b64encode(command.encode("utf-8")).decode()
             self._send(f"$__c=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); $global:LASTEXITCODE=0; "
@@ -513,6 +519,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=metrics)
         if u.path.startswith("/autoapprove/"):
             return self._notify("GET", u, mod=autoapprove)
+        if u.path.startswith("/workfolder/"):
+            return self._notify("GET", u, mod=workfolder)
         if u.path.startswith("/replies/"):
             return self._notify("GET", u, mod=replies)
         if u.path.startswith("/pages/"):
@@ -566,6 +574,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=jobplan)
         if u.path.startswith("/autoapprove/"):
             return self._notify("POST", u, body, mod=autoapprove)
+        if u.path.startswith("/workfolder/"):
+            return self._notify("POST", u, body, mod=workfolder)
         if u.path.startswith("/replies/"):
             return self._notify("POST", u, body, mod=replies)
         if u.path == "/clientlog":                       # a page's script errors (phones have no console to read)
@@ -635,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
             done("make_report", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/page-tool":
-            text, err = pages.tool(body.get("arguments") or {}, "chat", private=outbound.holds_private())
+            text, err = pages.tool(body.get("arguments") or {}, "chat", resolve=workfolder.resolve, private=outbound.holds_private())
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/read":
             text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))
@@ -712,6 +722,7 @@ def main():
     files.init(sys.modules[__name__])
     jobplan.init(sys.modules[__name__])
     autoapprove.init(sys.modules[__name__])
+    workfolder.init(sys.modules[__name__])
     metrics.ON = True                                                 # this is the real host: requests are recorded
     pc_settings.init(sys.modules[__name__])
     if not pages.serve():

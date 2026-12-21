@@ -4,10 +4,10 @@
   if (!W.StrataHostBase) return;
   const spot = document.querySelector("#composer") || document.querySelector(".st-composer");
   if (!spot) return;
-  const b = document.createElement("button"); b.type = "button"; b.className = "rt-goal rt-auto";
+  const b = document.createElement("button"); b.type = "button"; b.className = "rt-goal rt-auto rt-sw"; b.setAttribute("role", "switch");
   b.title = "When on, every approval card is answered yes by itself, in Chat and Code, until you turn it off. Money, passwords, codes, CAPTCHAs and security settings stay blocked; Stop still works.";
   let now = false;
-  const draw = () => { b.setAttribute("aria-pressed", String(now)); b.textContent = now ? "⚡ Auto-approve: ON" : "⚡ Auto-approve: off"; };
+  const draw = () => { b.setAttribute("aria-checked", String(now)); b.innerHTML = '<span class="rt-sw__track" aria-hidden="true"></span><span class="rt-sw__label">Auto-approve</span>'; };
   async function call(path, body) {
     const r = await fetch(W.StrataHostBase + "/autoapprove" + path, body === undefined ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d;
