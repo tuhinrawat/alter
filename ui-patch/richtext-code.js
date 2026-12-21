@@ -41,18 +41,15 @@
       <button type="button" class="rt-code__proj" data-code-pick title="Choose a project folder"><span class="rt-code__projname">Choose a project</span> ▾</button>
       <span class="rt-code__meta"></span>
       <span class="rt-code__right">
-        <button type="button" class="rt-code__btn" data-code-more aria-expanded="false" title="Git, plan, check, undo, session">▾ More</button>
-        <span class="rt-code__menu" hidden>
-          <select class="rt-code__modesel" aria-label="Permission mode" title="What Qwen may do without asking">
-            <option value="ask">Ask every time</option><option value="accept">Accept edits</option><option value="plan">Plan (read-only)</option></select>
-          <button type="button" class="rt-code__btn" data-code-git title="Changed files, diffs, commit, branch">⎇ Git</button>
-          <button type="button" class="rt-code__btn rt-planfirst" data-code-planfirst aria-pressed="false" title="For the next message: the frontier model writes a plan and acceptance tests first (local context gathering is free; the plan itself costs a few cents)">◍ Plan first</button>
-          <button type="button" class="rt-code__btn" data-code-check hidden title="Ask the frontier model to check everything this session changed">◍ Check</button>
-          <button type="button" class="rt-code__btn" data-code-undoall hidden title="Undo every file change Qwen made in this session">↶ Undo all</button>
-          <select class="rt-code__sessions" aria-label="Session"></select>
-          <button type="button" class="rt-code__btn" data-code-new title="Start a new session in this project">+ New</button>
-          <button type="button" class="rt-code__btn rt-code__stop" data-code-stop hidden>■ Stop</button>
-        </span>
+        <select class="rt-code__modesel" aria-label="Permission mode" title="What Qwen may do without asking">
+          <option value="ask">Ask every time</option><option value="accept">Accept edits</option><option value="plan">Plan (read-only)</option></select>
+        <button type="button" class="rt-code__btn" data-code-git title="Changed files, diffs, commit, branch">⎇ Git</button>
+        <button type="button" class="rt-code__btn rt-planfirst" data-code-planfirst aria-pressed="false" title="For the next message: the frontier model writes a plan and acceptance tests first (local context gathering is free; the plan itself costs a few cents)">◍ Plan first</button>
+        <button type="button" class="rt-code__btn" data-code-check hidden title="Ask the frontier model to check everything this session changed">◍ Check</button>
+        <button type="button" class="rt-code__btn" data-code-undoall hidden title="Undo every file change Qwen made in this session">↶ Undo all</button>
+        <select class="rt-code__sessions" aria-label="Session"></select>
+        <button type="button" class="rt-code__btn" data-code-new title="Start a new session in this project">+ New</button>
+        <button type="button" class="rt-code__btn rt-code__stop" data-code-stop hidden>■ Stop</button>
       </span>
     </div>
     <div class="rt-git" hidden>
@@ -440,8 +437,7 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
-    if (e.target.closest("[data-code-more]")) { const menu = view.querySelector(".rt-code__menu"); const on = menu.hidden; menu.hidden = !on; e.target.closest("[data-code-more]").setAttribute("aria-expanded", String(on)); }
-    else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
+    if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);

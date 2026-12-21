@@ -277,21 +277,19 @@
   display: flex; gap: 12px; align-items: flex-start; }
 /* Terminal look: the bar reads like a shell prompt - dark glass, phosphor green, monospace. Fixed colours on purpose:
    a terminal window does not follow the page theme. Scoped to the bar, so the rail, Git panel and dialogs keep their own colours.
-   One row that never wraps: the chip and the meta line shrink with ellipsis, and the controls collapse into ▾ More on narrow screens. */
-.rt-code__bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px; padding: 8px 10px;
+   It wraps into a second row when it has to: every control stays visible, nothing is hidden or collapsed. */
+.rt-code__bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px;
   border: 1px solid rgba(74, 243, 98, .30); border-radius: var(--st-r-lg); background: #0d1117;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 14px rgba(74, 243, 98, .12); margin-bottom: 12px; overflow: hidden; }
-.rt-code__proj { flex: none; max-width: 40%; font: 700 var(--st-fs-md) var(--st-font-mono); color: #4af362; background: rgba(74, 243, 98, .08); border: 1px solid rgba(74, 243, 98, .38); border-radius: 8px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05), 0 0 14px rgba(74, 243, 98, .12); margin-bottom: 12px; }
+.rt-code__proj { flex: none; font: 700 var(--st-fs-md) var(--st-font-mono); color: #4af362; background: rgba(74, 243, 98, .08); border: 1px solid rgba(74, 243, 98, .38); border-radius: 8px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
 .rt-code__proj::before { content: "❯ "; }                                        /* the shell prompt arrow */
 .rt-code__proj:hover { background: rgba(74, 243, 98, .16); border-color: #4af362; }
-.rt-code__projname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; display: inline-block; vertical-align: bottom; }
-.rt-code__meta { flex: 1; min-width: 0; font: 400 var(--st-fs-xs) var(--st-font-mono); color: #8bd99a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-code__projname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; display: inline-block; vertical-align: bottom; }
+.rt-code__meta { flex: 1; min-width: 120px; font: 400 var(--st-fs-xs) var(--st-font-mono); color: #8bd99a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-code__branch { color: #d2a8ff; }                                              /* the branch glows violet, like git's own log colours */
-.rt-code__right { display: flex; gap: 6px; align-items: center; flex: none; margin-left: auto; }
-.rt-code__menu { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
-.rt-code__menu[hidden] { display: none; }
+.rt-code__right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-left: auto; }
 .rt-code__sessions { max-width: 260px; font: inherit; font-size: var(--st-fs-xs); padding: 4px 6px; border-radius: 6px; border: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); }
-.rt-code__btn { font: 600 var(--st-fs-xs) var(--st-font); padding: 5px 10px; border-radius: 6px; border: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); cursor: pointer; }
+.rt-code__btn { font: 600 var(--st-fs-xs) var(--st-font); padding: 5px 10px; border-radius: 6px; border: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-ink); cursor: pointer; white-space: nowrap; }
 .rt-code__btn:hover { background: var(--st-surface-2); }
 .rt-code__stop { border-color: var(--st-danger); color: var(--st-danger-text); }
 /* inside the bar everything goes terminal: dark glass, green ink */
@@ -299,14 +297,6 @@
 .rt-code__bar .rt-code__btn:hover { background: rgba(74, 243, 98, .14); border-color: #4af362; color: #4af362; }
 .rt-code__bar .rt-code__stop { border-color: #ff6b6b; color: #ff9a9a; background: #1a0f0f; }
 .rt-code__bar .rt-code__stop:hover { background: rgba(255, 107, 107, .16); border-color: #ff6b6b; }
-/* narrow screens: the controls fold into the ▾ More button instead of overflowing the bar */
-@media (max-width: 900px) {
-  .rt-code__menu { position: absolute; top: 100%; right: 8px; margin-top: 6px; flex-direction: column; align-items: stretch; gap: 6px;
-    padding: 8px; border: 1px solid rgba(74, 243, 98, .30); border-radius: var(--st-r-lg); background: #0d1117; box-shadow: var(--st-sh-card); }
-  .rt-code__bar { position: sticky; }
-  .rt-code__menu .rt-code__btn, .rt-code__menu .rt-code__modesel, .rt-code__menu .rt-code__sessions { width: 100%; }
-  .rt-code__meta { display: none; }
-}
 .rt-code__empty { color: var(--st-ink-muted); text-align: center; max-width: 560px; margin: 12vh auto 0; line-height: 1.6; }
 .rt-code__emptytitle { font-size: var(--st-fs-xl); font-weight: var(--st-fw-black); color: var(--st-ink); margin-bottom: 6px; }
 .rt-code__todos { border: 1px solid var(--st-line); border-radius: var(--st-r-md); padding: 8px 12px; margin-bottom: 12px; background: var(--st-surface-2); font-size: var(--st-fs-sm); }
@@ -796,12 +786,10 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
   /* the projects rail has no room beside the log on a phone: the picker in the bar is the way in */
   .rt-code { display: block; }
   .rt-code__rail { display: none !important; }
-  /* Code mode's project bar: one row you can swipe */
-  .rt-code__bar { flex-wrap: nowrap !important; overflow-x: auto; gap: 6px; padding: 4px 8px; scrollbar-width: none; }
-  .rt-code__bar::-webkit-scrollbar { display: none; }
-  .rt-code__meta { display: none !important; }
-  .rt-code__bar > *, .rt-code__right > * { flex: none; }
-  .rt-code__right { flex-wrap: nowrap !important; }
+  /* Code mode's project bar: it wraps into as many rows as it needs, so every control stays visible on a phone too */
+  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; }
+  .rt-code__meta { min-width: 0; flex-basis: 100%; }                /* the folder line gets its own row on a phone */
+  .rt-code__right { margin-left: 0; }
 }
 .rt-msheet__seg { grid-column: 1 / -1; display: flex; gap: 4px; padding: 3px; border-radius: 12px; background: var(--st-surface-2); border: 1px solid var(--st-line-soft); }
 .rt-msheet__seg button { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--st-ink-muted); font: 600 15px var(--st-font); }
