@@ -146,5 +146,20 @@ class Problems(Base):
         json.dumps(s)
 
 
+class Names(unittest.TestCase):
+    def test_code_mode_reaches_the_records(self):
+        """Code mode has a function called metrics(); the records module must not be hidden behind it (it was, and every Code request failed)."""
+        import agent
+        import metrics as records
+        self.assertIs(agent.usage, records)
+        for f in ("begin", "event", "end", "result_of"):
+            self.assertTrue(callable(getattr(agent.usage, f)), f)
+        self.assertTrue(callable(agent.metrics))
+        import ast
+        tree = ast.parse(open(agent.__file__, encoding="utf-8").read())
+        bad = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "metrics"]
+        self.assertEqual(bad, [], "metrics.<something> in agent.py means the function, not the records module")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
