@@ -32,6 +32,10 @@
   const nodes = new Map();      // entry id -> element
   const KEEP = 10;              // newest runs shown in view; the rest fold into the older-runs group
   const history = []; let hi = 0;   // the commands this person typed, for the up/down recall
+  const openIds = new Set(), closedIds = new Set();   // which runs the person opened or collapsed by hand
+  let latestId = "";
+  const isOpen = (id) => id === latestId ? !closedIds.has(id) : openIds.has(id);   // the latest run stays open on its own
+  function applyOpen(id) { const n = nodes.get(id); if (n) n.classList.toggle("rt-term__open", isOpen(id)); }
 
   const hl = (cmd) => {
     if (W.hljs && W.hljs.getLanguage("powershell")) { try { return W.hljs.highlight(cmd, {language: "powershell", ignoreIllegals: true}).value; } catch (e) {} }
@@ -45,8 +49,10 @@
     if (!el) {
       const empty = body.querySelector(".rt-term__empty");
       if (empty) empty.remove();
-      el = document.createElement("div");
+      // every run folds: the command line is the summary, the output opens under it
+      el = document.createElement("details");
       el.className = "rt-term__entry";
+      el.dataset.id = e.id;
       nodes.set(e.id, el);
       const top = body.firstElementChild;           // newest at the top
       if (top) body.insertBefore(el, top); else body.append(el);
@@ -54,26 +60,27 @@
     const [cls, label] = STATUS[e.status] || ["muted", e.status];
     const extra = e.status === "done" || e.status === "failed" ? ` · exit ${e.exit ?? 0}${e.secs != null ? ` · ${e.secs} s` : ""}` : e.job ? ` · ${E(e.job)}` : "";
     if (e.kind === "note") {
-      el.innerHTML = `<div class="rt-term__note">${E(e.output)}</div>`;
+      el.innerHTML = `<summary class="rt-term__sum"><span class="rt-term__note">${E(e.output)}</span></summary>`;
     } else {
-      const head = `<div class="rt-term__cmdline"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code class="hljs">${hl(e.command)}</code></div>`;
-      const chip = `<span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span>`;
+      const head = `<summary class="rt-term__sum"><span class="rt-term__cmdline"><span class="rt-term__prompt">PS ${E(e.cwd)}&gt;</span> <code class="hljs">${hl(e.command)}</code></span><span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span></summary>`;
       const out = e.output ? `<pre class="rt-term__out">${E(e.output.replace(/\n+$/, ""))}</pre>` : "";
-      const prevOut = el.querySelector(".rt-term__out");
-      if (prevOut && out && el.dataset.cmd === e.command) {
-        el.querySelector(".rt-term__chip").outerHTML = chip;
-        const stick = prevOut.scrollHeight - prevOut.scrollTop - prevOut.clientHeight < 30;
-        prevOut.textContent = e.output.replace(/\n+$/, "");
-        if (stick) prevOut.scrollTop = prevOut.scrollHeight;
+      const prevSum = el.querySelector(".rt-term__sum");
+      if (prevSum && out && el.dataset.cmd === e.command) {
+        prevSum.outerHTML = head;
+        const prevOut = el.querySelector(".rt-term__out");
+        const stick = prevOut && prevOut.scrollHeight - prevOut.scrollTop - prevOut.clientHeight < 30;
+        if (prevOut) { prevOut.textContent = e.output.replace(/\n+$/, ""); if (stick) prevOut.scrollTop = prevOut.scrollHeight; }
+        else el.insertAdjacentHTML("beforeend", out);
       } else {
-        el.innerHTML = `<div class="rt-term__row">${head}${chip}</div>${out}`;
+        el.innerHTML = `${head}${out}`;
         el.dataset.cmd = e.command;
       }
     }
+    applyOpen(e.id);
   }
   // Newest first: the KEEP newest runs stay in view (newest at the top), older ones fold into a group.
   function arrange(entries) {
-    const el = (id) => { let n = nodes.get(id); if (!n) { n = document.createElement("div"); n.className = "rt-term__entry"; nodes.set(id, n); } return n; };
+    const el = (id) => { let n = nodes.get(id); if (!n) { paint(entries.find((e) => e.id === id) || {id}); n = nodes.get(id); } return n; };
     const recent = entries.slice(-KEEP), older = entries.slice(0, -KEEP);   // entries are oldest-first
     let olderBox = body.querySelector(".rt-term__older");
     if (!olderBox && older.length) {
@@ -95,6 +102,7 @@
       const n = el(e.id);
       if (olderBox) body.insertBefore(n, olderBox); else body.prepend(n);
     }
+    for (const e of entries) applyOpen(e.id);          // the latest stays open, the rest as the person left them
     // anything the host no longer has leaves the panel
     const live = new Set(entries.map((e) => e.id));
     for (const [id, n] of nodes) if (!live.has(id)) { n.remove(); nodes.delete(id); }
@@ -132,6 +140,7 @@
         paint(e);
         if (e.status === "running" || e.status === "background") runningNow.push(e);
       }
+      if (d.entries.length) latestId = d.entries[d.entries.length - 1].id;    // the newest run stays open on its own
       arrange(d.entries);
       const shown = W.StrataSidebar ? W.StrataSidebar.isOpen("terminal") : !panel.hidden;
       if (runningNow.length && !autoOpened && !shown) { autoOpened = true; open(true); }
@@ -151,6 +160,13 @@
     if (on) { body.scrollTop = 0; poll(); }
   }
   btn.addEventListener("click", () => open(panel.hidden));
+  // the person's own choice of which runs stay open outranks the default
+  body.addEventListener("toggle", (e) => {
+    const el = e.target.closest(".rt-term__entry");
+    if (!el || !el.dataset.id) return;
+    const id = el.dataset.id;
+    if (el.open) { openIds.add(id); closedIds.delete(id); } else { closedIds.add(id); openIds.delete(id); }
+  }, true);
   panel.addEventListener("click", async (e) => {
     if (e.target.closest("[data-term-close]")) return open(false);
     if (e.target.closest("[data-term-restart]")) {
