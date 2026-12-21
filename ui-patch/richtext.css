@@ -310,6 +310,9 @@
 /* the projects list replaces #sidebar-list; it follows the chat list's shape: one column, rows ellipsized, never a box */
 .rt-code__raillist { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; padding: 0; }
 .rt-code__projnode { display: flex; flex-direction: column; }
+/* the icon buttons (stop, new, check, undo) stay small so the bar fits on one row */
+.rt-code__iconbtn { min-width: 0; padding: 4px 8px; font-size: var(--st-fs-sm); }
+.rt-code__sessionnew { padding: 2px 8px; font-size: var(--st-fs-xs); align-self: flex-start; }
 .rt-code__projrow { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 1px; border: 0;
   border-radius: var(--st-r-md); padding: 6px 8px; background: transparent; color: var(--st-ink); font: inherit; cursor: pointer; min-width: 0; }
 .rt-code__projrow:hover { background: var(--st-surface-2); }

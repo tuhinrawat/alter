@@ -37,14 +37,13 @@
       <button type="button" class="rt-code__proj" data-code-pick title="Choose a project folder"><span class="rt-code__projname">Choose a project</span> ▾</button>
       <span class="rt-code__meta"></span>
       <span class="rt-code__right">
-        <select class="rt-code__modesel" aria-label="Permission mode" title="What Qwen may do without asking">
-          <option value="ask">Ask every time</option><option value="accept">Accept edits</option><option value="plan">Plan (read-only)</option></select>
-        <button type="button" class="rt-code__btn" data-code-git title="Changed files, diffs, commit, branch">⎇ Git</button>
-        <button type="button" class="rt-code__btn rt-planfirst" data-code-planfirst aria-pressed="false" title="For the next message: the frontier model writes a plan and acceptance tests first (local context gathering is free; the plan itself costs a few cents)">◍ Plan first</button>
-        <button type="button" class="rt-code__btn" data-code-check hidden title="Ask the frontier model to check everything this session changed">◍ Check</button>
-        <button type="button" class="rt-code__btn" data-code-undoall hidden title="Undo every file change Qwen made in this session">↶ Undo all</button>
-        <button type="button" class="rt-code__btn" data-code-new title="Start a new session in this project">+ New</button>
-        <button type="button" class="rt-code__btn rt-code__stop" data-code-stop hidden>■ Stop</button>
+        <select class="rt-code__modesel" aria-label="Authorization" title="What Qwen may do without asking">
+          <option value="ask">Authorization</option><option value="accept">Accept edits</option><option value="plan">Plan only</option></select>
+        <button type="button" class="rt-code__btn rt-code__iconbtn rt-planfirst" data-code-planfirst aria-pressed="false" title="Plan first: for the next message the frontier model writes a plan and acceptance tests before Qwen starts">◍ Plan</button>
+        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-check hidden title="Check: ask the frontier model to review everything this session changed">◍</button>
+        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-undoall hidden title="Undo all: revert every file change Qwen made in this session">↶</button>
+        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-new title="New session in this project">＋</button>
+        <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__stop" data-code-stop hidden title="Stop the session">■</button>
       </span>
     </div>
     <div class="rt-git" hidden>
@@ -145,8 +144,8 @@
         return `<div class="rt-code__projnode"${open ? " data-open=\"1\"" : ""}>
           <button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
             <span class="rt-code__projrowname">${E(p.name)}</span>
-            <span class="rt-code__projrowmeta">${p.git ? `⎇ ${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions.length} session${p.sessions.length === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>
-          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="Start a new session in ${E(p.name)}">+ New</button>` : ""}</div>
+            <span class="rt-code__projrowmeta">${p.git ? `${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions.length} session${p.sessions.length === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>
+          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__iconbtn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="New session in ${E(p.name)}">＋</button>` : ""}</div>
         </div>`;
       }).join("")
         : `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
