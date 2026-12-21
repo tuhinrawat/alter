@@ -15,8 +15,8 @@
   panel.innerHTML = `<div class="rt-term__head"><span class="rt-term__title">Terminal</span><span class="rt-term__cwd"></span>
     <span class="rt-term__btns"><button type="button" class="rt-term__btn" data-term-restart title="Start a fresh PowerShell: earlier variables and settings are dropped">Restart</button>
     <button type="button" class="rt-term__btn" data-term-close aria-label="Close the terminal panel">✕</button></span></div>
-    <div class="rt-term__body" tabindex="0"><div class="rt-term__empty">No commands yet. When Qwen runs one (after you approve it), it shows here live.</div></div>
-    <div class="rt-term__runbar"><span class="rt-term__prompt">PS &gt;</span><input class="rt-term__input" type="text" placeholder="Run a command… (Enter runs it, ↑ recalls the last)" autocomplete="off" spellcheck="false"></div>`;
+    <div class="rt-term__runbar"><span class="rt-term__prompt">PS &gt;</span><input class="rt-term__input" type="text" placeholder="Run a command… (Enter runs it, ↑ recalls the last)" autocomplete="off" spellcheck="false"></div>
+    <div class="rt-term__body" tabindex="0"><div class="rt-term__empty">No commands yet. When Qwen runs one (after you approve it), it shows here live.</div></div>`;
   composer.parentNode.insertBefore(panel, composer);
   const body = panel.querySelector(".rt-term__body");
   const input = panel.querySelector(".rt-term__input");
@@ -86,16 +86,14 @@
         `${older.length} older run${older.length === 1 ? "" : "s"}`;
       const list = olderBox.querySelector(".rt-term__older-list");
       for (const e of older) list.appendChild(el(e.id));                    // oldest at the bottom of the fold
-      body.insertBefore(olderBox, body.firstElementChild || null);          // the fold sits at the top
+      body.append(olderBox);                                                // the fold sits at the very bottom
     } else if (olderBox) {
       olderBox.remove();
     }
-    // the recent ones, newest at the very top, just under the fold
-    let anchor = olderBox ? olderBox.nextSibling : null;
+    // the recent ones, newest at the very top, above the fold
     for (const e of [...recent].reverse()) {
       const n = el(e.id);
-      if (anchor) body.insertBefore(n, anchor); else body.prepend(n);
-      anchor = n;
+      if (olderBox) body.insertBefore(n, olderBox); else body.prepend(n);
     }
     // anything the host no longer has leaves the panel
     const live = new Set(entries.map((e) => e.id));
@@ -144,13 +142,13 @@
   function open(on) {
     if (W.StrataSidebar) {                       // docked in the right sidebar: open or close that panel instead
       if (on) W.dispatchEvent(new Event("strata:terminal-open")); else W.StrataSidebar.hide();
-      if (on) { body.scrollTop = body.scrollHeight; poll(); }
+      if (on) { body.scrollTop = 0; poll(); }        // the newest run is at the top
       return;
     }
     panel.hidden = !on;
     btn.setAttribute("aria-pressed", String(on));
     btn.title = on ? "Hide the terminal" : "Show the terminal";
-    if (on) { body.scrollTop = body.scrollHeight; poll(); }
+    if (on) { body.scrollTop = 0; poll(); }
   }
   btn.addEventListener("click", () => open(panel.hidden));
   panel.addEventListener("click", async (e) => {

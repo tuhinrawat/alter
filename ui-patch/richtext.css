@@ -237,15 +237,15 @@
 @keyframes rt-pulse { 50% { opacity: .25; } }
 .rt-term__out { margin: 4px 0 0; padding: 0; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #c9d1d9; font: inherit; background: none; }
 .rt-term__note { color: #8b949e; font-style: italic; }
-/* older runs fold away; the newest stay in view */
-.rt-term__older { margin: 0 0 8px; border: 1px dashed rgba(255,255,255,.10); border-radius: 8px; }
+/* older runs fold away at the bottom; the newest stay in view at the top */
+.rt-term__older { margin: 8px 0 0; border: 1px dashed rgba(255,255,255,.10); border-radius: 8px; }
 .rt-term__older > summary { cursor: pointer; padding: 5px 12px; font: 500 12px var(--st-font); color: #9aa3ab; list-style: none; }
 .rt-term__older > summary::-webkit-details-marker { display: none; }
 .rt-term__older > summary::before { content: "▸ "; color: #7ee787; }
 .rt-term__older[open] > summary::before { content: "▾ "; }
 .rt-term__older .rt-term__entry { margin: 6px 10px; padding: 4px 0; border-top: 0; }
-/* the command bar: type a command, Enter runs it */
-.rt-term__runbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid rgba(255,255,255,.08); background: #161b22; }
+/* the command bar sits under the head: type a command, Enter runs it, no scrolling to reach it */
+.rt-term__runbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid rgba(255,255,255,.08); background: #161b22; }
 .rt-term__runbar .rt-term__prompt { flex: none; font-weight: 700; }
 .rt-term__input { flex: 1; min-width: 0; font: 400 13px/1.4 var(--st-font-mono); color: #c9d1d9; background: transparent;
   border: 1px solid rgba(255,255,255,.12); border-radius: 6px; padding: 5px 8px; outline: none; }

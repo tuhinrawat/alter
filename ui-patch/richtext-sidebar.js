@@ -136,7 +136,7 @@
     if (p) { el.append(p); p.hidden = false; p.classList.add("rt-term--docked"); }
     const tb = document.querySelector(".rt-term__toggle");
     if (tb) tb.hidden = true;                                  // the strip opens it now
-  }, show() { const b = term.el.querySelector(".rt-term__body"); if (b) b.scrollTop = b.scrollHeight; }});
+  }, show() { const b = term.el.querySelector(".rt-term__body"); if (b) b.scrollTop = 0; }});   // newest run is at the top
   W.addEventListener("strata:terminal-open", () => { if (!isOpen("terminal")) show("terminal"); });
   setInterval(() => { const n = document.querySelectorAll(".rt-term__chip--running").length; badge("terminal", n); }, 1000);
 
