@@ -51,7 +51,7 @@
         id = (await r.json()).id;
       } catch (e) { return real(url, o); }                                  // Alter's host is not there: as it always was
     }
-    const it = events(id, o.signal), abort = () => post("/stop", {id}).catch(() => {}), enc = new TextEncoder();
+    const it = events(id, o.signal), abort = () => { if (!W.AlterLettingGo) post("/stop", {id}).catch(() => {}); }, enc = new TextEncoder();      // letting go of a reply to open another chat is not Stop
     if (o.signal) { if (o.signal.aborted) abort(); else o.signal.addEventListener("abort", abort, {once: true}); }
     const gone = () => new DOMException("stopped", "AbortError");
     let first; do { first = await it.next(); } while (!first.done && !first.value.status);
@@ -80,7 +80,7 @@
       const d = await (await real(`${base()}/open?chat=${encodeURIComponent(chatNow())}${mine ? "&mine=1" : ""}`, {cache: "no-store"})).json(), r = d.reply;
       if (!r || busy) return;
       let last = messages[messages.length - 1];
-      if (last && last.role === "assistant" && (last.error || !last.text || !r.done)) { const u = messages[messages.length - 2]; if (u && u.role === "user" && (u.text || "") === r.user) { messages.pop(); last = u; } }
+      if (last && last.role === "assistant" && (last.error || !last.text || !r.done || last.rtLetGo)) { const u = messages[messages.length - 2]; if (u && u.role === "user" && (u.text || "") === r.user) { messages.pop(); last = u; } }
       if (last && last.role === "assistant") {
         const u = messages[messages.length - 2];
         if (u && (u.text || "") === r.user) { post("/seen", {id: r.id}); return; }       // it is here already, complete
@@ -101,5 +101,35 @@
     const draw = () => { b.setAttribute("aria-checked", String(goal())); b.innerHTML = '<span class="rt-sw__track" aria-hidden="true"></span><span class="rt-sw__label">Keep going</span>'; };
     b.addEventListener("click", () => { try { localStorage.setItem(GOAL, goal() ? "0" : "1"); } catch (e) { /* storage blocked */ } draw(); }); draw(); spot.parentNode.insertBefore(b, spot.nextSibling);
   }
-  W.StrataReplies = {catchUp};
+  // ---- another chat while one is answering: the page lets go of the reply, which goes on at the PC; coming back to its chat picks it up again
+  // (finished or still running). Without Alter's host the page cannot let go, and Strata's "Still writing" stays.
+  async function letGo() {
+    if (!busy) return true;
+    const m = busy.msg;
+    if (m) m.rtLetGo = true;
+    W.AlterLettingGo = true;
+    try { busy.controller.abort(); } catch (e) { /* already ending */ }
+    for (let i = 0; i < 60 && busy; i++) await new Promise((ok) => setTimeout(ok, 50));
+    W.AlterLettingGo = false;
+    if (typeof toast === "function") toast("info", "That chat keeps going", "Its reply goes on at your PC; open the chat again to see it. A message here waits until the PC's model is free.", 7000);
+    return !busy;
+  }
+  for (const name of ["startChat", "openChat"]) {
+    const orig = W[name];
+    if (typeof orig !== "function") continue;
+    W[name] = async function (...args) {
+      if (busy && !(await letGo())) return;
+      if (W.StrataCode && W.StrataCode.mode && W.StrataCode.mode() === "code") { const c = document.querySelector('.rt-mode [data-mode="chat"]'); if (c) c.click(); }      // a chat is wanted: show Chat, not the Code view
+      return orig.apply(this, args);
+    };
+    if (name === "startChat") {                    // the list's New chat button holds the function itself, and is set up once the chats have loaded
+      const fix = () => { const nb = document.getElementById("sidebar-new"); if (nb && nb.onclick === orig) nb.onclick = W.startChat; };
+      fix(); setInterval(fix, 1000);
+    }
+  }
+  if (typeof W.showChat === "function") {                                  // a chat is opened: if a reply went on without it, show it
+    const orig = W.showChat;
+    W.showChat = function (...args) { const r = orig.apply(this, args); setTimeout(() => catchUp(true), 300); return r; };      // this page let go of it: take it back at once
+  }
+  W.StrataReplies = {catchUp, letGo};
 })(window);

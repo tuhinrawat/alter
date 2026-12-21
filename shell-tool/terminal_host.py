@@ -405,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         try:
-            cap = (36 << 20) if self.path.startswith(("/integrations/skill/install", "/chats/put", "/replies/start")) and self._page() else (1 << 20)   # skill zips, pictures
+            cap = (36 << 20) if self.path.startswith(("/integrations/skill/install", "/chats/put", "/replies/start", "/agent/send")) and self._page() else (1 << 20)   # skill zips, pictures
             return json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), cap)) or b"{}")
         except ValueError:
             return None

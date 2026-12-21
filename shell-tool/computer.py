@@ -291,7 +291,7 @@ def shown(t):
 
 def status():
     """task: the one started last; tasks: what runs or waits, and what ended by itself in the last half hour, so that the page can tell."""
-    rows = list(active) + [t for t in finished if t["background"] and time.time() - t["ended_at"] < 1800]
+    rows = list(active) + [t for t in finished if t["background"] and not t.get("dismissed") and time.time() - t["ended_at"] < 1800]
     return {"task": shown(task) if task else None, "tasks": [shown(t) for t in rows],
             "history": [{k: t[k] for k in ("id", "goal", "app", "done", "verified", "summary", "why", "parts", "secs", "steps")} for t in finished if t is not task][:20]}
 
@@ -440,6 +440,11 @@ def handle(method, path, q, body):
             return start(body)
         if method == "POST" and p == "/stop":
             return stop(body.get("id"))
+        if method == "POST" and p == "/dismiss":                 # the person closed its "Finished" bar: on every device, also after a refresh
+            hit = [t for t in finished if t["id"] == str(body.get("id") or "")]
+            for t in hit:
+                t["dismissed"] = True
+            return (200, {"ok": True}) if hit else (404, {"error": "no such finished task"})
     except A.AccountError as e:
         return 400, {"error": str(e)}
     except (D.DesktopError, B.BrowserError) as e:

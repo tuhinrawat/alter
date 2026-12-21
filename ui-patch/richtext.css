@@ -1070,3 +1070,57 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .st-msg--assistant .st-bubble h2, .rt-c__md h2 { font-size: 1.2em; margin: 1.6em 0 .5em; }
 .st-msg--assistant .st-bubble h3, .rt-c__md h3 { font-size: 1.05em; margin: 1.3em 0 .4em; }
 .st-msg--assistant .st-bubble :is(h1, h2, h3) code.inline, .rt-c__md :is(h1, h2, h3) code.inline { font-size: .82em; }
+
+/* ---- how full this chat is (richtext-context.js) */
+.rt-ctx { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+.rt-ctx[hidden] { display: none; }
+.rt-ctx__ring { width: 13px; height: 13px; flex: none; border-radius: 50%;
+  background: conic-gradient(var(--rt-ctx-c, var(--st-ink-muted)) calc(var(--p, 0) * 360deg), var(--st-line) 0); -webkit-mask: radial-gradient(circle, transparent 3.5px, #000 4px); mask: radial-gradient(circle, transparent 3.5px, #000 4px); }
+.rt-ctx[data-tone=amber] { color: var(--st-warn-text); --rt-ctx-c: var(--st-warn); }
+.rt-ctx[data-tone=red] { color: var(--st-danger-text, #c0392b); --rt-ctx-c: var(--st-danger, #d64545); }
+.rt-ctx-mark { display: flex; align-items: center; gap: 10px; margin: 10px 0; color: var(--st-ink-muted); font-size: var(--st-fs-xs); text-align: center; }
+.rt-ctx-mark::before, .rt-ctx-mark::after { content: ""; flex: 1; border-top: 1px dashed var(--st-line); }
+@media (max-width: 640px) { .rt-ctx { padding: 5px 4px; } }
+
+/* replies use the whole width of the chat column (the reading cap wasted space); room between the last reply and the message box */
+.st-msg--assistant .st-bubble > :is(p, ul, ol, blockquote, h1, h2, h3, h4, .rt-h),
+.rt-c__md > :is(p, ul, ol, blockquote, h1, h2, h3, h4, .rt-h) { max-width: none; }
+#chat { padding-bottom: 40px; }
+.rt-code__log { padding-bottom: 40px; }
+.st-msg--assistant { max-width: 100%; width: 100%; }
+
+/* Code mode: steps folded into one line (richtext-code.js fold) */
+.rt-code__log > .rt-c--folded { display: none !important; }
+.rt-code__log > .rt-c--step { margin-left: 8px; padding-left: 12px; border-left: 2px solid var(--st-line-soft); }
+.rt-code__log > .rt-csteps { margin: 2px 0; }
+
+/* ---- the + menu in the box (richtext-composer.js); the row under the box is gone */
+#composer { position: relative; }
+#composer .st-composer__bar { position: relative; }
+.rt-plus { display: inline-grid; place-items: center; position: relative; width: 32px; height: 32px; flex: none; border: 1px solid var(--st-line); border-radius: 50%;
+  background: var(--st-surface); color: var(--st-ink-muted); cursor: pointer; }
+.rt-plus svg { width: 16px; height: 16px; }
+.rt-plus:hover, .rt-plus[aria-expanded=true] { color: var(--st-ink); background: var(--st-surface-2); }
+.rt-plus:focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+.rt-plus--auto { border-color: var(--st-warn); }
+.rt-plus__dot { position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--st-warn); box-shadow: 0 0 0 2px var(--st-surface); }
+.rt-plus__dot[hidden] { display: none; }
+.rt-plusmenu { position: absolute; left: 0; bottom: calc(100% + 10px); z-index: 60; min-width: 270px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--st-surface); color: var(--st-ink); border: 1px solid var(--st-line); border-radius: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / .22); font-size: var(--st-fs-sm); }
+.rt-plusmenu[hidden] { display: none; }
+.rt-plusmenu__item, .rt-plusmenu .rt-sw { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none;
+  color: var(--st-ink); font: inherit; text-align: left; cursor: pointer; }
+.rt-plusmenu__item:hover, .rt-plusmenu .rt-sw:hover, .rt-plusmenu__item:focus-visible, .rt-plusmenu .rt-sw:focus-visible { background: var(--st-surface-2); outline: none; }
+.rt-plusmenu .rt-sw { justify-content: space-between; flex-direction: row-reverse; }
+.rt-plusmenu__ico { width: 18px; text-align: center; }
+.rt-plusmenu__sep { height: 1px; margin: 4px 6px; background: var(--st-line-soft); }
+.rt-plusmenu__sw { display: flex; flex-direction: column; gap: 2px; }
+.rt-plusmenu__tip { padding: 6px 10px 4px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.rt-barfolder { max-width: 200px; }
+.rt-barfolder[hidden] { display: none; }
+#composer > .rt-wf { position: absolute; left: 12px; bottom: 100%; width: 0; height: 0; }
+#composer > .rt-wf > .rt-wf__btn { display: none; }
+#composer .st-composer__bar > .rt-ctx { margin-left: 2px; }
+#composer .st-composer__bar > .rt-cbar__hint { flex: 1; min-width: 0; text-align: right; padding-right: 8px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rt-msheet__note { padding: 8px 14px; color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
+#composer .st-composer__bar > #attach-btn { display: none; }   /* attach is in the + menu */

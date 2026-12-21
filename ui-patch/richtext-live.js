@@ -31,7 +31,12 @@
     "Do not end by restating the reply." +
     " Code blocks are only for code, commands and file contents; a set of things with a short description each (services and ports, files and what they do, options) " +
     "goes in a table, never in a code block. In a list, each item starts with a short bold label, then one or two sentences; more detail goes in sub-points under it. " +
-    "Use `inline code` only for file names, commands, settings and values the reader would type or search for; ordinary words and numbers stay plain text.";
+    "Use `inline code` only for file names, commands, settings and values the reader would type or search for; ordinary words and numbers stay plain text." +
+    " A long reply (an explanation, a guide, research) must be easy to follow: open with \"**In short:**\" and 3 to 5 plain sentences that give the whole answer; " +
+    "then sections in a learning order, each opening with one sentence on what it gives; one idea per paragraph, at most 4 sentences; list points of at most 2 sentences. " +
+    "Explain every technical term in plain words the first time it appears. Keep reference details (paper numbers, authors, versions, licences, star counts, " +
+    "exact benchmark scores) out of the running text: put them in a \"Sources\" table at the end. Use math notation only when the reader asked for it. " +
+    "End with \"**Next steps:**\" and 2 or 3 concrete steps.";
   const SHAPE_NOTE = " An answer shaped the way this page likes it looks like this:\n\n" +
     "The build passed: 14 of 14 tests, 0.8 s.\n\n" +
     "| Check | Result |\n|---|---|\n| unit tests | **14 passed** |\n| runtime | 0.8 s |\n\n" +

@@ -1,7 +1,7 @@
 /* richtext-composer.js - the message box, laid out as Claude Code lays it out, and lists that work.
 
-   Below the box: one quiet row, the working folder on the left and the Keep going and Auto-approve switches on the right (their own scripts
-   keep drawing and saving them; this only moves them into the row).
+   In the box: a + menu (attach, working folder, Keep going, Auto-approve), the folder's name when one is picked, and the context meter
+   next to the save button; no row of controls under the box.
    Typing a list: a line that starts with "- ", "* ", "• " or "1. " is a point. Enter adds the next point, an empty point ends the list,
    Tab and Shift+Tab move points in and out (sub-points), Ctrl+Enter always sends. Outside a list, Enter sends as before.
    Your own messages: lists, **bold**, *italic* and `code` in them are shown as such (safely: the text is escaped first). */
@@ -9,20 +9,73 @@
   const form = document.getElementById("composer"), input = document.getElementById("input");
   if (!form || !input) return;
 
-  // ------------------------------------------------------------------ the row below the box
-  const row = document.createElement("div"); row.className = "rt-cbar";
-  const left = document.createElement("div"); left.className = "rt-cbar__side";
-  const right = document.createElement("div"); right.className = "rt-cbar__side rt-cbar__side--end";
-  const hint = document.createElement("span"); hint.className = "rt-cbar__hint"; hint.setAttribute("aria-live", "polite");
-  row.append(left, hint, right);
-  form.insertAdjacentElement("afterend", row);
+  // ------------------------------------------------------------------ the + menu in the box (as Claude has it)
+  // Attach, the working folder, Keep going and Auto-approve live behind one + at the start of the box's bar; the context meter sits next
+  // to the save button. Their own scripts keep drawing and saving them: this only moves them. On a phone the bar is folded into the
+  // phone's own + sheet, so the same items are added there.
+  const bar = form.querySelector(".st-composer__bar");
+  const plus = document.createElement("button"); plus.type = "button"; plus.className = "rt-plus";
+  plus.setAttribute("aria-haspopup", "menu"); plus.setAttribute("aria-expanded", "false"); plus.setAttribute("aria-label", "More: attach, folder, Keep going, Auto-approve");
+  plus.title = "Attach, working folder, Keep going, Auto-approve";
+  plus.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg><span class="rt-plus__dot" hidden></span>`;
+  const menu = document.createElement("div"); menu.className = "rt-plusmenu"; menu.setAttribute("role", "menu"); menu.hidden = true;
+  menu.innerHTML = `<button type="button" class="rt-plusmenu__item" role="menuitem" data-pm="attach"><span class="rt-plusmenu__ico">📎</span><span>Attach a file or picture</span></button>
+    <button type="button" class="rt-plusmenu__item" role="menuitem" data-pm="folder"><span class="rt-plusmenu__ico">📁</span><span class="rt-plusmenu__folder">Working folder</span></button>
+    <div class="rt-plusmenu__sep" role="separator"></div><div class="rt-plusmenu__sw"></div>
+    <div class="rt-plusmenu__tip">Shift+Enter: new line · start a line with - or 1. for a list</div>`;
+  const hint = document.createElement("span"); hint.className = "rt-cbar__hint";     // kept for the list tips, shown in the menu's footer
+  const folderChip = document.createElement("button"); folderChip.type = "button"; folderChip.className = "rt-chip rt-barfolder"; folderChip.hidden = true;
+  if (bar) { bar.prepend(plus); bar.append(menu); const send = bar.querySelector("#send-btn"); bar.insertBefore(hint, send || null); }
+  const mode = bar && bar.querySelector(".rt-mode"); if (mode) mode.after(folderChip);
+  const swBox = menu.querySelector(".rt-plusmenu__sw");
   function gather() {                                   // the scripts add their controls next to the box, at their own pace
-    const wf = form.parentNode.querySelector(":scope > .rt-wf"); if (wf) left.append(wf);
-    const goal = form.parentNode.querySelector(":scope > .rt-goal:not(.rt-auto)"); if (goal) right.append(goal);
-    const auto = form.parentNode.querySelector(":scope > .rt-auto"); if (auto) right.append(auto);
+    const host = form.parentNode;
+    const wf = host.querySelector(":scope > .rt-wf, :scope > .rt-cbar .rt-wf"); if (wf) form.append(wf);           // the folder picker, anchored to the box
+    const goal = host.querySelector(":scope > .rt-goal:not(.rt-auto)"); if (goal) swBox.append(goal);
+    const auto = host.querySelector(":scope > .rt-auto"); if (auto) swBox.append(auto);
+    paint();
   }
+  function paint() {                                    // the folder's name, and a warning dot while Auto-approve is on
+    const f = W.AlterFolder && W.AlterFolder();
+    menu.querySelector(".rt-plusmenu__folder").textContent = f && f.path ? `Working folder: ${f.name}` : "Working folder: none";
+    folderChip.hidden = !(f && f.path); folderChip.textContent = f && f.path ? "📁 " + f.name : ""; folderChip.title = f && f.path ? `Chat works in ${f.path}. Click to change.` : "";
+    const auto = document.querySelector(".rt-auto");
+    const on = !!auto && auto.getAttribute("aria-checked") === "true";
+    plus.querySelector(".rt-plus__dot").hidden = !on;
+    plus.classList.toggle("rt-plus--auto", on);
+    plus.title = on ? "Auto-approve is ON: every card is answered yes by itself. Click to change." : "Attach, working folder, Keep going, Auto-approve";
+  }
+  const openFolder = () => { const b = document.querySelector(".rt-wf__btn"); if (b) b.click(); };
+  function show(on) { menu.hidden = !on; plus.setAttribute("aria-expanded", String(on)); if (on) { paint(); const first = menu.querySelector("button"); if (first) first.focus(); } }
+  plus.addEventListener("click", (e) => { e.stopPropagation(); show(menu.hidden); });
+  folderChip.addEventListener("click", (e) => { e.stopPropagation(); openFolder(); });
+  menu.addEventListener("click", (e) => {
+    const it = e.target.closest("[data-pm]"); if (!it) return;
+    e.stopPropagation(); show(false);
+    if (it.dataset.pm === "attach") { const a = document.getElementById("attach-btn"); if (a) a.click(); }
+    if (it.dataset.pm === "folder") setTimeout(openFolder, 0);
+  });
+  document.addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target) && e.target !== plus) show(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { show(false); plus.focus(); } });
   gather(); new MutationObserver(gather).observe(form.parentNode, {childList: true});
+  setInterval(paint, 1500);
 
+  // the phone: the same items in its own + sheet (richtext-mobile.js), which lists the bar's buttons
+  function phoneItems() {
+    const sheet = document.querySelector(".rt-msheet"), box = sheet && sheet.querySelector(".rt-msheet__items");
+    if (!sheet || sheet.hidden || sheet.dataset.kind !== "plus" || !box || box.querySelector("[data-rt-pm]")) return;
+    box.querySelectorAll(".rt-msheet__item").forEach((b) => { if (/More: attach, folder/.test(b.textContent)) b.remove(); });
+    const f = W.AlterFolder && W.AlterFolder();
+    const sw = (sel, label) => { const t = document.querySelector(sel); return t ? `<button type="button" class="rt-msheet__item" data-rt-pm="${sel}"><span class="rt-msheet__ico">${t.getAttribute("aria-checked") === "true" ? "●" : "○"}</span><span>${label}: ${t.getAttribute("aria-checked") === "true" ? "on" : "off"}</span></button>` : ""; };
+    box.insertAdjacentHTML("beforeend", `<button type="button" class="rt-msheet__item" data-rt-pm="folder"><span class="rt-msheet__ico">📁</span><span>Working folder: ${f && f.path ? f.name.replace(/[<&>"]/g, "") : "none"}</span></button>` +
+      sw(".rt-goal:not(.rt-auto)", "Keep going") + sw(".rt-auto", "Auto-approve") +
+      (document.querySelector(".rt-ctx") && document.querySelector(".rt-ctx").textContent ? `<div class="rt-msheet__note">Context: ${document.querySelector(".rt-ctx").textContent.replace(/[<&>"]/g, "")}</div>` : ""));
+    box.querySelectorAll("[data-rt-pm]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation(); sheet.hidden = true;
+      if (b.dataset.rtPm === "folder") setTimeout(openFolder, 0); else { const t = document.querySelector(b.dataset.rtPm); if (t) t.click(); }
+    }));
+  }
+  new MutationObserver(phoneItems).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
 
   // ------------------------------------------------------------------ lists while typing
   const ITEM = /^([ \t]*)([-*•]|(\d+)([.)]))[ \t]+(.*)$/;
@@ -37,7 +90,8 @@
   function inList() { const l = lineAt(input.value, input.selectionStart); return ITEM.test(l.text) || EMPTY.test(l.text); }
   function showHint() {
     const on = document.activeElement === input;
-    hint.textContent = !on ? "" : inList() ? "Enter: next point · Tab: sub-point · Ctrl+Enter: send" : "Shift+Enter: new line · start a line with - or 1. for a list";
+    hint.textContent = !on ? "" : inList() ? "Enter: next point · Tab: sub-point · Ctrl+Enter: send" : "";
+    input.title = hint.textContent;
   }
 
   document.addEventListener("keydown", (e) => {       // before Strata's own Enter, which sends
@@ -119,4 +173,22 @@
   let soon = 0;
   new MutationObserver(() => { if (!soon) soon = requestAnimationFrame(() => { soon = 0; dress(); }); }).observe(document.body, {childList: true, subtree: true});
   dress();
+
+  // ------------------------------------------------------------------ when a reply ends: its end in view (as ChatGPT and Claude do)
+  // Unless the person scrolled up in the last few seconds to read something; then the page stays where they are.
+  let touched = 0;
+  ["wheel", "touchmove", "keydown"].forEach((t) => document.addEventListener(t, (e) => { if (t !== "keydown" || /^(PageUp|PageDown|ArrowUp|ArrowDown|Home|End)$/.test(e.key)) touched = Date.now(); }, {passive: true}));
+  function scroller() {
+    const code = W.StrataCode && W.StrataCode.mode && W.StrataCode.mode() === "code";
+    let e = code ? document.querySelector(".rt-code__log") : null;
+    for (; e && e !== document.body; e = e.parentElement) { const o = getComputedStyle(e).overflowY; if ((o === "auto" || o === "scroll") && e.scrollHeight > e.clientHeight) return e; }
+    return document.getElementById("chat-scroll");
+  }
+  const working = () => { try { return (typeof busy !== "undefined" && !!busy) || !!(W.StrataCode && W.StrataCode.running && W.StrataCode.running()); } catch (e) { return false; } };
+  let was = false;
+  setInterval(() => {
+    const now = working();
+    if (was && !now && Date.now() - touched > 4000) setTimeout(() => { const s = scroller(); if (s) s.scrollTo({top: s.scrollHeight, behavior: "smooth"}); }, 350);
+    was = now;
+  }, 400);
 })(window);

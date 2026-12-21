@@ -526,6 +526,18 @@ class SignInWindow(unittest.TestCase):
         self.assertEqual(len(self.looks), 1)                                                   # then it is looked at which of them really are
 
 
+class Dismiss(unittest.TestCase):
+    def test_a_closed_finished_bar_stays_closed(self):
+        """The person closed "Finished": the task leaves status() for good (a refresh or another device asked again and got it back)."""
+        t = {"id": "abc12345", "background": True, "ended_at": time.time(), "goal": "g", "app": "Alter's browser", "steps": [], "running": False, "done": True, "verified": True, "summary": "", "why": "", "parts": [], "secs": 1}
+        C.finished.insert(0, t)
+        self.addCleanup(lambda: C.finished.remove(t))
+        self.assertIn("abc12345", [x["id"] for x in C.status()["tasks"]])
+        self.assertEqual(C.handle("POST", "/computer/dismiss", lambda k: "", {"id": "abc12345"})[0], 200)
+        self.assertNotIn("abc12345", [x["id"] for x in C.status()["tasks"]])
+        self.assertEqual(C.handle("POST", "/computer/dismiss", lambda k: "", {"id": "nope"})[0], 404)
+
+
 if __name__ == "__main__":
     threading.excepthook = lambda a: sys.stderr.write(f"thread error: {a.exc_value!r}\n")
     unittest.main(verbosity=2)

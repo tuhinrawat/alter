@@ -72,6 +72,7 @@
   const log = view.querySelector(".rt-code__log"), empty = view.querySelector(".rt-code__empty");
   const sel = view.querySelector(".rt-code__sessions"), todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
+  let used = null;            // how much of the context this Code session takes (the host counts it)
   let pmode = "ask", changes = [], lastDone = 0;
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
   const nodes = new Map();
@@ -164,6 +165,7 @@
       const st = {running: "…", done: "✓", error: "✗"}[e.status] || "";
       const open = el.querySelector("details")?.open;
       el.className = `rt-c rt-c--tool rt-c--${e.status}`;
+      el.dataset.tool = e.name;
       const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(label)}</b>
         <span class="rt-c__sum">${E(toolSummary(e))}</span><span class="rt-c__st">${st}</span></summary>
@@ -184,6 +186,7 @@
       const icon = {explore: "🔍", plan: "📋", worker: "🛠"}[e.agent] || "🤖";
       const open = el.querySelector("details")?.open ?? (e.status === "running");
       el.className = `rt-c rt-c--agent rt-c--${e.status}`;
+      el.dataset.tool = "delegate";
       el.dataset.child = e.child; el.dataset.root = e.root || "";
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(e.agent[0].toUpperCase() + e.agent.slice(1))} helper</b>
         <span class="rt-c__sum">${E(e.title)}${e.branch ? ` · ⎇ ${E(e.branch)}` : ""}</span><span class="rt-c__st">${{running: "…", done: "✓", error: "✗"}[e.status] || ""}</span></summary>
@@ -203,6 +206,50 @@
       el.textContent = e.text;
     }
     if (fresh) el.scrollIntoView({block: "end"});
+  }
+  // ------------------------------------------------------------------ steps folded, as Claude shows them
+  // In each exchange, everything between the person's message and Qwen's final answer (reads, edits, runs, reasoning, the short lines in
+  // between) folds into one line - "9 steps · read 2 · edited 4 · ran 3" - that opens to every step, Undo buttons included. While Qwen works
+  // the line shows the step it is on. Errors, reviews, plans and hand-offs stay in view. Nothing moves: steps are only hidden.
+  const KEEP = /\brt-c--(user|error)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
+  const VERB = {read_file: "read", list_files: "looked at", search_files: "searched", edit_file: "edited", write_file: "wrote", run_command: "ran",
+                read_output: "checked", delegate: "asked a helper", update_todos: "planned", use_browser: "used the browser", computer_result: "used the browser",
+                change_files: "changed files", web_search: "searched the web", web_fetch: "read a page"};
+  const foldOpen = new Map();
+  function fold() {
+    log.querySelectorAll(":scope > .rt-csteps").forEach((x) => x.remove());
+    const kids = [...log.children], turns = [];
+    let cur = null;
+    for (const el of kids) {
+      if (el.classList.contains("rt-c--user")) { cur = {items: []}; turns.push(cur); continue; }
+      if (cur) cur.items.push(el);
+    }
+    turns.forEach((t, ti) => {
+      const live = running && ti === turns.length - 1;
+      const vis = t.items.filter((el) => !(el.hidden && !el.classList.contains("rt-c--folded")));
+      // the final answer: the last answer with words, once the turn has ended
+      let fin = -1;
+      if (!live) for (let i = vis.length - 1; i >= 0; i--) { const el = vis[i]; if (el.classList.contains("rt-c--ai") && el.querySelector(".rt-c__md")?.textContent.trim()) { fin = i; break; } if (el.classList.contains("rt-c--tool")) break; }
+      const steps = vis.filter((el, i) => (fin < 0 || i < fin) && !(KEEP.test(el.className) && !el.classList.contains("rt-c--tool")) &&
+        !(el.classList.contains("rt-c--ai") && (el.querySelector(".rt-c__md")?.textContent.length || 0) > 700));
+      const tools = steps.filter((el) => el.classList.contains("rt-c--tool") || el.classList.contains("rt-c--agent"));
+      if (tools.length < 1) { t.items.forEach((el) => el.classList.remove("rt-c--folded", "rt-c--step")); return; }
+      const key = steps[0].dataset.foldKey || (steps[0].dataset.foldKey = String(Math.random()).slice(2));
+      const open = !!foldOpen.get(key);
+      const count = {};
+      for (const el of tools) { const n = el.dataset.tool || ""; const v = VERB[n] || "used a tool"; count[v] = (count[v] || 0) + 1; }
+      const bits = [`${tools.length} ${tools.length === 1 ? "step" : "steps"}`, ...Object.entries(count).map(([v, n]) => `${v} ${n}`)];
+      const errs = tools.filter((el) => el.classList.contains("rt-c--error")).length;
+      const now = live ? tools[tools.length - 1] : null;
+      const h = document.createElement("button");
+      h.type = "button"; h.className = "rt-steps rt-csteps"; h.setAttribute("aria-expanded", String(open));
+      h.innerHTML = `<svg class="st-icon st-icon--sm rt-steps__chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"></use></svg>` +
+        `<span class="rt-steps__what">${E(bits.join(" · "))}${errs ? ` · ${errs} failed` : ""}</span>` +
+        (now ? `<span class="rt-steps__now"><span class="rt-steps__dot" aria-hidden="true"></span>${E((now.querySelector("b")?.textContent || "") + " " + (now.querySelector(".rt-c__sum")?.textContent || ""))}</span>` : "");
+      h.addEventListener("click", () => { foldOpen.set(key, !open); fold(); });
+      log.insertBefore(h, steps[0]);
+      for (const el of t.items) { const s = steps.includes(el); el.classList.toggle("rt-c--step", s); el.classList.toggle("rt-c--folded", s && !open); }
+    });
   }
   // ------------------------------------------------------------------ the frontier status bar (M3)
   const SEV = {bug: "Bug", test_gap: "Test gap", risk: "Risk", style: "Style"};
@@ -328,6 +375,8 @@
         const b = el.querySelector("[data-code-undo]");
         if (b && c && c.undone) { b.disabled = true; b.textContent = "Undone"; }
       }
+      fold();
+      used = typeof d.used === "number" ? d.used : used;
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
       if (wasRunning && !running && !gitEl.hidden) gitLoad();
       empty.hidden = log.children.length > 0;
@@ -340,13 +389,17 @@
   // ------------------------------------------------------------------ sending (the message box, in Code mode)
   async function send() {
     const text = box.value.trim();
-    if (!text) return;
+    const att = typeof attachments !== "undefined" && Array.isArray(attachments) ? attachments : [];     // what is attached in the message box
+    const images = att.filter((a) => a.kind !== "file" && typeof a.url === "string" && a.url.startsWith("data:image/")).map((a) => a.url);
+    const files = att.filter((a) => a.kind === "file").map((a) => ({name: a.name, text: a.text}));
+    if (!text && !images.length && !files.length) return;
     if (!project) return pick();
     if (!sid) await newSession();
     try {
-      const r = await api("/agent/send", {session: sid, message: text});
+      const r = await api("/agent/send", {session: sid, message: text, images, files});
       if (r.queued) say("info", "Message queued", "Qwen reads it before its next step.");
       box.value = ""; box.dispatchEvent(new Event("input", {bubbles: true}));
+      if (att.length) { try { attachments = []; if (typeof renderAttachments === "function") renderAttachments(); } catch (e) { /* the page's own list */ } }
       running = true; poll();
     } catch (e) { say("warn", "Could not send", e.message); }
   }
@@ -599,7 +652,7 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, gitLoad: () => gitLoad(),
+    project: () => project, gitLoad: () => gitLoad(), running: () => running, used: () => (mode === "code" && sid ? used : null),
     state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),
     async openSession(root, id) {                     // from the sidebar's Tasks panel
       if (mode !== "code") setMode("code");

@@ -55,8 +55,9 @@
   const seen = new Set();                                          // ended background tasks the person has dealt with
   const last = (t) => { const s = t.steps[t.steps.length - 1], w = s && (DID[s.action] || [s.action, s.action]); return s ? `${E(w[/^(declined|refused|not run)/.test(s.result) ? 1 : 0])} ${E(String(s.control).slice(0, 90))}` : "Starting…"; };
   function live(d) {
-    const rows = (d.tasks || []).filter((t) => t.by && !seen.has(t.id));
-    const k = rows.map((t) => [t.id, t.steps.length, t.running, t.waiting].join()).join("|"); strip.hidden = !rows.length;
+    const mode = (W.StrataCode && W.StrataCode.mode && W.StrataCode.mode()) || "chat";        // a task shows where it was asked for: Chat or Code
+    const rows = (d.tasks || []).filter((t) => t.by === mode && !seen.has(t.id));
+    const k = mode + "/" + rows.map((t) => [t.id, t.steps.length, t.running, t.waiting].join()).join("|"); strip.hidden = !rows.length;
     if (strip.dataset.k === k) return; strip.dataset.k = k;
     strip.innerHTML = rows.map((t) => { const what = `<small title="${E(t.goal)}">${E(t.goal.slice(0, 60))}${t.goal.length > 60 ? "…" : ""}</small>`;
       return t.running ? `<div class="rt-pclive__row"><span><b>${t.waiting ? "Waiting its turn" : t.app === "Alter's browser" ? "Using Alter's browser" : "Using your apps"}</b> ${t.waiting ? "" : last(t)}${rows.length > 1 || t.waiting ? what : ""}</span><button type="button" class="rt-f__btn rt-pc__stop" data-live-stop="${E(t.id)}">Stop</button></div>`
@@ -66,6 +67,7 @@
     const b = e.target.closest("button"); if (!b) return; const {liveStop, liveAsk, liveOk} = b.dataset;
     if (liveStop) { try { draw(await api("/stop", {id: liveStop})); } catch (err) { say("warn", "Computer", err.message); } return; }
     seen.add(liveAsk || liveOk); strip.dataset.k = "x";
+    api("/dismiss", {id: liveAsk || liveOk}).catch(() => {});      // remembered by Alter, so a refresh or the phone does not bring it back
     if (liveAsk) { const box = (document.querySelector(".st-composer") || document).querySelector("textarea"); if (box) { box.value = `What is the result of the task ${liveAsk}?`; box.dispatchEvent(new Event("input", {bubbles: true})); box.focus(); } }
     poll();
   });

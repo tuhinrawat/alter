@@ -263,23 +263,32 @@ def handle(method, path, q, body):
         since = int(one("since") or 0)
         with lock:
             changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
-            return 200, {"id": s.id, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running,
+            return 200, {"id": s.id, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
                          "entries": changed, "todos": s.todos, "mode": s.mode, "plan": s.plan, "plan_next": s.plan_next,
                          "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
     if path == "/agent/send" and method == "POST":
         s = get_session(str(body.get("session") or ""))
         text = str(body.get("message") or "").strip()
+        pics = [u for u in (body.get("images") or [])[:MAX_PICS] if isinstance(u, str) and u.startswith("data:image/") and len(u) < 28_000_000]
+        if any(not readable_picture(u) for u in pics):          # one bad picture would stay in the history and fail every later turn
+            return 400, {"error": "That picture could not be read (it is damaged or not a PNG, JPEG, GIF or WebP). Attach it again or take a new screenshot."}
+        docs = [f for f in (body.get("files") or [])[:10] if isinstance(f, dict) and isinstance(f.get("text"), str)]
         if not s:
             return 404, {"error": "no such session"}
-        if not text:
+        if not text and not pics and not docs:
             return 400, {"error": "empty message"}
+        for f in docs:                                  # text files go in as text, as in Chat
+            text += f"\n\n[Attached file: {str(f.get('name') or 'file')[:120]}]\n```\n{f['text'][:200_000]}\n```"
+        text = text.strip() or "(see the attached picture)"
         with lock:
             if s.running:                               # steering: read before its next step
+                if pics:
+                    return 409, {"error": "Qwen is working: send the picture when it has finished, or press Stop first"}
                 e = s.add(kind="user", text=text, queued=True)
                 s.inbox.append((e["id"], text))
                 return 200, {"ok": True, "queued": True}
             s.running, s.stop = True, False
-        threading.Thread(target=run, args=(s, text), daemon=True).start()
+        threading.Thread(target=run, args=(s, text, pics), daemon=True).start()
         return 200, {"ok": True}
     if path == "/agent/mode" and method == "POST":
         s = get_session(str(body.get("session") or ""))
@@ -673,7 +682,7 @@ def system_prompt(s):
         p += "\n\nThe user lets your file edits apply without asking; commands still need approval. Keep edits careful."
     if text:
         p += f"\n\nProject instructions from {name}:\n{text}"
-    p += lessons_prompt(s.home, next((m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str)), ""))                     # M6: rules learned from earlier frontier corrections
+    p += lessons_prompt(s.home, next((text_of(m) for m in s.messages if m["role"] == "user"), ""))                     # M6: rules learned from earlier frontier corrections
     return p
 
 
@@ -839,7 +848,7 @@ def do_tool(s, name, args, call_id):
             if name == "show_page":
                 text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private)
                 return text, not err
-            asked = "\n".join(m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str) and not m["content"].startswith("["))[-6000:]
+            asked = "\n".join(text_of(m) for m in s.messages if m["role"] == "user" and not text_of(m).startswith("["))[-6000:]
             text, err, private = H.pc_tool(name, args, "code") if name in H.PC_TOOLS else H.computer.tool(name, args, "code", f"code {s.id}", asked, tainted=s.private)
             if private and not s.private:
                 s.private = True
@@ -936,11 +945,57 @@ def stream(s, msgs, model, entry):
     return text, [calls[k] for k in sorted(calls)], finish
 
 
+MAX_PICS = 6
+SUMMARY_AT = 256_000          # tokens: the length Qwen was trained on; past it Strata stretches the context and answers get less reliable
+
+
+def summary_point(ctx):
+    """When a session's history is summarised: at 256K, or at 70% of a smaller window."""
+    return min(SUMMARY_AT, ctx * 0.7)
+
+
+PIC_CHARS = 6000                                       # about what one picture costs the model to read (~1,800 tokens), counted in characters
+
+
+def readable_picture(url):
+    """A data: URL whose base64 decodes to a PNG, JPEG, GIF or WebP."""
+    import base64
+    head, _, data = url.partition(",")
+    if ";base64" not in head:
+        return False
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        return False
+    return raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:3] == b"\xff\xd8\xff" or raw[:4] == b"GIF8" or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+
+
+def text_of(m):
+    """The words of a message, also when it carries pictures."""
+    c = m.get("content")
+    return c if isinstance(c, str) else " ".join(p.get("text", "") for p in c or [] if isinstance(p, dict) and p.get("type") == "text")
+
+
+def weight(messages):
+    """How much of the context the history takes, in characters; pictures count as what the model reads of them, not as their base64."""
+    n = 0
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list):
+            n += sum(len(p.get("text", "")) if p.get("type") == "text" else PIC_CHARS for p in c if isinstance(p, dict)) + 40
+            n += len(json.dumps({k: v for k, v in m.items() if k != "content"}))
+        else:
+            n += len(json.dumps(m))
+    return n
+
+
 def compact(s, model, ctx, task):
     """Replace the history with a summary so the session can go on (a model call without tools)."""
     parts, budget = [], int(ctx * 3.2 * 0.55)
     for m in s.messages:
         c = m.get("content") or ""
+        if isinstance(c, list):
+            c = " ".join(p.get("text", "") if p.get("type") == "text" else "[a picture]" for p in c if isinstance(p, dict))
         if m["role"] == "tool":
             c = c[:1500] + (" ..." if len(c) > 1500 else "")
         calls = "; ".join(f"{t['function']['name']}({t['function']['arguments'][:300]})" for t in m.get("tool_calls") or [])
@@ -965,7 +1020,7 @@ def compact(s, model, ctx, task):
     s.save()
 
 
-def run(s, user_text):
+def run(s, user_text, pics=None):
     try:
         if user_text and not s.messages and s.title == "New session":
             s.title = user_text[:60] + ("…" if len(user_text) > 60 else "")
@@ -976,8 +1031,11 @@ def run(s, user_text):
             note = "\n\n[Note from the app: " + " ".join(s.notes) + "]"
             s.notes = []
         if user_text:
-            s.messages.append({"role": "user", "content": user_text + note})
-            s.add(kind="user", text=user_text)
+            content = user_text + note
+            if pics:                                    # pictures go to the model as image parts (Strata reads them)
+                content = [{"type": "text", "text": content}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics]
+            s.messages.append({"role": "user", "content": content})
+            s.add(kind="user", text=user_text + (f"\n\n📎 {len(pics)} picture{'s' if len(pics) > 1 else ''} attached" if pics else ""))
         task = user_text
         model, ctx = model_info()
         if not model:
@@ -1023,15 +1081,15 @@ def run(s, user_text):
                     for e in s.entries:
                         if e.get("id") == qid:
                             s.upd(e, queued=False)
-                size = sum(len(json.dumps(m)) for m in s.messages) / 3.2
-                if size > ctx * 0.7:
+                size = weight(s.messages) / 3.2
+                if size > summary_point(ctx):
                     s.add(kind="note", text="This session is getting long: summarising the earlier part…")
                     try:
                         compact(s, model, ctx, task)
                     except Exception as e:      # noqa: BLE001
                         s.add(kind="error", text=f"Could not summarise ({e}). Start a new session to go on.")
                         break
-                    if sum(len(json.dumps(m)) for m in s.messages) / 3.2 > ctx * 0.8:
+                    if weight(s.messages) / 3.2 > ctx * 0.8:
                         s.add(kind="error", text="Still too long after summarising. Start a new session.")
                         break
                 entry = s.add(kind="assistant", text="", reasoning="", status="streaming")
@@ -1383,7 +1441,7 @@ def run_child(child, parent, task):
         for step in range(CHILD_STEPS):
             if child.stop or parent.stop:
                 return "error: stopped by the user."
-            if sum(len(json.dumps(m)) for m in child.messages) / 3.2 > ctx * 0.7:
+            if weight(child.messages) / 3.2 > ctx * 0.7:
                 return final or "error: the helper ran out of context before finishing."
             entry = child.add(kind="assistant", text="", reasoning="", status="streaming")
             text, calls, finish = stream(child, [{"role": "system", "content": system_prompt(child)}] + child.messages, model, entry)
@@ -1530,7 +1588,7 @@ def review(s, what, name):
     exe = claude_exe()
     if not exe:
         return 400, {"error": "the Claude Code CLI (claude) is not installed"}
-    asks = [m["content"] for m in s.messages if m["role"] == "user" and isinstance(m.get("content"), str)]
+    asks = [text_of(m) for m in s.messages if m["role"] == "user"]
     goal = "\n---\n".join(a[:2000] for a in asks[-4:]) or "(no request recorded)"
     if what == "plan":
         texts = [e["text"] for e in s.entries if e.get("kind") == "assistant" and e.get("text")]
@@ -2135,7 +2193,7 @@ def risk_advice(s, kind, detail, task):
 
 
 def current_task(s):
-    return next((m["content"] for m in reversed(s.messages) if m["role"] == "user" and isinstance(m.get("content"), str)), "")
+    return next((text_of(m) for m in reversed(s.messages) if m["role"] == "user"), "")
 
 
 # ---------------------------------------------------------------- M5: a frontier plan and acceptance tests for hard tasks
