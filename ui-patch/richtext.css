@@ -1024,3 +1024,36 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
   .rt-sw { padding: 5px 6px; gap: 5px; }
   .rt-auto .rt-sw__label { font-size: 0; } .rt-auto .rt-sw__label::after { content: "Auto"; font-size: var(--st-fs-sm); }
 }
+
+/* replies without a box: Alter's answer sits on the page, as Claude's does; tools, charts and tables keep their own frames */
+.st-msg--assistant .st-bubble { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 2px 0 4px; }
+
+/* ---- replies, as Claude shows them (richtext-live.js: steps, footer, contents) */
+.rt-steps { display: flex; align-items: center; gap: 8px; width: 100%; margin: 6px 0; padding: 6px 2px; border: 0; background: none; color: var(--st-ink-muted);
+  font: var(--st-fs-sm)/1.4 var(--rt-sans, var(--st-font)); text-align: left; cursor: pointer; border-radius: 8px; }
+.rt-steps:hover { color: var(--st-ink); }
+.rt-steps:focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
+.rt-steps__chev { flex: none; transform: rotate(-90deg); transition: transform .15s; }
+.rt-steps[aria-expanded=true] .rt-steps__chev { transform: none; }
+.rt-steps__now { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--st-ink); }
+.rt-steps__dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--st-accent); animation: rt-steps-pulse 1.2s ease-in-out infinite; }
+@keyframes rt-steps-pulse { 50% { opacity: .35; } }
+.rt-steps__bad { color: var(--st-warn-text); }
+.st-bubble > .rt-step--hidden { display: none !important; }
+.st-bubble > .rt-step { margin-left: 8px; padding-left: 12px; border-left: 2px solid var(--st-line-soft); }
+.st-bubble > p.rt-step { font-size: var(--st-fs-sm); color: var(--st-ink-muted); margin-top: 4px; margin-bottom: 4px; }
+/* a step: quiet, one line, says what it was for */
+.st-bubble > .tool-call { border-color: var(--st-line-soft); background: transparent; }
+.st-bubble > .tool-call > summary { font-family: var(--rt-sans, var(--st-font)); }
+.tool-call.rt-step--fixed { opacity: .7; }
+.tool-call.rt-step--fixed[data-state=error] { border-color: var(--st-line-soft); }
+.tool-call.rt-step--fixed .st-badge--error { background: transparent; color: var(--st-ink-muted); border: 1px solid var(--st-line-soft); }
+@media (prefers-reduced-motion: reduce) { .rt-steps__chev { transition: none; } .rt-steps__dot { animation: none; } }
+/* the footer: small icons; the numbers when you point at the reply */
+.st-msg--assistant .st-msg__meta .meta-text { opacity: 0; transition: opacity .15s; }
+.st-msg--assistant:hover .st-msg__meta .meta-text, .st-msg--assistant:focus-within .st-msg__meta .meta-text, .st-msg--assistant:last-child .st-msg__meta .meta-text { opacity: 1; }
+@media (hover: none) { .st-msg--assistant .st-msg__meta .meta-text { opacity: .8; font-size: var(--st-fs-xs); } }
+.st-msg__meta .rt-richbtn.st-btn--icon { padding: 6px; min-width: 0; border: 0; background: none; }
+.st-msg__meta .st-btn--icon { color: var(--st-ink-muted); }
+.st-msg__meta .st-btn--icon:hover { color: var(--st-ink); background: var(--st-surface-2); }
+@media (max-width: 640px) { .st-bubble > .tool-call .tool-call__name + .muted.small { display: none; } .st-bubble > .rt-step { margin-left: 2px; padding-left: 8px; } }

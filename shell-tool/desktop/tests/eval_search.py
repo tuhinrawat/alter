@@ -100,7 +100,7 @@ def notes():
         js = f.read()
     get = lambda n: "".join(json.loads(x) for x in re.findall(r"\"(?:[^\"\\]|\\.)*\"", re.search(r"const " + n + r" = ((?:\"(?:[^\"\\]|\\.)*\"\s*\+?\s*)+);", js).group(1)))      # noqa: E731
     import datetime as dt
-    return get("NOTE") + get("DATE_NOTE").replace("{today}", dt.date.today().strftime("%A %d %B %Y").replace(" 0", " ")) + get("SHELL_NOTE") + get("COMPUTER_NOTE")
+    return get("NOTE") + (get("STYLE_NOTE") if "const STYLE_NOTE = " in js else "") + get("DATE_NOTE").replace("{today}", dt.date.today().strftime("%A %d %B %Y").replace(" 0", " ")) + get("SHELL_NOTE") + get("COMPUTER_NOTE")
 
 
 def ask(question, system):

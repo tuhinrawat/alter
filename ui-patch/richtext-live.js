@@ -24,7 +24,11 @@
   // ------------------------------------------------------------------ 1. the system note
   const DATE_NOTE = " Today is {today}. In web searches about the present (who holds a post now, the latest version, news, prices), write this year or no year at all, never an earlier one.";
   const today = () => new Date().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long", year: "numeric"});
-  const NOTE = "Formatting: this chat shows GitHub Markdown. Use headings and short paragraphs, tables for comparisons, " +
+  const STYLE_NOTE = " How to write the reply: lead with the answer or the result, then what supports it. While you work with tools, write at most one short sentence " +
+    "between tool calls, or nothing; do not announce each step or repeat what a tool printed. Use headings only in a reply longer than about 300 words; " +
+    "a shorter reply is plain paragraphs, lists and a table if it helps. Use stats and chart blocks when numbers are the point of the question, not by habit. " +
+    "Do not end by restating the reply.";
+  const NOTE = "Formatting: this chat shows GitHub Markdown. Use short paragraphs, headings only for long replies, tables for comparisons, " +
     "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
     "task lists with - [ ], and footnotes [^1]. Do not write HTML tags. " +
@@ -37,7 +41,7 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (W.AlterStyleNote === false ? "" : STYLE_NOTE) + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -101,6 +105,7 @@
   function morph(box, html) {
     const t = document.createElement("template");
     HTML.set.call(t, html);
+    box.querySelectorAll(":scope > .rt-steps").forEach((n) => n.remove());
     const fresh = [...t.content.childNodes], old = [...box.childNodes];
     let i = 0;
     for (; i < fresh.length; i++) {
@@ -243,21 +248,82 @@
     const old = el.querySelector(":scope > .rt-toc");
     if (streaming) { if (old) old.remove(); return; }
     const hs = [...bubble.querySelectorAll(":scope > h2.rt-h, :scope > h3.rt-h")];
-    if (hs.length < 4 || bubble.textContent.length < 2500) { if (old) old.remove(); return; }
+    if (hs.length < 5 || bubble.textContent.length < 6000) { if (old) old.remove(); return; }
     const d = old || document.createElement("details");
     d.className = "rt-toc";
     HTML.set.call(d, `<summary>Contents · ${hs.length} sections</summary><ol>${hs.map((h, i) =>
       `<li class="rt-toc--${h.tagName.toLowerCase()}"><button type="button" data-rt-goto="${i}">${E(h.textContent)}</button></li>`).join("")}</ol>`);
     if (!old) el.insertBefore(d, bubble);
   }
+  // Steps, as Claude shows them: a run of tool calls (with the short lines between them) folds into one line - "6 steps · 47 s · 1 retried" -
+  // that opens to every step; each step says what it was for, not the first line of its output. A failed step that a later one made good is
+  // quiet. Nothing is taken out of the page: the steps are only hidden, and the header is put back after every redraw.
+  const PURPOSE = ["description", "objective", "query", "goal", "title", "why", "question", "name", "path", "folder", "url"];
+  function purpose(t) {
+    const a = t && t.arguments;
+    if (!a || typeof a !== "object") return "";
+    for (const k of PURPOSE) { const v = a[k]; if (typeof v === "string" && v.trim()) return v.trim().replace(/\s+/g, " "); }
+    if (Array.isArray(a.urls) && a.urls[0]) return "Read " + a.urls[0];
+    if (Array.isArray(a.symbols) && a.symbols.length) return "Prices: " + a.symbols.join(", ");
+    if (typeof a.command === "string") return a.command.replace(/\s+/g, " ");
+    return "";
+  }
+  const secs = (ms) => ms >= 60000 ? Math.floor(ms / 60000) + " min " + Math.round(ms % 60000 / 1000) + " s" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s";
+  function steps(el, bubble, m, streaming) {
+    const tools = (m && m.tools) || [];
+    for (const d of bubble.querySelectorAll(":scope > .tool-call")) {            // each step: what it was for
+      const t = tools[+d.dataset.tool], p = purpose(t), pv = d.querySelector(".tool-call__preview");
+      if (pv && p && pv.textContent !== p) { pv.title = pv.textContent.trim().slice(0, 300); pv.textContent = p; }
+    }
+    const kids = [...bubble.children], runs = [];
+    for (let i = 0; i < kids.length; i++) {
+      if (!kids[i].classList.contains("tool-call")) continue;
+      let j = i, last = i;
+      while (j + 1 < kids.length) {
+        const n = kids[j + 1];
+        if (n.classList.contains("tool-call")) { last = j + 1; j++; continue; }
+        if (n.tagName === "P" && n.textContent.length <= 280 && kids.slice(j + 2).some((x) => x.classList.contains("tool-call"))) { j++; continue; }
+        break;
+      }
+      runs.push(kids.slice(i, last + 1)); i = last;
+    }
+    m._rtSteps = m._rtSteps || {};
+    runs.forEach((run, r) => {
+      const calls = run.filter((n) => n.classList.contains("tool-call"));
+      const ts = calls.map((d) => tools[+d.dataset.tool] || {});
+      calls.forEach((d, k) => d.classList.toggle("rt-step--fixed", ts[k].state === "error" && ts.slice(k + 1).some((x) => x.state === "done")));
+      if (calls.length < 2) { run.forEach((n) => n.classList.remove("rt-step")); return; }
+      const open = !!m._rtSteps[r];
+      const ms = ts.reduce((s, t) => s + (t.ms || 0), 0);
+      const fixed = calls.filter((d) => d.classList.contains("rt-step--fixed")).length;
+      const failed = ts.filter((t, k) => t.state === "error" && !calls[k].classList.contains("rt-step--fixed")).length;
+      const live = ts.find((t) => t.state === "running" || t.state === "writing");
+      const h = document.createElement("button");
+      h.type = "button"; h.className = "rt-steps"; h.setAttribute("aria-expanded", String(open));
+      h.dataset.run = r;
+      const bits = [`${calls.length} steps`];
+      if (ms) bits.push(secs(ms));
+      if (fixed) bits.push(`${fixed} retried`);
+      if (failed) bits.push(`${failed} failed`);
+      HTML.set.call(h, `<svg class="st-icon st-icon--sm rt-steps__chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"></use></svg>` +
+        `<span class="rt-steps__what">${E(bits.join(" · "))}</span>` +
+        (live && streaming ? `<span class="rt-steps__now"><span class="rt-steps__dot" aria-hidden="true"></span>${E(purpose(live) || live.tool || live.name || "Working")}</span>` : "") +
+        (failed ? `<span class="rt-steps__bad">needs a look</span>` : ""));
+      h.addEventListener("click", () => { m._rtSteps[r] = !m._rtSteps[r]; steps(el, bubble, m, streaming); });
+      bubble.querySelectorAll(`:scope > .rt-steps[data-run="${r}"]`).forEach((x) => x.remove());
+      bubble.insertBefore(h, run[0]);
+      run.forEach((n) => { n.classList.add("rt-step"); n.classList.toggle("rt-step--hidden", !open); });
+    });
+  }
   function richButton(el, m, streaming) {
     const meta = el.querySelector(".st-msg__meta");
     let b = meta && meta.querySelector("[data-rt-richcopy]");
     if (meta && !b) {
       b = document.createElement("button");
-      b.type = "button"; b.className = "st-btn rt-richbtn"; b.dataset.rtRichcopy = "";
+      b.type = "button"; b.className = "st-btn st-btn--icon rt-richbtn"; b.dataset.rtRichcopy = "";
       b.title = "Copy with formatting: tables, equations and lists paste into Word, Docs or email";
-      b.textContent = "Copy formatted";
+      b.setAttribute("aria-label", "Copy with formatting");
+      HTML.set.call(b, '<svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h9a2 2 0 0 1 2 2v11M6 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM7 12h7M7 15.5h7M7 19h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>');
       const plain = meta.querySelector("[data-msg-copy]");
       if (plain) plain.after(b); else meta.append(b);
     }
@@ -288,6 +354,7 @@
     }
     contents(el, bubble, streaming);
     richButton(el, m, streaming);
+    steps(el, bubble, m, streaming);
   }
   function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message
   // after highlight.js arrives: colour the blocks already on screen in place (a reply that is streaming keeps its element)
