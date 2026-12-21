@@ -32,10 +32,6 @@
   const view = document.createElement("section");
   view.className = "rt-code"; view.hidden = true;
   view.innerHTML = `
-    <aside class="rt-code__rail" hidden aria-label="Projects">
-      <div class="rt-code__railhead"><span>Projects</span><button type="button" class="rt-code__btn" data-code-pick title="Open or clone another project">+ Add</button></div>
-      <div class="rt-code__raillist"></div>
-    </aside>
     <div class="rt-code__main">
     <div class="rt-code__bar">
       <button type="button" class="rt-code__proj" data-code-pick title="Choose a project folder"><span class="rt-code__projname">Choose a project</span> ▾</button>
@@ -75,7 +71,15 @@
     </div>`;
   chat.after(view);
   const log = view.querySelector(".rt-code__log"), empty = view.querySelector(".rt-code__empty");
-  const rail = view.querySelector(".rt-code__rail"), railList = view.querySelector(".rt-code__raillist");
+  // The projects list lives in Strata's own left sidebar (#sidebar), in the same form factor and placement as the
+  // chat list. chats-ui.js owns #sidebar-list (it re-renders chats into it and binds clicks to that node), so the
+  // projects get their own list beside it; the two swap by mode, and neither node is ever replaced.
+  const sidebar = document.getElementById("sidebar");
+  const chatList = sidebar && sidebar.querySelector("#sidebar-list");
+  const railList = document.createElement("div");
+  railList.className = "sidebar-list rt-code__raillist";
+  railList.hidden = true;
+  if (chatList && chatList.parentNode) chatList.parentNode.insertBefore(railList, chatList.nextSibling);
   const todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
   let used = null;            // how much of the context this Code session takes (the host counts it)
@@ -93,11 +97,18 @@
     const empt = document.getElementById("chat-empty");
     if (empt && m === "code") empt.hidden = true;
     box.placeholder = m === "code" ? (project ? `Ask for a change in ${project.name}…` : "Pick a project first…") : "Ask anything…";
-    // The left rail lists the projects you work on (like Claude Code's project list); Chat mode keeps Strata's own chat list.
-    const sb = document.getElementById("sidebar");
-    if (sb) sb.hidden = m === "code";
-    if (m === "code") { loadRail(); rail.hidden = false; } else rail.hidden = true;
-    if (m === "code" && !project) openLast();
+    // Strata's left sidebar stays put in both modes, same form factor and placement; only the list's contents
+    // switch: in Code mode it shows the projects, in Chat mode the chats. #sidebar-list is chats-ui.js's node and
+    // its click handler is bound to that node, so we never remove it - we hide it and show the projects list.
+    const isCode = m === "code";
+    if (chatList) chatList.hidden = isCode;                       // the chat list steps aside
+    if (railList) railList.hidden = !isCode;                      // the projects list takes its place
+    const title = sidebar && sidebar.querySelector(".sidebar-title");
+    if (title) title.textContent = isCode ? "Projects" : "Chats";
+    const search = sidebar && sidebar.querySelector("#sidebar-search");
+    if (search) search.hidden = isCode;                           // chats-ui.js owns it; the project list has its own rows
+    if (isCode) loadRail();
+    if (isCode && !project) openLast();
   }
   sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
 
@@ -120,9 +131,9 @@
     else await newSession();
     await loadRail();                              // the rail shows this project open, with its sessions as nodes
   }
-  // ------------------------------------------------------------------ the projects rail (left of the Code view)
-  // Every project you have worked on, newest first, with its git state and how many sessions it has. Clicking one
-  // opens it; "+ Add" opens the picker for a folder you have not used yet.
+  // ------------------------------------------------------------------ the projects list (in Strata's left sidebar)
+  // Every project you have worked on, newest first, with its git state; its sessions hang under it as nodes.
+  // Clicking a project opens it; clicking a session loads it. In Chat mode the sidebar shows the chats again.
   const agoRail = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
   async function loadRail() {
     try {

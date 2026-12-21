@@ -304,26 +304,24 @@
 .rt-todo--done { color: var(--st-ink-muted); text-decoration: line-through; }
 .rt-todo--in_progress { color: var(--st-accent-text); font-weight: 600; }
 .rt-code__log { display: flex; flex-direction: column; gap: 8px; }
-/* the projects rail: the folders you work on, left of the Code view (Strata's chat list is hidden in Code mode) */
+/* the Code view sits beside Strata's own left sidebar: in Code mode that sidebar shows the projects instead of the
+   chats, in the same form factor and placement. Only the list's contents differ. */
 .rt-code__main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.rt-code__rail { flex: none; width: 232px; align-self: start; position: sticky; top: var(--st-s-4); border: 1px solid var(--st-line);
-  border-radius: var(--st-r-lg); background: var(--st-surface); box-shadow: var(--st-sh-card); overflow: hidden; }
-.rt-code__railhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--st-line);
-  font: 600 10.5px var(--st-font); text-transform: uppercase; letter-spacing: .05em; color: var(--st-ink-muted); }
-.rt-code__raillist { display: flex; flex-direction: column; gap: 2px; padding: 6px; max-height: 60vh; overflow: auto; }
-.rt-code__projrow { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; border: 1px solid transparent;
-  border-radius: 8px; padding: 6px 8px; background: transparent; color: var(--st-ink); font: inherit; cursor: pointer; }
-.rt-code__projrow:hover { background: var(--st-surface-2); border-color: var(--st-line-soft); }
-.rt-code__projrow[aria-current="true"] { background: var(--st-accent-tint); border-color: var(--st-accent); }
+/* the projects list replaces #sidebar-list; it follows the chat list's shape: one column, rows ellipsized, never a box */
+.rt-code__raillist { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; padding: 0; }
+.rt-code__projnode { display: flex; flex-direction: column; }
+.rt-code__projrow { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 1px; border: 0;
+  border-radius: var(--st-r-md); padding: 6px 8px; background: transparent; color: var(--st-ink); font: inherit; cursor: pointer; min-width: 0; }
+.rt-code__projrow:hover { background: var(--st-surface-2); }
+.rt-code__projrow[aria-current="true"] { background: var(--st-surface-2); color: var(--st-ink); font-weight: var(--st-fw-bold); }
 .rt-code__projrowname { font-weight: 600; font-size: var(--st-fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .rt-code__projrowmeta { font: 400 var(--st-fs-xs) var(--st-font-mono); color: var(--st-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 /* sessions hang under their project as nodes: a tree, the way Claude Code lists them */
-.rt-code__projnode { display: flex; flex-direction: column; }
-.rt-code__projnode[data-open="1"] .rt-code__sessions { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 6px; padding-left: 14px; border-left: 1px solid var(--st-line-soft); }
-.rt-code__sessionrow { display: flex; align-items: center; gap: 6px; text-align: left; border: 1px solid transparent; border-radius: 6px;
-  padding: 4px 6px; background: transparent; color: var(--st-ink-muted); font: inherit; font-size: var(--st-fs-xs); cursor: pointer; }
-.rt-code__sessionrow:hover { background: var(--st-surface-2); color: var(--st-ink); border-color: var(--st-line-soft); }
-.rt-code__sessionrow[aria-current="true"] { background: var(--st-accent-tint); border-color: var(--st-accent); color: var(--st-ink); }
+.rt-code__projnode[data-open="1"] .rt-code__sessions { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 6px; padding-left: 12px; border-left: 1px solid var(--st-line-soft); }
+.rt-code__sessionrow { display: flex; align-items: center; gap: 6px; text-align: left; border: 0; border-radius: var(--st-r-md);
+  padding: 4px 6px; background: transparent; color: var(--st-ink-soft); font: 500 var(--st-fs-sm)/1.35 var(--st-font); cursor: pointer; min-width: 0; }
+.rt-code__sessionrow:hover { background: var(--st-surface-2); color: var(--st-ink); }
+.rt-code__sessionrow[aria-current="true"] { background: var(--st-surface-2); color: var(--st-ink); font-weight: var(--st-fw-bold); }
 .rt-code__sessionrowname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-code__sessionnew { align-self: flex-start; margin-top: 2px; font-size: var(--st-fs-xs); padding: 3px 8px; }
 .rt-code__note { font-size: var(--st-fs-xs); color: var(--st-ink-muted); padding: 6px 8px; line-height: 1.5; }
@@ -792,9 +790,8 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
     background: var(--st-surface-2); color: var(--st-ink); font: 400 24px/1 var(--st-font); cursor: pointer; padding: 0; }
   .rt-m__plus--code { border-color: var(--st-accent); color: var(--st-accent); }
   .rt-m__plus--code span::after { content: ""; }
-  /* the projects rail has no room beside the log on a phone: the picker in the bar is the way in */
+  /* the Code view uses the full width on a phone; the projects list stays in Strata's sidebar drawer, as in Chat */
   .rt-code { display: block; }
-  .rt-code__rail { display: none !important; }
   /* Code mode's project bar: it wraps into as many rows as it needs, so every control stays visible on a phone too */
   .rt-code__bar { gap: 6px 8px; padding: 6px 8px; }
   .rt-code__meta { min-width: 0; flex-basis: 100%; }                /* the folder line gets its own row on a phone */
