@@ -319,8 +319,8 @@
 .rt-code__projrow[aria-current="true"] { background: var(--st-surface-2); color: var(--st-ink); font-weight: var(--st-fw-bold); }
 .rt-code__projrowname { font-weight: 600; font-size: var(--st-fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .rt-code__projrowmeta { font: 400 var(--st-fs-xs) var(--st-font-mono); color: var(--st-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-/* sessions hang under their project as nodes: a tree, the way Claude Code lists them */
-.rt-code__projnode[data-open="1"] .rt-code__sessions { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 6px; padding-left: 12px; border-left: 1px solid var(--st-line-soft); }
+/* sessions hang under their project as nodes: a tree, the way Claude Code lists them - no border, just indent */
+.rt-code__projnode[data-open="1"] .rt-code__sessions { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 6px; padding-left: 12px; }
 .rt-code__sessionrow { display: flex; align-items: center; gap: 6px; text-align: left; border: 0; border-radius: var(--st-r-md);
   padding: 4px 6px; background: transparent; color: var(--st-ink-soft); font: 500 var(--st-fs-sm)/1.35 var(--st-font); cursor: pointer; min-width: 0; }
 .rt-code__sessionrow:hover { background: var(--st-surface-2); color: var(--st-ink); }
