@@ -312,7 +312,6 @@
 .rt-code__projnode { display: flex; flex-direction: column; }
 /* the icon buttons (stop, new, check, undo) stay small so the bar fits on one row */
 .rt-code__iconbtn { min-width: 0; padding: 4px 8px; font-size: var(--st-fs-sm); }
-.rt-code__mmenu { display: none; }                                          /* the ⋯ menu button is phone-only */
 .rt-code__sessionnew { padding: 2px 8px; font-size: var(--st-fs-xs); align-self: flex-start; }
 .rt-code__projrow { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 1px; border: 0;
   border-radius: var(--st-r-md); padding: 6px 8px; background: transparent; color: var(--st-ink); font: inherit; cursor: pointer; min-width: 0; }
@@ -796,18 +795,12 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
   .rt-m__plus--code span::after { content: ""; }
   /* the Code view uses the full width on a phone; the projects list stays in Strata's sidebar drawer, as in Chat */
   .rt-code { display: block; }
-  /* Code mode's project bar on a phone: the folder/git meta line is hidden and the controls fold into a ⋯ menu,
-     so the bar stays one row - the project chip and the ⋯ button. Tapping ⋯ drops the controls down as a menu. */
+  /* Code mode's project bar on a phone: one row, no dropdown. The folder/git meta line is hidden to free space;
+     the controls stay visible inline as compact icon buttons, so the bar never wraps and nothing is collapsed away. */
   .rt-code__bar { gap: 6px 8px; padding: 6px 8px; flex-wrap: nowrap; position: relative; }
   .rt-code__meta { display: none; }
-  .rt-code__right { display: none; margin-left: auto; }
-  .rt-code__mmenu { display: inline-grid; margin-left: auto; }
-  /* when the ⋯ menu is open, the controls drop down under the bar as a panel */
-  .rt-code__bar--menu .rt-code__right { display: flex; flex-direction: column; align-items: stretch; gap: 6px;
-    position: absolute; top: 100%; right: 8px; left: 8px; z-index: 5; margin-left: 0;
-    background: #0d1117; border: 1px solid rgba(74, 243, 98, .30); border-radius: var(--st-r-lg); padding: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
-  .rt-code__bar--menu .rt-code__btn, .rt-code__bar--menu .rt-code__modesel { width: 100%; text-align: left; }
+  .rt-code__right { display: flex; flex-wrap: nowrap; margin-left: auto; }
+  .rt-code__bar .rt-code__iconbtn { padding: 4px 6px; font-size: var(--st-fs-xs); }
 }
 .rt-msheet__seg { grid-column: 1 / -1; display: flex; gap: 4px; padding: 3px; border-radius: 12px; background: var(--st-surface-2); border: 1px solid var(--st-line-soft); }
 .rt-msheet__seg button { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--st-ink-muted); font: 600 15px var(--st-font); }
