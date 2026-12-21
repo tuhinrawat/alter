@@ -795,10 +795,11 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
   .rt-m__plus--code span::after { content: ""; }
   /* the Code view uses the full width on a phone; the projects list stays in Strata's sidebar drawer, as in Chat */
   .rt-code { display: block; }
-  /* Code mode's project bar: it wraps into as many rows as it needs, so every control stays visible on a phone too */
-  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; }
-  .rt-code__meta { min-width: 0; flex-basis: 100%; }                /* the folder line gets its own row on a phone */
-  .rt-code__right { margin-left: 0; }
+  /* Code mode's project bar stays on one row on a phone: the folder/git meta line is hidden (the project name is
+     in the button and the full detail is in the sidebar), so only the project chip and the controls show */
+  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; flex-wrap: nowrap; }
+  .rt-code__meta { display: none; }
+  .rt-code__right { margin-left: auto; flex-wrap: nowrap; }
 }
 .rt-msheet__seg { grid-column: 1 / -1; display: flex; gap: 4px; padding: 3px; border-radius: 12px; background: var(--st-surface-2); border: 1px solid var(--st-line-soft); }
 .rt-msheet__seg button { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--st-ink-muted); font: 600 15px var(--st-font); }
