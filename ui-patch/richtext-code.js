@@ -47,7 +47,6 @@
         <button type="button" class="rt-code__btn rt-planfirst" data-code-planfirst aria-pressed="false" title="For the next message: the frontier model writes a plan and acceptance tests first (local context gathering is free; the plan itself costs a few cents)">◍ Plan first</button>
         <button type="button" class="rt-code__btn" data-code-check hidden title="Ask the frontier model to check everything this session changed">◍ Check</button>
         <button type="button" class="rt-code__btn" data-code-undoall hidden title="Undo every file change Qwen made in this session">↶ Undo all</button>
-        <select class="rt-code__sessions" aria-label="Session"></select>
         <button type="button" class="rt-code__btn" data-code-new title="Start a new session in this project">+ New</button>
         <button type="button" class="rt-code__btn rt-code__stop" data-code-stop hidden>■ Stop</button>
       </span>
@@ -77,7 +76,7 @@
   chat.after(view);
   const log = view.querySelector(".rt-code__log"), empty = view.querySelector(".rt-code__empty");
   const rail = view.querySelector(".rt-code__rail"), railList = view.querySelector(".rt-code__raillist");
-  const sel = view.querySelector(".rt-code__sessions"), todosEl = view.querySelector(".rt-code__todos");
+  const todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
   let used = null;            // how much of the context this Code session takes (the host counts it)
   let pmode = "ask", changes = [], lastDone = 0;
@@ -114,13 +113,12 @@
     view.querySelector(".rt-code__meta").innerHTML = E(project.root) +
       (g ? ` · <span class="rt-code__branch">⎇ ${E(g.branch)}</span>${g.changed ? ` · ${g.changed} changed` : " · clean"}` : " · not a git repo") +
       (project.instructions ? ` · reads ${E(project.instructions)}` : "");
-    sel.innerHTML = project.sessions.map((s) => `<option value="${E(s.id)}">${E(s.title)}</option>`).join("");
     box.placeholder = `Ask for a change in ${project.name}…`;
     const keep = keepSession && project.sessions.some((s) => s.id === sid);
     if (keep) loadSession(sid);
     else if (project.sessions.length) loadSession(project.sessions[0].id);
     else await newSession();
-    markRail();                                    // the rail shows which project is open
+    await loadRail();                              // the rail shows this project open, with its sessions as nodes
   }
   // ------------------------------------------------------------------ the projects rail (left of the Code view)
   // Every project you have worked on, newest first, with its git state and how many sessions it has. Clicking one
@@ -129,32 +127,40 @@
   async function loadRail() {
     try {
       const d = await api("/agent/projects/list");
-      railList.innerHTML = d.projects.length ? d.projects.map((p) => `<button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
-        <span class="rt-code__projrowname">${E(p.name)}</span>
-        <span class="rt-code__projrowmeta">${p.git ? `⎇ ${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions} session${p.sessions === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>`).join("")
+      railList.innerHTML = d.projects.length ? d.projects.map((p) => {
+        const open = project && p.root.toLowerCase() === project.root.toLowerCase();
+        const sessions = (p.sessions || []).map((s) => `<button type="button" class="rt-code__sessionrow" data-session="${E(s.id)}" data-root="${E(p.root)}"${open && s.id === sid ? " aria-current=\"true\"" : ""}>
+          <span class="rt-code__sessionrowname">${E(s.title)}</span></button>`).join("");
+        return `<div class="rt-code__projnode"${open ? " data-open=\"1\"" : ""}>
+          <button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
+            <span class="rt-code__projrowname">${E(p.name)}</span>
+            <span class="rt-code__projrowmeta">${p.git ? `⎇ ${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions.length} session${p.sessions.length === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>
+          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="Start a new session in ${E(p.name)}">+ New</button>` : ""}</div>
+        </div>`;
+      }).join("")
         : `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
       markRail();
     } catch (e) { railList.innerHTML = `<div class="rt-code__note">The terminal is not running: ${E(e.message)}</div>`; }
   }
   function markRail() {
     for (const b of railList.querySelectorAll("[data-rail]")) b.setAttribute("aria-current", String(project && b.dataset.rail.toLowerCase() === project.root.toLowerCase()));
+    for (const b of railList.querySelectorAll("[data-session]")) b.setAttribute("aria-current", String(b.dataset.session === sid));
   }
   async function openLast() {
     const last = ls.get("project", null);
     if (last) openProject(last, true); else pick();
   }
-  async function newSession() {
+  async function newSession(root) {
     if (!project) return pick();
-    const s = await api("/agent/session/new", {project: project.root});
-    sel.insertAdjacentHTML("afterbegin", `<option value="${E(s.id)}">${E(s.title)}</option>`);
+    const s = await api("/agent/session/new", {project: root || project.root});
     loadSession(s.id);
+    await loadRail();                               // the new session appears under its project in the rail
   }
   function loadSession(id) {
     sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
-    sel.value = id;
+    markRail();                                    // the rail marks this session under its project
     poll();
   }
-  sel.addEventListener("change", () => loadSession(sel.value));
 
   // ------------------------------------------------------------------ drawing what the agent does
   const md = (t) => (typeof settings !== "undefined" && settings.math && W.StrataMath ? W.StrataMath.markdown(t, W.markdown) : W.markdown(t));
@@ -409,8 +415,8 @@
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
       if (wasRunning && !running && !gitEl.hidden) gitLoad();
       empty.hidden = log.children.length > 0;
-      const opt = sel.querySelector(`option[value="${CSS.escape(sid)}"]`);
-      if (opt && d.title && opt.textContent.replace(/^● /, "") !== d.title) opt.textContent = (d.running ? "● " : "") + d.title;
+      const row = railList.querySelector(`[data-session="${CSS.escape(sid)}"]`);      // the session's node in the rail shows its live title
+      if (row && d.title) { const t = row.querySelector(".rt-code__sessionrowname"); if (t.textContent.replace(/^● /, "") !== d.title) t.textContent = (d.running ? "● " : "") + d.title; }
     } catch (e) { /* the terminal host may be starting */ }
     timer = setTimeout(poll, running ? 400 : 3000);
   }
@@ -437,7 +443,9 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
-    if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
+    if (e.target.closest("[data-session]")) loadSession(e.target.closest("[data-session]").dataset.session);
+    else if (e.target.closest("[data-sessionnew]")) newSession(e.target.closest("[data-sessionnew]").dataset.sessionnew);
+    else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
@@ -587,8 +595,8 @@
     try {
       const d = await api("/agent/running");
       for (const x of d.sessions) {
-        const opt = sel.querySelector(`option[value="${CSS.escape(x.id)}"]`);
-        if (opt) opt.textContent = (x.running ? "● " : "") + x.title;
+        const row = railList.querySelector(`[data-session="${CSS.escape(x.id)}"]`);
+        if (row) { const t = row.querySelector(".rt-code__sessionrowname"); if (t) t.textContent = (x.running ? "● " : "") + x.title; }
         if (wasRunningMap.get(x.id) && !x.running && x.id !== sid) say("success", "A background session finished", x.title);
         wasRunningMap.set(x.id, x.running);
       }
