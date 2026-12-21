@@ -551,7 +551,17 @@ class Handler(BaseHTTPRequestHandler):
             if (qs.get("full") or ["0"])[0] == "1":     # the panel wants every entry, newest last, to re-render its list
                 with lock:
                     d = {"rev": transcript.rev, "entries": [dict(x) for x in transcript.entries]}
-            d.update(cwd=session.cwd, started=session.started,
+            # The folder the header shows is where commands actually run: the project Code mode works in, so it
+            # matches the entries and the run bar. The host's own session (which starts in the home folder) is
+            # only the fallback; showing its path would mislead the person.
+            shown = None
+            try:
+                proj = next((r["root"] for r in agent.recent() if os.path.isdir(r.get("root", ""))), None)
+                if proj:
+                    shown = agent.terminals[proj].cwd if proj in agent.terminals else proj
+            except Exception:      # noqa: BLE001
+                shown = None
+            d.update(cwd=shown or session.cwd, started=session.started,
                      jobs=[{"id": j["id"], "running": j["proc"].poll() is None} for j in jobs.values()])
             return self._reply(200, d)
         return self._reply(404, {"error": "not found"})
