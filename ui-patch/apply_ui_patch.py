@@ -78,12 +78,16 @@ def apply(web: Path) -> str:
     if early != html:
         html = early
         index.write_text(html, encoding="utf-8", newline="")
+    # already patched and in the current shape: nothing to do
     if JS_TAG in html:
         return "updated files"
-    for old_tag in OLD_TAGS:                              # an earlier version of this patch: add the newer scripts
-        if old_tag in html:
-            index.write_text(html.replace(old_tag, JS_TAG, 1), encoding="utf-8", newline="")
-            return "upgraded"
+    # a previous run may have left the block in a different shape (e.g. a duplicated script tag):
+    # put the whole add-on block back exactly as JS_TAG lays it out, wherever the old one sits
+    for stale in OLD_TAGS:
+        if stale in html:
+            html = html.replace(stale, JS_TAG, 1)
+            index.write_text(html, encoding="utf-8", newline="")
+            return "repaired"
     css_anchor = '<link rel="stylesheet" href="web/app.css">'
     js_anchor = '<script src="web/app.js"></script>'
     if css_anchor not in html or js_anchor not in html:
