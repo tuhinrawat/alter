@@ -1209,3 +1209,152 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
   #composer .st-composer__bar > .rt-ctx:not([hidden]) { display: inline-flex !important; grid-area: ctx; justify-self: end; padding: 4px 2px; }
   #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) { width: 40px; height: 40px; }
 }
+
+/* ---- Themes (richtext-themes.js): <html data-look="..."> overrides Strata's own tokens.
+   Every theme is written twice - once on the light base, once on the dark base - so each one works with
+   the header's sun/moon button as well. The base themes (light, dark) need no rules here. */
+
+/* Hacker: VS Code's "Hackermode" feel - near-black, phosphor green, everything monospace. */
+html[data-look="hacker"] {
+  --st-bg: #050805; --st-surface: #0a0f0a; --st-surface-2: #0e140d; --st-line: #1c2b1c; --st-line-soft: #141d12;
+  --st-ink: #b8ffb8; --st-ink-soft: #9ae89a; --st-ink-muted: #5f9f5f; --st-icon: #9ae89a;
+  --st-accent: #2bd94a; --st-accent-hover: #43e862; --st-accent-ink: #04140a; --st-accent-tint: rgba(43, 217, 74, .10); --st-accent-text: #4be36a;
+  --st-focus: #4be36a;
+  --st-info: #37d6c3; --st-info-tint: rgba(55, 214, 195, .10); --st-info-text: #5ce8d6;
+  --st-warn: #e8c341; --st-warn-tint: rgba(232, 195, 65, .10); --st-warn-text: #f0d465;
+  --st-danger: #ff5470; --st-danger-tint: rgba(255, 84, 112, .10); --st-danger-text: #ff8a9e;
+  --st-code-bg: #040704; --st-code-ink: #b8ffb8;
+  --st-font: var(--rt-mono); --st-font-mono: var(--rt-mono);
+  --st-r-sm: 4px; --st-r-md: 6px; --st-r-lg: 8px; --st-r-xl: 10px;
+  color-scheme: dark;
+}
+html[data-look="hacker"][data-theme="light"] {
+  --st-bg: #050805; --st-surface: #0a0f0a; --st-surface-2: #0e140d; --st-line: #1c2b1c; --st-line-soft: #141d12;
+  --st-ink: #b8ffb8; --st-ink-soft: #9ae89a; --st-ink-muted: #5f9f5f; --st-icon: #9ae89a;
+  --st-accent: #2bd94a; --st-accent-hover: #43e862; --st-accent-ink: #04140a; --st-accent-tint: rgba(43, 217, 74, .10); --st-accent-text: #4be36a;
+  --st-focus: #4be36a;
+  --st-info: #37d6c3; --st-info-tint: rgba(55, 214, 195, .10); --st-info-text: #5ce8d6;
+  --st-warn: #e8c341; --st-warn-tint: rgba(232, 195, 65, .10); --st-warn-text: #f0d465;
+  --st-danger: #ff5470; --st-danger-tint: rgba(255, 84, 112, .10); --st-danger-text: #ff8a9e;
+  --st-code-bg: #040704; --st-code-ink: #b8ffb8;
+  --st-font: var(--rt-mono); --st-font-mono: var(--rt-mono);
+  --st-r-sm: 4px; --st-r-md: 6px; --st-r-lg: 8px; --st-r-xl: 10px;
+  color-scheme: dark;
+}
+
+/* Professional: calm corporate - slate blues, sharper corners, tighter radii, neutral grays. */
+html[data-look="professional"] {
+  --st-bg: #f4f6f8; --st-surface: #ffffff; --st-surface-2: #eef1f4; --st-line: #d4dae2; --st-line-soft: #e6eaf0;
+  --st-ink: #1a2230; --st-ink-soft: #2a3444; --st-ink-muted: #5b6575; --st-icon: #2a3444;
+  --st-accent: #2563eb; --st-accent-hover: #1d4ed8; --st-accent-ink: #ffffff; --st-accent-tint: #e8f0fe; --st-accent-text: #1d4ed8;
+  --st-focus: #2563eb;
+  --st-info: #2563eb; --st-info-tint: #e8f0fe; --st-info-text: #1d4ed8;
+  --st-warn: #b45309; --st-warn-tint: #fef3c7; --st-warn-text: #92400e;
+  --st-danger: #b91c1c; --st-danger-tint: #fee2e2; --st-danger-text: #991b1b;
+  --st-code-bg: #1e293b; --st-code-ink: #e2e8f0;
+  --st-r-sm: 4px; --st-r-md: 6px; --st-r-lg: 10px; --st-r-xl: 12px;
+  color-scheme: light;
+}
+html[data-look="professional"][data-theme="dark"] {
+  --st-bg: #0f172a; --st-surface: #1e293b; --st-surface-2: #273449; --st-line: #334155; --st-line-soft: #2a3548;
+  --st-ink: #e2e8f0; --st-ink-soft: #cbd5e1; --st-ink-muted: #94a3b8; --st-icon: #cbd5e1;
+  --st-accent: #60a5fa; --st-accent-hover: #93c5fd; --st-accent-ink: #0c1d3a; --st-accent-tint: rgba(96, 165, 250, .12); --st-accent-text: #93c5fd;
+  --st-focus: #93c5fd;
+  --st-info: #60a5fa; --st-info-tint: rgba(96, 165, 250, .12); --st-info-text: #93c5fd;
+  --st-warn: #fbbf24; --st-warn-tint: rgba(251, 191, 36, .12); --st-warn-text: #fcd34d;
+  --st-danger: #f87171; --st-danger-tint: rgba(248, 113, 113, .12); --st-danger-text: #fca5a5;
+  --st-code-bg: #0b1121; --st-code-ink: #e2e8f0;
+  --st-r-sm: 4px; --st-r-md: 6px; --st-r-lg: 10px; --st-r-xl: 12px;
+  color-scheme: dark;
+}
+
+/* Sunburn: warm and bright - cream paper, orange-red accent, soft generous radii. */
+html[data-look="sunburn"] {
+  --st-bg: #fff8ef; --st-surface: #fffcf7; --st-surface-2: #fbf3e6; --st-line: #f0dcc4; --st-line-soft: #f6ead8;
+  --st-ink: #3a2418; --st-ink-soft: #52342a; --st-ink-muted: #8a6a52; --st-icon: #52342a;
+  --st-accent: #ea580c; --st-accent-hover: #c2410c; --st-accent-ink: #ffffff; --st-accent-tint: #ffedd5; --st-accent-text: #c2410c;
+  --st-focus: #ea580c;
+  --st-info: #0284c7; --st-info-tint: #e0f2fe; --st-info-text: #0369a1;
+  --st-warn: #d97706; --st-warn-tint: #fef3c7; --st-warn-text: #b45309;
+  --st-danger: #dc2626; --st-danger-tint: #fee2e2; --st-danger-text: #b91c1c;
+  --st-code-bg: #2d1b10; --st-code-ink: #f5e6d3;
+  --st-r-sm: 10px; --st-r-md: 16px; --st-r-lg: 24px; --st-r-xl: 28px;
+  color-scheme: light;
+}
+html[data-look="sunburn"][data-theme="dark"] {
+  --st-bg: #1c0f08; --st-surface: #2a1810; --st-surface-2: #34201a; --st-line: #4a3028; --st-line-soft: #3d2820;
+  --st-ink: #f5e6d3; --st-ink-soft: #e8d4bc; --st-ink-muted: #b09478; --st-icon: #e8d4bc;
+  --st-accent: #fb923c; --st-accent-hover: #fdba74; --st-accent-ink: #2d1305; --st-accent-tint: rgba(251, 146, 60, .12); --st-accent-text: #fdba74;
+  --st-focus: #fdba74;
+  --st-info: #38bdf8; --st-info-tint: rgba(56, 189, 248, .12); --st-info-text: #7dd3fc;
+  --st-warn: #fbbf24; --st-warn-tint: rgba(251, 191, 36, .12); --st-warn-text: #fcd34d;
+  --st-danger: #f87171; --st-danger-tint: rgba(248, 113, 113, .12); --st-danger-text: #fca5a5;
+  --st-code-bg: #140a04; --st-code-ink: #f5e6d3;
+  --st-r-sm: 10px; --st-r-md: 16px; --st-r-lg: 24px; --st-r-xl: 28px;
+  color-scheme: dark;
+}
+
+/* Reader: paper-white, high contrast, minimal chrome - built for long reading sessions. */
+html[data-look="reader"] {
+  --st-bg: #ffffff; --st-surface: #ffffff; --st-surface-2: #f8f8f8; --st-line: #e0e0e0; --st-line-soft: #ececec;
+  --st-ink: #111111; --st-ink-soft: #222222; --st-ink-muted: #555555; --st-icon: #222222;
+  --st-accent: #1a1a1a; --st-accent-hover: #000000; --st-accent-ink: #ffffff; --st-accent-tint: #f0f0f0; --st-accent-text: #1a1a1a;
+  --st-focus: #1a1a1a;
+  --st-info: #333333; --st-info-tint: #f0f0f0; --st-info-text: #333333;
+  --st-warn: #666666; --st-warn-tint: #f4f4f4; --st-warn-text: #444444;
+  --st-danger: #8b0000; --st-danger-tint: #f9e8e8; --st-danger-text: #8b0000;
+  --st-code-bg: #1a1a1a; --st-code-ink: #f0f0f0;
+  --st-r-sm: 2px; --st-r-md: 4px; --st-r-lg: 6px; --st-r-xl: 8px;
+  color-scheme: light;
+}
+html[data-look="reader"][data-theme="dark"] {
+  --st-bg: #0a0a0a; --st-surface: #141414; --st-surface-2: #1c1c1c; --st-line: #2a2a2a; --st-line-soft: #222222;
+  --st-ink: #f0f0f0; --st-ink-soft: #d8d8d8; --st-ink-muted: #909090; --st-icon: #d8d8d8;
+  --st-accent: #f0f0f0; --st-accent-hover: #ffffff; --st-accent-ink: #0a0a0a; --st-accent-tint: rgba(240, 240, 240, .10); --st-accent-text: #f0f0f0;
+  --st-focus: #f0f0f0;
+  --st-info: #d0d0d0; --st-info-tint: rgba(208, 208, 208, .10); --st-info-text: #d0d0d0;
+  --st-warn: #a0a0a0; --st-warn-tint: rgba(160, 160, 160, .10); --st-warn-text: #b0b0b0;
+  --st-danger: #ff6b6b; --st-danger-tint: rgba(255, 107, 107, .10); --st-danger-text: #ff9a9a;
+  --st-code-bg: #050505; --st-code-ink: #f0f0f0;
+  --st-r-sm: 2px; --st-r-md: 4px; --st-r-lg: 6px; --st-r-xl: 8px;
+  color-scheme: dark;
+}
+
+/* Magazine: editorial serif look - warm ivory, deep ink, book-like radii and generous line spacing. */
+html[data-look="magazine"] {
+  --st-bg: #faf6ee; --st-surface: #fdfaf4; --st-surface-2: #f4efe4; --st-line: #e2d8c8; --st-line-soft: #ede6da;
+  --st-ink: #2a2018; --st-ink-soft: #3d3028; --st-ink-muted: #7a6a58; --st-icon: #3d3028;
+  --st-accent: #8b5e34; --st-accent-hover: #6d4527; --st-accent-ink: #ffffff; --st-accent-tint: #f3e8d8; --st-accent-text: #6d4527;
+  --st-focus: #8b5e34;
+  --st-info: #4a6fa5; --st-info-tint: #e8f0f8; --st-info-text: #3a5a8a;
+  --st-warn: #b8860b; --st-warn-tint: #fdf4e0; --st-warn-text: #8a6508;
+  --st-danger: #9b2b2b; --st-danger-tint: #f8e4e4; --st-danger-text: #7a2020;
+  --st-code-bg: #2a2018; --st-code-ink: #f4efe4;
+  --st-font: var(--rt-serif), var(--st-font); --st-lh-body: 1.7;
+  --st-r-sm: 6px; --st-r-md: 10px; --st-r-lg: 16px; --st-r-xl: 20px;
+  color-scheme: light;
+}
+html[data-look="magazine"][data-theme="dark"] {
+  --st-bg: #1a1410; --st-surface: #241c16; --st-surface-2: #2e241e; --st-line: #3d3028; --st-line-soft: #342a22;
+  --st-ink: #f4efe4; --st-ink-soft: #e2d8c8; --st-ink-muted: #a89878; --st-icon: #e2d8c8;
+  --st-accent: #c8935e; --st-accent-hover: #d8ab7e; --st-accent-ink: #1a1008; --st-accent-tint: rgba(200, 147, 94, .12); --st-accent-text: #d8ab7e;
+  --st-focus: #d8ab7e;
+  --st-info: #7a9fd5; --st-info-tint: rgba(122, 159, 213, .12); --st-info-text: #9abade;
+  --st-warn: #d4a843; --st-warn-tint: rgba(212, 168, 67, .12); --st-warn-text: #e0bc6a;
+  --st-danger: #d86b6b; --st-danger-tint: rgba(216, 107, 107, .12); --st-danger-text: #e89a9a;
+  --st-code-bg: #100c08; --st-code-ink: #f4efe4;
+  --st-font: var(--rt-serif), var(--st-font); --st-lh-body: 1.7;
+  --st-r-sm: 6px; --st-r-md: 10px; --st-r-lg: 16px; --st-r-xl: 20px;
+  color-scheme: dark;
+}
+
+/* the theme cards in the sidebar panel: each shows its own colours, not the page's */
+.rt-themes__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.rt-themes__card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line);
+  border-radius: var(--st-r-md); background: var(--st-surface); cursor: pointer; }
+.rt-themes__card:hover { border-color: var(--st-line); background: var(--st-surface-2); }
+.rt-themes__card--on { border-color: var(--st-accent); box-shadow: 0 0 0 1px var(--st-accent) inset; }
+.rt-themes__swatch { display: flex; gap: 4px; height: 22px; border-radius: 6px; overflow: hidden; }
+.rt-themes__swatch span { flex: 1; }
+.rt-themes__card b { font-size: var(--st-fs-xs); font-family: var(--rt-sans); }
+.rt-themes__card small { font-size: 11px; color: var(--st-ink-muted); font-family: var(--rt-sans); }
