@@ -273,7 +273,8 @@
 .rt-mode { display: inline-flex; border: 1px solid var(--st-line); border-radius: 999px; padding: 2px; gap: 2px; background: var(--st-surface-2); }
 .rt-mode button { font: 600 var(--st-fs-xs) var(--st-font); border: 0; border-radius: 999px; padding: 5px 12px; background: transparent; color: var(--st-ink-muted); cursor: pointer; }
 .rt-mode button[aria-checked="true"] { background: var(--st-accent); color: var(--st-accent-ink); }
-.rt-code { max-width: min(100%, 1100px); width: 100%; margin: 0 auto; padding: var(--st-s-4) var(--st-s-6) var(--st-s-6); box-sizing: border-box; }
+.rt-code { max-width: min(100%, 1100px); width: 100%; margin: 0 auto; padding: var(--st-s-4) var(--st-s-6) var(--st-s-6); box-sizing: border-box;
+  display: flex; gap: 12px; align-items: flex-start; }
 .rt-code__bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px;
   border: 1px solid var(--st-line); border-radius: var(--st-r-lg); background: var(--st-surface); box-shadow: var(--st-sh-card); margin-bottom: 12px; }
 .rt-code__proj { font: 700 var(--st-fs-md) var(--st-font); color: var(--st-ink); background: var(--st-surface-2); border: 1px solid var(--st-line); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
@@ -291,6 +292,20 @@
 .rt-todo--done { color: var(--st-ink-muted); text-decoration: line-through; }
 .rt-todo--in_progress { color: var(--st-accent-text); font-weight: 600; }
 .rt-code__log { display: flex; flex-direction: column; gap: 8px; }
+/* the projects rail: the folders you work on, left of the Code view (Strata's chat list is hidden in Code mode) */
+.rt-code__main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rt-code__rail { flex: none; width: 232px; align-self: start; position: sticky; top: var(--st-s-4); border: 1px solid var(--st-line);
+  border-radius: var(--st-r-lg); background: var(--st-surface); box-shadow: var(--st-sh-card); overflow: hidden; }
+.rt-code__railhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--st-line);
+  font: 600 10.5px var(--st-font); text-transform: uppercase; letter-spacing: .05em; color: var(--st-ink-muted); }
+.rt-code__raillist { display: flex; flex-direction: column; gap: 2px; padding: 6px; max-height: 60vh; overflow: auto; }
+.rt-code__projrow { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; border: 1px solid transparent;
+  border-radius: 8px; padding: 6px 8px; background: transparent; color: var(--st-ink); font: inherit; cursor: pointer; }
+.rt-code__projrow:hover { background: var(--st-surface-2); border-color: var(--st-line-soft); }
+.rt-code__projrow[aria-current="true"] { background: var(--st-accent-tint); border-color: var(--st-accent); }
+.rt-code__projrowname { font-weight: 600; font-size: var(--st-fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.rt-code__projrowmeta { font: 400 var(--st-fs-xs) var(--st-font-mono); color: var(--st-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.rt-code__note { font-size: var(--st-fs-xs); color: var(--st-ink-muted); padding: 6px 8px; line-height: 1.5; }
 .rt-c--user { align-self: flex-end; max-width: 80%; }
 .rt-c--user .rt-c__bubble { background: var(--st-accent); color: var(--st-accent-ink); padding: 10px 14px; border-radius: 16px 16px 4px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rt-c--ai .rt-c__md { padding: 2px 2px; }
@@ -756,6 +771,9 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
     background: var(--st-surface-2); color: var(--st-ink); font: 400 24px/1 var(--st-font); cursor: pointer; padding: 0; }
   .rt-m__plus--code { border-color: var(--st-accent); color: var(--st-accent); }
   .rt-m__plus--code span::after { content: ""; }
+  /* the projects rail has no room beside the log on a phone: the picker in the bar is the way in */
+  .rt-code { display: block; }
+  .rt-code__rail { display: none !important; }
   /* Code mode's project bar: one row you can swipe */
   .rt-code__bar { flex-wrap: nowrap !important; overflow-x: auto; gap: 6px; padding: 4px 8px; scrollbar-width: none; }
   .rt-code__bar::-webkit-scrollbar { display: none; }

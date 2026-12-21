@@ -229,6 +229,19 @@ def handle(method, path, q, body):
     one = lambda k: (q.get(k) or [""])[0]                       # noqa: E731
     if path == "/agent/projects" and method == "GET":
         return 200, {"recent": [r for r in recent() if os.path.isdir(r["root"])], "projects_dir": PROJECTS}
+    if path == "/agent/projects/list" and method == "GET":        # the left rail in Code mode: every recent project with its git state and sessions
+        out = []
+        for r in recent():
+            root = r.get("root", "")
+            if not os.path.isdir(root):
+                continue
+            try:
+                info = project_info(root)
+            except Exception:      # noqa: BLE001
+                info = {"root": root, "name": os.path.basename(root.rstrip("\\/")) or root, "git": None, "instructions": None, "sessions": []}
+            out.append({"root": info["root"], "name": info["name"], "git": info.get("git"),
+                        "sessions": len(info.get("sessions") or []), "last": r.get("last", 0)})
+        return 200, {"projects": out, "projects_dir": PROJECTS}
     if path == "/agent/browse" and method == "GET":
         p = one("path") or os.path.expanduser("~")
         if not os.path.isdir(p):

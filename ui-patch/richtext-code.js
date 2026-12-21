@@ -32,6 +32,11 @@
   const view = document.createElement("section");
   view.className = "rt-code"; view.hidden = true;
   view.innerHTML = `
+    <aside class="rt-code__rail" hidden aria-label="Projects">
+      <div class="rt-code__railhead"><span>Projects</span><button type="button" class="rt-code__btn" data-code-pick title="Open or clone another project">+ Add</button></div>
+      <div class="rt-code__raillist"></div>
+    </aside>
+    <div class="rt-code__main">
     <div class="rt-code__bar">
       <button type="button" class="rt-code__proj" data-code-pick title="Choose a project folder"><span class="rt-code__projname">Choose a project</span> ▾</button>
       <span class="rt-code__meta"></span>
@@ -67,9 +72,11 @@
       <div class="rt-code__emptytitle">Code mode</div>
       <div>Pick a project folder (or clone one from GitHub). Then ask for changes: Qwen reads and searches the code by itself,
       and every edit and command waits for your Apply / Run click above the message box.</div>
+    </div>
     </div>`;
   chat.after(view);
   const log = view.querySelector(".rt-code__log"), empty = view.querySelector(".rt-code__empty");
+  const rail = view.querySelector(".rt-code__rail"), railList = view.querySelector(".rt-code__raillist");
   const sel = view.querySelector(".rt-code__sessions"), todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
   let used = null;            // how much of the context this Code session takes (the host counts it)
@@ -87,6 +94,10 @@
     const empt = document.getElementById("chat-empty");
     if (empt && m === "code") empt.hidden = true;
     box.placeholder = m === "code" ? (project ? `Ask for a change in ${project.name}…` : "Pick a project first…") : "Ask anything…";
+    // The left rail lists the projects you work on (like Claude Code's project list); Chat mode keeps Strata's own chat list.
+    const sb = document.getElementById("sidebar");
+    if (sb) sb.hidden = m === "code";
+    if (m === "code") { loadRail(); rail.hidden = false; } else rail.hidden = true;
     if (m === "code" && !project) openLast();
   }
   sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
@@ -109,6 +120,24 @@
     if (keep) loadSession(sid);
     else if (project.sessions.length) loadSession(project.sessions[0].id);
     else await newSession();
+    markRail();                                    // the rail shows which project is open
+  }
+  // ------------------------------------------------------------------ the projects rail (left of the Code view)
+  // Every project you have worked on, newest first, with its git state and how many sessions it has. Clicking one
+  // opens it; "+ Add" opens the picker for a folder you have not used yet.
+  const agoRail = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+  async function loadRail() {
+    try {
+      const d = await api("/agent/projects/list");
+      railList.innerHTML = d.projects.length ? d.projects.map((p) => `<button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
+        <span class="rt-code__projrowname">${E(p.name)}</span>
+        <span class="rt-code__projrowmeta">${p.git ? `⎇ ${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions} session${p.sessions === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>`).join("")
+        : `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
+      markRail();
+    } catch (e) { railList.innerHTML = `<div class="rt-code__note">The terminal is not running: ${E(e.message)}</div>`; }
+  }
+  function markRail() {
+    for (const b of railList.querySelectorAll("[data-rail]")) b.setAttribute("aria-current", String(project && b.dataset.rail.toLowerCase() === project.root.toLowerCase()));
   }
   async function openLast() {
     const last = ls.get("project", null);
@@ -408,7 +437,8 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
-    if (e.target.closest("[data-code-pick]")) pick();
+    if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
+    else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
     else if (e.target.closest("[data-code-undo]")) doUndo(e.target.closest("[data-code-undo]").dataset.codeUndo);
