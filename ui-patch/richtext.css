@@ -797,7 +797,9 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
   .rt-code { display: block; }
   /* Code mode's project bar on a phone: one row, no dropdown. The folder/git meta line is hidden to free space;
      the controls stay visible inline as compact icon buttons, so the bar never wraps and nothing is collapsed away. */
-  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; flex-wrap: nowrap; position: relative; }
+  /* sticky, not relative: loading a session scrolls the log into view (richtext-code.js), and a relative bar
+     would scroll away with it. Sticky keeps the bar pinned at the top of the viewport, like the desktop bar. */
+  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; flex-wrap: nowrap; position: sticky; top: 0; z-index: 3; }
   .rt-code__meta { display: none; }
   .rt-code__right { display: flex; flex-wrap: nowrap; margin-left: auto; }
   .rt-code__bar .rt-code__iconbtn { padding: 4px 6px; font-size: var(--st-fs-xs); }
