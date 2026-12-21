@@ -604,7 +604,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply(400, {"error": "no command"})
             if len(command) > 8000:
                 return self._reply(400, {"error": "that command is too long"})
-            entry = transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=session.cwd,
+            # Where it runs: the working folder the page picked, else the folder the terminal has been working in
+            # (the project), so a typed command never lands in the home directory by accident.
+            top = workfolder.get()
+            if top and not os.path.isdir(top):
+                top = None
+            if not top:
+                top = session.cwd if os.path.isdir(session.cwd) and session.cwd != os.path.expanduser("~") else None
+            if top:
+                session.go_to = top                      # Session.run moves there before the command
+            entry = transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=top or session.cwd,
                                    status="running", output="")
             def worker():
                 t0 = time.time()
