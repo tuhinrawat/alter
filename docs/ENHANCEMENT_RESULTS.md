@@ -21,6 +21,7 @@ This report records Windows verification through the P06 repair timings at `2523
 | P05 · Release benchmark | Runs regression fixtures and optional live Code workloads, saves evidence, and compares matched passing runs across revisions. | All 18 fixture groups and all three live Code workloads passed on Windows at 256K. | [`e5bfca9`](https://github.com/tuhinrawat/alter/commit/e5bfca9) |
 | P06 · Repair timings | Measures prefill, generation, tool execution, and local verification inside the repair turn. | The warm 256K repair passed and matched all 13 engine calls. Generation accounted for 82% of the non-compaction resume time. | [`252359e`](https://github.com/tuhinrawat/alter/commit/252359e) |
 | P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 fixed-input trials and 2/2 full repairs at 256K on Windows. Median verification time in the full repairs fell from 10.453 s to 6.199 s. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
+| P06 · Compact verification in Code UI | Three paired Windows Code tasks with the same starting projects and acceptance checks. | All six final runs passed. Verification was faster on all three tasks. Active request time improved on two tasks and increased on the failing-test fix. | [`b0ee15e`](https://github.com/tuhinrawat/alter/commit/b0ee15e) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -229,6 +230,18 @@ The Windows comparison used revision `3f13402` with two warm optimized compactio
 Compact verification saved 5.400 s and 3.108 s across the two pairs. Median verification fell from 10.453 s to 6.199 s (40.7%), and median verification generation fell from 8.953 s to 4.476 s (50.0%). Median full resume fell from 32.215 s to 21.335 s (33.8%). Compaction was also shorter by a median of 3.885 s in these runs. After excluding compaction, median resume fell from 22.550 s to 15.555 s (31.0%). The two pairs establish an observed benefit for this workload. Broader Code workloads and the distribution of end-to-end gains remain unmeasured.
 
 To reproduce the comparison, run the warm optimized 256K compaction benchmark with `ALTER_CODE_COMPACT_VERIFICATION=off` and `on`, reversing the order for the second pair. Use separate JSON output files and compare `repair_verification_s`, `repair_verification_generation_s`, `resume_s`, and `compaction_s` after checking `verified`, `engine_log_matched`, and `compact_verification` in each report. [256K benchmark instructions](EVALUATION.md#p06-repair-timings-at-256k-on-windows)
+
+### Compact verification in the Windows Code UI at 256K
+
+The Windows pilot ran A, B, and C with compact verification off, then C, B, and A with it on. The final runs passed all acceptance checks. A recorded the initial failing test and the three passing tests after editing `orders.py`. B changed two files and passed the protected-file check. C preserved the operator's route, set the audit tag, passed both tests, and reported that the preview never ran.
+
+| Task | Verification off | Verification on | Active off | Active on | Active change | Tool steps off → on |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · Failing test | 8 s | 6 s | 16.17 s | 25.64 s | +9.47 s | 4 → 7 |
+| B · Two-file edit | 9 s | 5 s | 16.58 s | 14.02 s | −2.56 s | 5 → 6 |
+| C · Resume after operator edit | 8 s | 5 s | 14.51 s | 11.33 s | −3.18 s | 4 → 3 |
+
+Active time excludes approval wait. Analytics displays verification rounded to whole seconds. The median displayed verification saving was 3 s. A-on reported two requirement findings and added a correction round with log retrieval and another test run. Across the three tasks, active time totaled 47.26 s off and 50.99 s on. The interactive runs show a faster review stage and mixed end-to-end timing. The pilot remains opt-in. [UI test procedure](CODE_VERIFICATION_UI_TEST.md)
 
 ## Reproduce the checks
 
