@@ -23,6 +23,7 @@ import uuid
 
 import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
+import code_compaction
 import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
@@ -1244,16 +1245,7 @@ def weight(messages):
     return n
 
 
-def compact(s, model, ctx):
-    """Summarise earlier turns, keeping the latest user message and its tool results intact."""
-    indices = range(len(s.messages) - 1, -1, -1)
-    latest = next((i for i in indices if s.messages[i].get("alter_request")), None)
-    if latest is None:
-        latest = next((i for i in indices if s.messages[i]["role"] == "user"), 0)
-    earlier, current = s.messages[:latest], s.messages[latest:]
-    if not earlier or (len(earlier) == 1 and earlier[0].get("alter_summary")):
-        return False
-    s.add(kind="note", text="This session is getting long: summarising the earlier part…")
+def legacy_handover(earlier, ctx):
     parts, budget = [], int(ctx * 3.2 * 0.55)
     for m in earlier:
         c = m.get("content") or ""
@@ -1266,31 +1258,69 @@ def compact(s, model, ctx):
     text = "\n".join(parts).encode("utf-8")
     if len(text) > budget:
         text = text[:budget // 3] + b"\n... [middle left out] ...\n" + text[-budget * 2 // 3:]
-    body = {"model": model, "stream": False, "reasoning_effort": "low", "messages": [
+    return [
         {"role": "system", "content": "You write handover notes for a coding agent that will continue this work with no other memory."},
         {"role": "user", "content": "Summarise this coding session so the work can continue. Include: the user's goal and "
          "requests, files read and what matters in them, every change made (file and what), commands run and their results, "
-         "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text.decode("utf-8", "ignore")}]}
-    summary_budget = context_budget.estimate(body["messages"], [], ctx, max_reply=3000)
-    if summary_budget["over_limit"]:
+         "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text.decode("utf-8", "ignore")}]
+
+
+def request_handover(model, messages, ctx, max_reply):
+    budget = context_budget.estimate(messages, [], ctx, max_reply=max_reply)
+    if budget["over_limit"]:
+        return {}, 0
+    body = {"model": model, "stream": False, "reasoning_effort": "low", "messages": messages,
+            "max_tokens": budget["reply_reserve"]}
+    request = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=900) as response:
+        return json.loads(response.read())["choices"][0], budget["input"]
+
+
+def compact(s, model, ctx):
+    """Summarise earlier turns, keeping the latest request and its tool exchanges intact."""
+    indices = range(len(s.messages) - 1, -1, -1)
+    latest = next((i for i in indices if s.messages[i].get("alter_request")), None)
+    if latest is None:
+        latest = next((i for i in indices if s.messages[i]["role"] == "user"), 0)
+    earlier, current = s.messages[:latest], s.messages[latest:]
+    if not earlier or (len(earlier) == 1 and earlier[0].get("alter_summary")):
         return False
-    body["max_tokens"] = summary_budget["reply_reserve"]
-    req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=900) as r:
-        summary = json.loads(r.read())["choices"][0]["message"].get("content") or ""
-    if not summary.strip():
-        raise RuntimeError("the summary came back empty")
-    if task_state_enabled(s) and not current[0].get("alter_task_state"):
+
+    recorded = {}
+    state_enabled = task_state_enabled(s)
+    use_bounded = state_enabled and os.environ.get("ALTER_CODE_COMPACTION", "on") != "off"
+    if state_enabled and (use_bounded or not current[0].get("alter_task_state")):
         with lock:
             recorded = task_state.capture(s.entries, s.changes, s.todos, TEST_RX, request_id=current[0].get("alter_request_id"))
-        if recorded:
-            current[0] = {**current[0], "alter_task_state": recorded}
+    bounded = use_bounded and bool(recorded.get("first_session_request"))
+    s.add(kind="note", text="This session is getting long: summarising the earlier part…")
+    strategy, summary_input, summary = "legacy", 0, ""
+    if bounded:
+        reply, summary_input = request_handover(model, code_compaction.handover(earlier, recorded), ctx, 1200)
+        if reply.get("finish_reason") != "length":
+            summary = reply.get("message", {}).get("content") or ""
+        strategy = "task-state" if summary.strip() else "legacy-fallback"
+    if not summary.strip() and not s.stop:
+        reply, legacy_input = request_handover(model, legacy_handover(earlier, ctx), ctx, 3000)
+        if not reply:
+            return False
+        summary_input += legacy_input
+        summary = reply.get("message", {}).get("content") or ""
+    if s.stop:
+        return False
+    if not summary.strip():
+        raise RuntimeError("the summary came back empty")
+    if recorded and (strategy == "task-state" or not current[0].get("alter_task_state")):
+        current[0] = {**current[0], "alter_task_state": recorded}
     s.messages = [{"role": "user", "content": "[Summary of earlier Code turns]\n" + summary,
                    "alter_summary": True}] + current
     s.reads = {}                                  # read files again before editing them
-    s.add(kind="note", text="Summarised the earlier part of this session to free context; continuing.")
+    note = ("Summarised the earlier part using the recorded Code task state. Continuing." if strategy == "task-state" else
+            "Summarised the earlier part of this session to free context; continuing.")
+    s.add(kind="note", text=note)
     s.save()
-    return True
+    return {"strategy": strategy, "summary_input": summary_input}
 
 
 def run(s, user_text, pics=None):
@@ -1369,9 +1399,18 @@ def run(s, user_text, pics=None):
                 budget = prepared[1]
                 if budget["input"] > budget["summary_at"]:
                     try:
-                        if compact(s, model, budget["window"]):
+                        compact_started = time.perf_counter()
+                        before = budget["input"]
+                        compacted = compact(s, model, budget["window"])
+                        if s.stop:
+                            break
+                        if compacted:
                             prepared = prepare_code_request(s, model, ctx, stable_prefix)
                             budget = prepared[1]
+                            if rid:
+                                usage.event(rid, "compaction", compacted["strategy"], secs=time.perf_counter() - compact_started,
+                                            before_input=before, after_input=budget["input"], summary_input=compacted["summary_input"],
+                                            threshold=budget["summary_at"])
                     except Exception as e:      # noqa: BLE001
                         s.add(kind="error", text=f"Could not summarise ({e}). Start a new session to go on.")
                         break

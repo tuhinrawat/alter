@@ -269,3 +269,26 @@ python -I -B .\research\benchmark_long_session.py run --experiment task-state --
 At 64K, replace `32k` with `64k` in the context argument and both filenames. Use the same `compare` command. **Verified** still requires exact evidence and correct policy contents. **Resume s** measures the time from submitting the final request after reload to the completion of that request, including its verification. **Resume tool steps** counts tools called during that request. Compare those first, then compare whole-run tokens and prefill. Each result also records whether the expected M02 variant was applied on resume.
 
 In the running app, reopen an existing Code session after restarting the Alter host, then send a follow-up. The note about reopening the session with its recorded task state appears near the follow-up. M02 is on by default. To disable it for normal Code requests, start the host with `ALTER_CODE_TASK_STATE=off`.
+
+## M03 compaction benchmark on Windows
+
+Use the **256K** Switcher preset for your usual Qwen build. The compaction case adds the same archived text to both disposable session checkpoints. The next Code request crosses Alter's normal threshold of 183,500 estimated input tokens at a 262,144-token window. The fixture runs the real compaction and Code repair on Strata, then submits one short follow-up. The archive packets are seeded locally, so the model sees older history through the compaction request.
+
+From the Windows Alter checkout, with the 256K model loaded and idle, run:
+
+```powershell
+git pull --ff-only origin main
+python .\research\evaluate_local.py --only long_session_benchmark --only context_budget --only session_recovery
+$results = Join-Path $env:TEMP ("alter-m03-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $results | Out-Null
+
+python -I -B .\research\benchmark_long_session.py run --experiment compaction --context 256k --variant baseline --start warm --output "$results\256k-baseline.json"
+python -I -B .\research\benchmark_long_session.py run --experiment compaction --context 256k --variant optimized --start warm --output "$results\256k-optimized.json"
+python -I -B .\research\benchmark_long_session.py compare "$results\256k-baseline.json" "$results\256k-optimized.json"
+```
+
+Both variants use M01, P02, M02, and M04. **Baseline** uses the earlier compaction. **Optimized** uses M03, which requests a shorter handover from bounded conversation excerpts and the recorded task state. If that handover is empty or hits its output limit, Alter falls back to the earlier compaction. The benchmark requires each variant to complete with its intended strategy.
+
+Check **Verified** first. Passing requires an actual compaction above the threshold, smaller estimated Code input, the exact earlier diagnostic, correct checkpoint recovery and policy repair, and the right audit tag and route on the follow-up. **Summary input** counts the estimated tokens sent to make the handover. **Input before** and **Input after** are the estimated Code request sizes around the first compaction. Compare **Compaction s** for the compaction work, **Resume s** for the full repair turn, and **Follow-up s** for the next reply. Run the same commands with the matching 32K or 64K preset and context argument for smaller-window checks. Use separate filenames for repeated runs.
+
+M03 is on by default when recorded task state is available. Code shows a note when it summarizes older turns using that record. To use the earlier compaction in the running app, start the Alter host with `ALTER_CODE_COMPACTION=off`.

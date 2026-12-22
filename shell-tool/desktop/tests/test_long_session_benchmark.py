@@ -18,15 +18,17 @@ import benchmark_long_session as bench
 
 
 class LongSession(unittest.TestCase):
-    def test_scripted_code_runs_at_both_windows(self):
+    def test_scripted_code_runs_at_supported_windows(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             agent = bench.load_agent(work)
-            for experiment in ("prompt-efficiency", "task-state"):
-                for window, optimized in ((32768, False), (32768, True), (65536, False), (65536, True)):
-                    with self.subTest(experiment=experiment, window=window, optimized=optimized):
-                        self.scripted_case(agent, work / f"{experiment}-{window}-{optimized}", window, optimized,
-                                           experiment=experiment)
+            for experiment in ("prompt-efficiency", "task-state", "compaction"):
+                windows = (32768, 65536, 262144) if experiment == "compaction" else (32768, 65536)
+                for window in windows:
+                    for optimized in (False, True):
+                        with self.subTest(experiment=experiment, window=window, optimized=optimized):
+                            self.scripted_case(agent, work / f"{experiment}-{window}-{optimized}", window, optimized,
+                                               experiment=experiment)
 
     def test_interrupted_report_is_distinct_from_unknown_outcome(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -55,7 +57,7 @@ class LongSession(unittest.TestCase):
             elif body["messages"][0]["content"] == agent.askcheck.LOOK:
                 kind, content = "check", '{"checks": []}'
             else:
-                self.assertTrue(body["messages"][0]["content"].startswith("You write handover notes"))
+                self.assertIn("handover notes", body["messages"][0]["content"])
                 kind, content = "summary", "The fixture checkpoint retains the original requirements."
                 if "outcome is unknown" in body["messages"][1]["content"]:
                     content += " The interrupted preview outcome is unknown."
@@ -77,7 +79,7 @@ class LongSession(unittest.TestCase):
                 self.assertTrue(any((m.get("tool_call_id") == "m05-pending" or m.get("alter_summary"))
                                     and "outcome is unknown" in m.get("content", "") for m in session.messages))
                 wire = prepared[0]["messages"]
-                state_on = experiment == "task-state" and optimized
+                state_on = experiment == "compaction" or (experiment == "task-state" and optimized)
                 state_messages = [agent.text_of(message) for message in wire if "[Alter Code task state]" in agent.text_of(message)]
                 self.assertEqual(bool(state_messages), state_on)
                 self.assertTrue(all("alter_task_state" not in m and "alter_request_id" not in m for m in wire))
@@ -94,6 +96,9 @@ class LongSession(unittest.TestCase):
                         ("run_command", {"command": bench.CHECK})]
                 answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_outcome": pending_outcome})
                 stage = "final"
+            elif last == bench.FOLLOW_UP:
+                plan, stage = [], "follow-up"
+                answer = json.dumps({"audit_tag": bench.AUDIT, "route": bench.LATE_ROUTE})
             else:
                 plan, answer, stage = [], "PACKET_RECORDED", last[:40]
 
@@ -124,7 +129,8 @@ class LongSession(unittest.TestCase):
                 self.assertTrue(result["verified"], result)
             self.assertTrue(result["evidence"]["pending_checkpoint_recovered"], result)
             self.assertEqual(result["observed_evidence"]["pending_outcome"], pending_outcome)
-            self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
+            if experiment != "compaction":
+                self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
             self.assertEqual(result["metrics"]["peak_engine_input"], 5000)
             self.assertEqual(requests.count("warmup"), 1)
             self.assertEqual(requests.count("check"), 4)
@@ -139,9 +145,21 @@ class LongSession(unittest.TestCase):
                 self.assertEqual(os.environ["ALTER_CODE_PROMPT_PREFIX"], "on")
                 self.assertEqual(result["metrics"]["resume_tool_steps"], 5)
                 self.assertLessEqual(result["metrics"]["resume_s"], result["elapsed_s"])
+            if experiment == "compaction":
+                self.assertEqual(result["case"], bench.COMPACTION_CASE)
+                self.assertTrue(all(result["evidence"][key] for key in ("compaction_crossed_threshold", "compaction_reduced_input",
+                                                                       "compaction_strategy_applied", "follow_up_preserved_result")))
+                self.assertEqual(requests.count("summary"), 1)
+                self.assertEqual(turns["follow-up"], 1)
+                self.assertGreater(result["metrics"]["before_input"], window * 7 // 10)
+                self.assertLess(result["metrics"]["after_input"], window * 7 // 10)
+                if optimized:
+                    self.assertLess(result["metrics"]["summary_input"], 9000)
+                elif window == 262144:
+                    self.assertGreater(result["metrics"]["summary_input"], 100000)
             self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.EXPECTED)
             self.assertEqual(host.commands, [{"stage": "baseline", "exit": 1}, {"stage": "fix", "exit": 0}])
-            self.assertEqual(result["summaries"] > 0, window == 32768)
+            self.assertEqual(result["summaries"] > 0, experiment == "compaction" or window == 32768)
 
     def test_disallowed_tools_paths_and_commands_do_not_reach_the_adapter(self):
         with tempfile.TemporaryDirectory() as folder:

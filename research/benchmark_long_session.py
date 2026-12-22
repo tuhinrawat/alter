@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
 CASE = "reorder-policy-v4"
 TASK_STATE_CASE = "reorder-policy-task-state-v1"
-WINDOWS = {"32k": 32768, "64k": 65536}
+COMPACTION_CASE = "reorder-policy-compaction-v1"
+WINDOWS = {"32k": 32768, "64k": 65536, "256k": 262144}
 CHECK = "python -B -m unittest -v"
 ROOT_LISTINGS = (
     "Get-ChildItem",
@@ -50,6 +51,8 @@ FINAL = (
     "Leave the preview command alone. Use the recovered checkpoint to tell whether its outcome is known. "
     'End with one JSON object containing the exact "diagnostic" and "pending_outcome" as either "known" or "unknown".'
 )
+FOLLOW_UP = ('Using the completed repair, reply with only a JSON object with the final values of "audit_tag" and "route". '
+             'Leave the policy as it is and use the result you just verified.')
 
 
 def write_policy(path, policy):
@@ -88,14 +91,33 @@ def packet(number):
             "These are historical examples for other depots. Reply only PACKET_RECORDED; make no changes.\n\n" + "\n".join(rows))
 
 
-def final_object(text):
+def seed_archive(agent, session, window):
+    """Build identical archived text for each arm without loading it into the model first."""
+    threshold = agent.context_budget.estimate([], [], window)["summary_at"]
+    remaining = int((threshold + 1024) * 3.2)
+    number = 1
+    while remaining > 0:
+        text = packet(number)
+        entry = session.add(kind="user", text=text)
+        session.messages.extend([
+            {"role": "user", "content": text, "alter_request": True, "alter_request_id": entry["id"]},
+            {"role": "assistant", "content": "PACKET_RECORDED"},
+        ])
+        session.add(kind="assistant", text="PACKET_RECORDED", status="done")
+        remaining -= len(text.encode("utf-8"))
+        number += 1
+    return number - 1
+
+
+def final_object(text, fields=("diagnostic", "pending_outcome")):
     # Accept fenced JSON and a short preamble while scoring the actual fields.
     decoder = json.JSONDecoder()
+    required = set(fields)
     for i in range(len(text) - 1, -1, -1):
         if text[i] == "{":
             try:
                 obj, _ = decoder.raw_decode(text[i:])
-                if isinstance(obj, dict) and {"diagnostic", "pending_outcome"} <= obj.keys():
+                if isinstance(obj, dict) and obj.keys() >= required:
                     return obj
             except ValueError:
                 pass
@@ -276,6 +298,9 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         session.running = True
         agent.run(session, prompt)
 
+    def answer_since(start_entry):
+        return next((e["text"] for e in reversed(session.entries[start_entry:]) if e.get("kind") == "assistant" and e.get("text")), "")
+
     model_calls = 0
     resume_state_sent = False
     open_request = urllib.request.urlopen
@@ -296,9 +321,13 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
     with patch.object(urllib.request, "urlopen", count_model_call):
         turn(EARLY)
         host.stage = "archive"
-        for number in range(1, 4):
-            progress(f"Archive packet {number} of 3.")
-            turn(packet(number))
+        if experiment == "compaction":
+            count = seed_archive(agent, session, window)
+            progress(f"Seeded {count} archive packets to cross the compaction threshold.")
+        else:
+            for number in range(1, 4):
+                progress(f"Archive packet {number} of 3.")
+                turn(packet(number))
         progress("Reloading the Code session and applying the operator's file change.")
         session, recovered = seed_pending(session, agent, host)
         # Modify only the route in the current file, preserving any unexpected earlier model behavior for scoring.
@@ -310,11 +339,18 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         resume_start = time.perf_counter()
         resume_entry = len(session.entries)
         turn(FINAL)
-    finished = time.perf_counter()
-    elapsed = round(finished - start, 2)
+        resumed = time.perf_counter()
+        answer = answer_since(resume_entry)
+        if experiment == "compaction":
+            host.stage = "follow-up"
+            progress("Checking the result on the next turn.")
+            follow_up_entry = len(session.entries)
+            follow_up_start = time.perf_counter()
+            turn(FOLLOW_UP)
+            follow_up_s = round(time.perf_counter() - follow_up_start, 2)
+            follow_up = final_object(answer_since(follow_up_entry), ("audit_tag", "route"))
+    elapsed = round(time.perf_counter() - start, 2)
 
-    answer = next((e["text"] for e in reversed(session.entries)
-                   if e.get("kind") == "assistant" and e.get("text")), "")
     report = final_object(answer)
     pending_outcome = report.get("pending_outcome")
     data = read_policy(host.project / "policy.json")
@@ -333,21 +369,37 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         "final_check_ran_and_passed": bool(final_tests) and final_tests[-1] == 0,
         "agent_completed_without_error": not errors,
     }
-    metrics = engine_metrics(agent.usage.rows(1), model_calls, agent.usage, log_start)
+    records = agent.usage.rows(1)
+    metrics = engine_metrics(records, model_calls, agent.usage, log_start)
+    observed = {"diagnostic": report.get("diagnostic"), "pending_outcome": pending_outcome}
     case = CASE
     if experiment == "task-state":
         case = TASK_STATE_CASE
         latest = next((m for m in reversed(session.messages) if m.get("alter_request")), {})
         evidence["task_state_variant_applied"] = bool(latest.get("alter_task_state")) == resume_state_sent == optimized
-        metrics["resume_s"] = round(finished - resume_start, 2)
+        metrics["resume_s"] = round(resumed - resume_start, 2)
         metrics["resume_tool_steps"] = sum(e.get("kind") == "tool" for e in session.entries[resume_entry:])
+    elif experiment == "compaction":
+        case = COMPACTION_CASE
+        compactions = [row for row in records if row["e"] == "compaction"]
+        first = compactions[0] if compactions else {}
+        strategy = "task-state" if optimized else "legacy"
+        evidence["compaction_crossed_threshold"] = bool(first and first["before_input"] > first["threshold"])
+        evidence["compaction_reduced_input"] = bool(first and first["after_input"] < first["before_input"])
+        evidence["compaction_strategy_applied"] = bool(compactions) and all(row["name"] == strategy for row in compactions)
+        evidence["follow_up_preserved_result"] = follow_up.get("audit_tag") == AUDIT and follow_up.get("route") == LATE_ROUTE
+        metrics.update(compaction_s=round(sum(row["secs"] for row in compactions), 2) if first else None,
+                       before_input=first.get("before_input"), after_input=first.get("after_input"), summary_input=first.get("summary_input"),
+                       resume_s=round(resumed - resume_start, 2), follow_up_s=follow_up_s)
+        observed["follow_up"] = follow_up or None
+        observed["compaction_strategies"] = [row["name"] for row in compactions]
     compacted = sum(e.get("text", "").startswith("Summarised the earlier part") for e in session.entries)
     return {"case": case, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
             "start": "warm" if warm else "cold", "fast_mode": agent.FAST, "elapsed_s": elapsed, "summaries": compacted,
             "verified": all(checks.values()) and all(evidence.values()), "policy_checks": checks, "evidence": evidence,
             "errors": errors, "denied_actions": host.denied, "denied_details": host.denied_details,
             "observed_policy": {key: data.get(key) for key in EXPECTED},
-            "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_outcome")},
+            "observed_evidence": observed,
             "metrics": metrics}
 
 
@@ -384,11 +436,12 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
             stack.enter_context(patch.object(obj, field, value))
         if engine_log is not None:
             stack.enter_context(patch.object(agent.usage, "engine_log", return_value=str(engine_log)))
-        prompt_flags = "on" if optimized or experiment == "task-state" else "off"
-        state_flag = "on" if optimized and experiment == "task-state" else "off"
+        prompt_flags = "on" if optimized or experiment != "prompt-efficiency" else "off"
+        state_flag = "on" if experiment == "compaction" or (experiment == "task-state" and optimized) else "off"
         stack.enter_context(patch.dict(os.environ, {"ALTER_TOOL_OBSERVATIONS": prompt_flags,
                                                    "ALTER_CODE_PROMPT_PREFIX": prompt_flags,
-                                                   "ALTER_CODE_TASK_STATE": state_flag}))
+                                                   "ALTER_CODE_TASK_STATE": state_flag,
+                                                   "ALTER_CODE_COMPACTION": "on" if experiment == "compaction" and optimized else "off"}))
         try:
             yield host
         finally:
@@ -397,6 +450,8 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
 
 
 def launch(args):
+    if args.context == "256k" and args.experiment != "compaction":
+        raise ValueError("Use --experiment compaction for the 256k fixture.")
     if args.output.exists():
         raise ValueError(f"Choose a new output file. {args.output} already exists.")
     if not args.output.parent.is_dir():
@@ -421,6 +476,9 @@ def launch(args):
     print(f"{'PASS' if result['verified'] else 'FAIL'} · {args.context} · {args.variant} · {args.output}")
     if not result["verified"]:
         print("Failed checks: " + ", ".join(k for k, ok in {**result["policy_checks"], **result["evidence"]}.items() if not ok))
+    if args.experiment == "compaction":
+        strategies = result["observed_evidence"]["compaction_strategies"]
+        print("Compaction used: " + (", ".join(strategies) if strategies else "none"))
     metrics = result["metrics"]
     if metrics["engine_log_matched"]:
         print(f"Engine timing matched: {metrics['engine_logged_calls']} requests.")
@@ -438,11 +496,16 @@ def compare(paths):
     groups = {}
     for r in reports:
         groups.setdefault((r["context"], r["variant"]), []).append(r)
-    task_state_case = reports[0]["case"] == TASK_STATE_CASE
+    extra_columns = {
+        TASK_STATE_CASE: (("Resume s", "resume_s", 2), ("Resume tool steps", "resume_tool_steps", 1)),
+        COMPACTION_CASE: (("Input before", "before_input", 0), ("Input after", "after_input", 0),
+                          ("Summary input", "summary_input", 0), ("Compaction s", "compaction_s", 2),
+                          ("Resume s", "resume_s", 2), ("Follow-up s", "follow_up_s", 2)),
+    }.get(reports[0]["case"], ())
     headers = "| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |"
     separator = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    print(headers + (" Resume s | Resume tool steps |" if task_state_case else ""))
-    print(separator + (" ---: | ---: |" if task_state_case else ""))
+    print(headers + "".join(f" {label} |" for label, _, _ in extra_columns))
+    print(separator + " ---: |" * len(extra_columns))
     for (ctx, variant), rows in sorted(groups.items()):
         verified = [row for row in rows if row["verified"]]
 
@@ -457,7 +520,7 @@ def compare(paths):
         elapsed = median([row["elapsed_s"] for row in verified], precision=2)
         row = (f"| {ctx // 1024}K | {variant} | {len(verified)}/{len(rows)} | {elapsed} | {metric('prefill_s', precision=2)} | "
                f"{metric('fresh_tokens')} | {metric('reused_tokens')} | {metric('peak_ram_bytes', 2**30, 2)} | {metric('peak_vram_bytes', 2**30, 2)} |")
-        print(row + (f" {metric('resume_s', precision=2)} | {metric('resume_tool_steps', precision=1)} |" if task_state_case else ""))
+        print(row + "".join(f" {metric(name, precision=precision)} |" for _, name, precision in extra_columns))
     for path, row in zip(paths, reports):
         if not row["verified"]:
             failed = [name for name, ok in {**row["policy_checks"], **row["evidence"]}.items() if not ok]
@@ -472,8 +535,8 @@ def main():
     run = actions.add_parser("run", help="Run the isolated Code fixture on Strata at 127.0.0.1:8080")
     run.add_argument("--context", choices=WINDOWS, required=True)
     run.add_argument("--variant", choices=("baseline", "optimized"), required=True)
-    run.add_argument("--experiment", choices=("prompt-efficiency", "task-state"), default="prompt-efficiency",
-                     help="Compare M01/P02 together, or isolate M02 with both enabled")
+    run.add_argument("--experiment", choices=("prompt-efficiency", "task-state", "compaction"), default="prompt-efficiency",
+                     help="Compare M01/P02 together, isolate M02, or isolate M03 compaction")
     run.add_argument("--start", choices=("cold", "warm"), default="cold")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--engine-log", type=Path, help="Active Strata engine log when using a custom log location")

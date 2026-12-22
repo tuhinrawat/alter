@@ -137,6 +137,38 @@ class ContextBudget(unittest.TestCase):
         self.assertNotIn("alter_request", str(wire))
         self.assertNotIn("alter_summary", str(wire))
 
+    def test_bounded_compaction_keeps_current_turn_and_retries_an_incomplete_handover(self):
+        agent = self.agent
+        image = png(620, 400)
+        goal = self.session.add(kind="user", text="Preserve the original audit tag.")
+        active = self.session.add(kind="user", text="Use the latest route.")
+        current = {**user([{"type": "text", "text": active["text"]},
+                          {"type": "image_url", "image_url": {"url": image}}]), "alter_request_id": active["id"]}
+        history = [{**user(goal["text"]), "alter_request_id": goal["id"]},
+                   {"role": "assistant", "content": "archived detail " * 8000}, current]
+
+        def response(text, finish):
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": text}, "finish_reason": finish}]}).encode())
+
+        for finish, strategy, expected_calls in (("stop", "task-state", 1), ("length", "legacy-fallback", 2)):
+            with self.subTest(finish=finish):
+                self.session.messages = list(history)
+                self.session.reads = {"old_path": "old_revision"}
+                replies = [response("Short handover", finish), response("Complete legacy handover", "stop")]
+                with patch.dict(agent.os.environ, {"ALTER_CODE_TASK_STATE": "on", "ALTER_CODE_COMPACTION": "on"}), \
+                        patch.object(agent.urllib.request, "urlopen", side_effect=replies) as send, patch.object(self.session, "save"):
+                    result = agent.compact(self.session, "model", 262144)
+                self.assertEqual(result["strategy"], strategy)
+                self.assertEqual(send.call_count, expected_calls)
+                bounded = json.loads(send.call_args_list[0].args[0].data)
+                self.assertEqual(bounded["max_tokens"], 1200)
+                self.assertIn(goal["text"], bounded["messages"][1]["content"])
+                self.assertNotIn(image, str(bounded))
+                self.assertLess(len(bounded["messages"][1]["content"]), 2600)
+                self.assertEqual(self.session.messages[-1]["content"], current["content"])
+                self.assertEqual(self.session.messages[-1]["alter_task_state"]["first_session_request"], goal["text"])
+                self.assertEqual(self.session.reads, {})
+
     def test_engine_reported_input_is_separate_and_missing_usage_stays_unknown(self):
         agent = self.agent
         self.session.messages = [user("Hi.")]
