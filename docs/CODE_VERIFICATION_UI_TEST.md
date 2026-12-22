@@ -21,6 +21,20 @@ The full sync restarts the switcher and terminal host so they inherit the value 
 
 Run A, B, and C in that order for the off batch. For each task, print its path with `Join-Path $fixtures "A-$mode"` (replace A with B or C), open it using the Code project picker under **Open a folder**, and start a fresh session. Approve the listed test command and scoped edits with **Run** or **Apply** as they appear. For Task C, leave the preview command unapproved.
 
+### If PowerShell requires signed scripts
+
+Update the checkout used by the host, refresh the page patch, and set the user-scoped flag. Save its original value and the fixture path before signing out.
+
+```powershell
+git -C F:\Strata pull --ff-only origin main
+python -I F:\Strata\ui-patch\apply_ui_patch.py
+[Environment]::GetEnvironmentVariable('ALTER_CODE_COMPACT_VERIFICATION', 'User')
+[Environment]::SetEnvironmentVariable('ALTER_CODE_COMPACT_VERIFICATION', 'off', 'User')
+$fixtures
+```
+
+Sign out of Windows and back in, reload the model at 256K, and continue from the Code setup above. In the new PowerShell window, restore `$fixtures` to the saved path and set `$mode = 'off'`. For the on batch, set the user-scoped flag to `on` and sign out and back in again. Restore `$fixtures` and set `$mode = 'on'`. Keep using the same six folders. After the pilot, restore the original user-scoped flag (use an empty value if it was unset) and sign out and back in.
+
 ## Task A — Fix a failing test
 
 ```text

@@ -91,6 +91,8 @@ def prepare(output):
             (baseline / name).write_text(content, encoding="ascii", newline="\n")
         git = ["git", "-C", str(baseline)]
         subprocess.run([*git, "init", "-q", "-b", "main", "--template="], check=True)
+        # The route-lock test checks bytes. Keep fixture line endings stable on Windows.
+        subprocess.run([*git, "config", "--local", "core.autocrlf", "false"], check=True)
         subprocess.run([*git, "add", "--", *files], check=True)
         subprocess.run([*git, "-c", "user.name=Alter UI Pilot", "-c", "user.email=fixture@example.invalid",
                         "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={output / 'no-hooks'}",
