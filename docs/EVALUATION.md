@@ -11,7 +11,7 @@ Set-Location F:\alter
 git pull --ff-only origin main
 $baseline = Join-Path $env:TEMP ("alter-p05-baseline-" + [guid]::NewGuid().ToString("N"))
 python -I -B .\research\evaluate_release.py --output $baseline --live-code --context 256k
-Get-Content -LiteralPath (Join-Path $baseline 'release.md')
+Get-Content -Encoding UTF8 -LiteralPath (Join-Path $baseline 'release.md')
 $baseline
 ```
 
@@ -21,7 +21,7 @@ Save the printed baseline path. After pulling a candidate revision, reuse that p
 git pull --ff-only origin main
 $candidate = Join-Path $env:TEMP ("alter-p05-candidate-" + [guid]::NewGuid().ToString("N"))
 python -I -B .\research\evaluate_release.py --output $candidate --baseline (Join-Path $baseline 'release.json') --live-code --context 256k
-Get-Content -LiteralPath (Join-Path $candidate 'release.md')
+Get-Content -Encoding UTF8 -LiteralPath (Join-Path $candidate 'release.md')
 ```
 
 The **Regression fixtures** table covers Code, project and PC search, browser, Windows apps, research, design preview, and the frontier handoff with a stand-in provider. These are repeatable checks with expected outcomes. Omit `--live-code` for the fixture-only run. The **Live workloads** table shows whether the model passed compaction and repair, foreground priority, and the memory guard. Memory guard timings use real local inference and a simulated pressure signal. Live coverage for the other workflows remains unverified in this suite. The command makes no paid provider calls.

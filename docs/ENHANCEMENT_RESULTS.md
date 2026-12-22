@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, compaction, Code inference scheduling, and memory backpressure through `6d105af`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, compaction, Code inference scheduling, memory backpressure, and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -18,6 +18,7 @@ This report covers Windows verification of project navigation, recovery, termina
 | M03 · Code context compaction | Uses the recorded task state and short excerpts to make the handover for older turns. | Both warm-start 256K runs verified. Compaction took 7.87 s with M03 and 52.91 s with the earlier strategy. | [`9696517`](https://github.com/tuhinrawat/alter/commit/9696517), [`12fb133`](https://github.com/tuhinrawat/alter/commit/12fb133) |
 | P03 · Code inference scheduling pilot | Gives the foreground Code session priority at the next local model-call boundary, with age-based promotion and cancellation. | All four 256K runs verified. Median time to first foreground output fell from 4.879 s to 0.505 s. | [`52d0d56`](https://github.com/tuhinrawat/alter/commit/52d0d56) |
 | P04 · Code memory guard pilot | Holds queued background Code turns during RAM or VRAM pressure and releases them when memory recovers. | All four 256K runs verified under simulated pressure. With the guard enabled, foreground first output fell from 5.133 s to 0.507 s and the background turn resumed. | [`6d105af`](https://github.com/tuhinrawat/alter/commit/6d105af) |
+| P05 · Release benchmark | Runs regression fixtures and optional live Code workloads, saves evidence, and compares matched passing runs across revisions. | All 18 fixture groups and all three live Code workloads passed on Windows at 256K. | [`e5bfca9`](https://github.com/tuhinrawat/alter/commit/e5bfca9) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -163,6 +164,18 @@ The Windows `code_scheduling` and `metrics` fixtures passed. The live benchmark 
 | Median sampled peak VRAM | 10.712 GiB | 10.802 GiB | 0.090 GiB higher |
 
 The guard let the foreground request use the slot while the background request waited for simulated recovery. The small peak-memory differences were mixed. Latency and peak memory under naturally high RAM or VRAM usage remain unverified.
+
+## P05 Windows release baseline at 256K
+
+Suite `alter-release-v1` ran on Windows 11 with Python 3.14.0 at revision `e5bfca9`. All 18 fixture groups passed, covering 168 test cases. All three live Code workloads passed.
+
+| Live workload | Result | Primary measure | Baseline | Peak RAM | Peak VRAM |
+| --- | --- | --- | ---: | ---: | ---: |
+| Compaction and repair | Passed | Resume time | 40.840 s | 46.718 GiB | 10.670 GiB |
+| Code priority | Passed | Foreground first output | 0.497 s | — | — |
+| Memory guard | Passed | Foreground first output | 0.505 s | 46.406 GiB | 10.993 GiB |
+
+Memory guard ran with simulated pressure and live memory sampling. The Code priority case did not sample memory. Live project and PC file search, browser, Windows apps, research, design, and frontier-assisted workflows remain unverified. Use the saved `release.json` to compare a later revision on the same setup. [P05 Windows benchmark instructions](EVALUATION.md#p05-windows-release-benchmark)
 
 ## Reproduce the checks
 
