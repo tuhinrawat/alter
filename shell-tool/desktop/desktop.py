@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.request
 
+import code_lane
 import metrics
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,7 +102,7 @@ def chat(messages, tools=None, max_tokens=2000, effort="low"):
                                         and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
                                         for m in messages):
         metrics.visual_call()
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with code_lane.slot(code_lane.checking.get(), "local_check"), urllib.request.urlopen(req, timeout=300) as r:
         return json.loads(r.read())["choices"][0]["message"]
 
 

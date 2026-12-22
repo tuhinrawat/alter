@@ -292,3 +292,20 @@ Both variants use M01, P02, M02, and M04. **Baseline** uses the earlier compacti
 Check **Verified** first. Passing requires an actual compaction above the threshold, smaller estimated Code input, the exact earlier diagnostic, correct checkpoint recovery and policy repair, and the right audit tag and route on the follow-up. **Summary input** counts the estimated tokens sent to make the handover. **Input before** and **Input after** are the estimated Code request sizes around the first compaction. Compare **Compaction s** for the compaction work, **Resume s** for the full repair turn, and **Follow-up s** for the next reply. Run the same commands with the matching 32K or 64K preset and context argument for smaller-window checks. Use separate filenames for repeated runs.
 
 M03 is on by default when recorded task state is available. Code shows a note when it summarizes older turns using that record. To use the earlier compaction in the running app, start the Alter host with `ALTER_CODE_COMPACTION=off`.
+
+## P03 Code inference scheduling on Windows
+
+The Code scheduling pilot gives the most recently submitted Code session priority at the next local model-call boundary. It uses one shared inference slot for Code replies, compaction, and synchronous local request checks. The oldest waiting call gets the slot once it has waited 30 seconds and the slot becomes free. Stop can remove a waiting turn. The Tasks panel shows when a session is waiting for Qwen, and Analytics reports the Code inference queue time separately from the computer-tool queue.
+
+Use your usual Qwen build at **256K** and wait for other requests to finish. This comparison places a background turn and then a foreground turn at the same occupied slot boundary. Both turns run real Code streaming calls after that slot opens. FIFO and foreground priority use the same one-slot limit. The harness checks dispatch order and both answers. It alternates variant order across pairs and reports the wait to the first Code output at the host.
+
+```powershell
+git pull --ff-only origin main
+python .\research\evaluate_local.py --only code_scheduling --only long_session_benchmark --only metrics
+$report = Join-Path $env:TEMP ("alter-p03-" + [guid]::NewGuid().ToString("N") + ".json")
+python -I -B .\research\benchmark_code_scheduling.py --context 256k --pairs 2 --output $report
+```
+
+Check **Verified** for both rows. Then compare **Foreground first output s** and **Foreground queue s**, along with **Background queue s**. This is a controlled test of priority at a call boundary. It uses short prompts with the model loaded at 256K. An already-dispatched turn keeps its slot until it finishes.
+
+The host pilot is opt-in. To try it in the app, set `$env:ALTER_CODE_SCHEDULING = 'priority'` in PowerShell and run `.\sync.ps1 -Full` to restart the Switcher and host with that setting. Submit work in one Code session, switch to a second session, and send a new request. Open **Tasks** to see the active and queued sessions. Set `$env:ALTER_CODE_SCHEDULING = 'off'` and restart the same way to return to ordinary dispatch.

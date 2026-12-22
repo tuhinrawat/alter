@@ -312,7 +312,7 @@ def timeline(x):
     waits = []
     contexts = []
     for v in x["events"]:
-        if v["e"] in ("tool", "card", "queue", "check") and v.get("secs") is not None:
+        if v["e"] in ("tool", "card", "queue", "check", "inference_queue") and v.get("secs") is not None:
             stages[v["e"]] += v["secs"]
         if v["e"] == "step_wait" and v.get("secs") is not None:
             waits.append(v["secs"])
@@ -354,6 +354,9 @@ def summary(days=7):
     stages = {"Qwen reading": sum(e.get("read_s") or 0 for e in ends), "Qwen writing": sum(e.get("write_s") or 0 for e in ends), "Waiting for your approval": card_s}
     for kind, name in (("queue", "Waiting for computer tools"), ("check", "Verification")):
         stages[name] = sum(e.get("secs") or 0 for e in ev if e["e"] == kind)
+    inference_wait = sum(e.get("secs") or 0 for e in ev if e["e"] == "inference_queue")
+    if inference_wait:
+        stages["Code inference queue"] = inference_wait
     for name, s in sorted(tool_s.items(), key=lambda x: -x[1])[:8]:
         stages[f"Tool: {name}"] = s
     fails = collections.Counter()

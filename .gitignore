@@ -50,6 +50,7 @@ __pycache__/
 /research/*
 !/research/evaluate_local.py
 !/research/benchmark_long_session.py
+!/research/benchmark_code_scheduling.py
 !/research/frontier-eval/
 # the comparison of Alter and Claude Code: its code and its report, not the raw answers and not the key to the blind pages
 !/research/compare/

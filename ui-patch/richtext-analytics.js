@@ -10,7 +10,7 @@
   const OUT = {checked: ["ok", "✓ Done and checked"], done: ["ok", "✓ Done"], plain: ["dim", "Answered"], needs_you: ["warn", "! Needs you"], stopped: ["dim", "Stopped"], gave_up: ["warn", "! Gave up"], limit: ["bad", "✗ Step limit"], error: ["bad", "✗ Error"], running: ["wait", "… Running"]};
   const pill = (o) => { const p = OUT[o] || ["dim", o]; return `<span class="rt-int__pill rt-int__pill--${p[0]}">${E(p[1])}</span>`; };
   const STEP = {tool: "Tool", card: "Approval", check: "Check", task: "Helper task", plan: "Job plan", queue: "Wait for computer tool", step_wait: "Wait for Qwen"};
-  const PHASE = {tool: "Tool time", card: "Approval wait", queue: "Computer tool queue", check: "Verification"};
+  const PHASE = {tool: "Tool time", card: "Approval wait", queue: "Computer tool queue", check: "Verification", inference_queue: "Code inference queue"};
   let days = 7, data = null, open = "", timer = null;
   const panel = W.StrataSidebar.register({id: "analytics", icon: "📊", title: "Analytics", mount(el) {
     el.innerHTML = `<div class="rt-an">

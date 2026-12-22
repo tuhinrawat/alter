@@ -24,6 +24,7 @@ import uuid
 import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
 import code_compaction
+import code_lane
 import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
@@ -325,9 +326,11 @@ def handle(method, path, q, body):
             if s.running:                               # steering: read before its next step
                 if pics:
                     return 409, {"error": "Qwen is working: send the picture when it has finished, or press Stop first"}
+                code_lane.lane.focus(s.id)
                 e = s.add(kind="user", text=text, queued=True)
                 s.inbox.append((e["id"], text))
                 return 200, {"ok": True, "queued": True}
+            code_lane.lane.focus(s.id)
             s.running, s.stop = True, False
         threading.Thread(target=run, args=(s, text, pics), daemon=True).start()
         return 200, {"ok": True}
@@ -590,6 +593,7 @@ def clone(url, name):
 
 def stop(s):
     s.stop = True
+    code_lane.lane.wake()
     H.computer.cancel(f"code {s.id}")
     with lock:
         kids = [k for k in sessions.values() if k.parent == s.id and k.running]
@@ -1155,56 +1159,57 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
     last_push = 0
-    s.phase = "waiting for the GPU"
-    s.response = urllib.request.urlopen(req, timeout=900)
-    first = True
-    engine_input = None
-    try:
-        for raw in s.response:
-            if first:
-                s.phase, first = "answering", False
-            if s.stop:
-                break
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:") or line == "data: [DONE]":
-                continue
-            try:
-                d = json.loads(line[5:])
-            except ValueError:
-                continue
-            tokens = (d.get("usage") or {}).get("prompt_tokens")
-            if type(tokens) is int and tokens > 0:
-                engine_input = tokens
-            ch = (d.get("choices") or [{}])[0]
-            dl = ch.get("delta") or {}
-            answer = dl.get("content") or ""
-            thinking = dl.get("reasoning_content") or dl.get("reasoning") or ""
-            tool_calls = dl.get("tool_calls") or []
-            if after_tools is not None and (answer or thinking or tool_calls):
-                usage.event(s.mrid, "step_wait", "next_model", secs=time.perf_counter() - after_tools)
-                after_tools = None
-            text += answer
-            reasoning += thinking
-            for tc in tool_calls:
-                c = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": ""})
-                c["id"] = tc.get("id") or c["id"]
-                f = tc.get("function") or {}
-                c["name"] += f.get("name") or ""
-                c["args"] += f.get("arguments") or ""
-            finish = ch.get("finish_reason") or finish
-            if time.time() - last_push > 0.15:
-                s.upd(entry, text=text, reasoning=reasoning)
-                last_push = time.time()
-    finally:
+    with code_lane.slot(s, "model_turn"):
+        s.phase = "waiting for the GPU"
+        s.response = urllib.request.urlopen(req, timeout=900)
+        first = True
+        engine_input = None
         try:
-            s.response.close()
-        except Exception:      # noqa: BLE001
-            pass
-        s.response = None
-        s.context_budget = {**budget, "engine_input": engine_input}
-        if getattr(s, "mrid", ""):
-            usage.event(s.mrid, "context", "prompt", estimated_input=budget["input"], engine_input=engine_input,
-                        reply_reserve=budget["reply_reserve"], window=budget["window"], window_reported=budget["window_reported"])
+            for raw in s.response:
+                if first:
+                    s.phase, first = "answering", False
+                if s.stop:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:") or line == "data: [DONE]":
+                    continue
+                try:
+                    d = json.loads(line[5:])
+                except ValueError:
+                    continue
+                tokens = (d.get("usage") or {}).get("prompt_tokens")
+                if type(tokens) is int and tokens > 0:
+                    engine_input = tokens
+                ch = (d.get("choices") or [{}])[0]
+                dl = ch.get("delta") or {}
+                answer = dl.get("content") or ""
+                thinking = dl.get("reasoning_content") or dl.get("reasoning") or ""
+                tool_calls = dl.get("tool_calls") or []
+                if after_tools is not None and (answer or thinking or tool_calls):
+                    usage.event(s.mrid, "step_wait", "next_model", secs=time.perf_counter() - after_tools)
+                    after_tools = None
+                text += answer
+                reasoning += thinking
+                for tc in tool_calls:
+                    c = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": ""})
+                    c["id"] = tc.get("id") or c["id"]
+                    f = tc.get("function") or {}
+                    c["name"] += f.get("name") or ""
+                    c["args"] += f.get("arguments") or ""
+                finish = ch.get("finish_reason") or finish
+                if time.time() - last_push > 0.15:
+                    s.upd(entry, text=text, reasoning=reasoning)
+                    last_push = time.time()
+        finally:
+            try:
+                s.response.close()
+            except Exception:      # noqa: BLE001
+                pass
+            s.response = None
+            s.context_budget = {**budget, "engine_input": engine_input}
+            if getattr(s, "mrid", ""):
+                usage.event(s.mrid, "context", "prompt", estimated_input=budget["input"], engine_input=engine_input,
+                            reply_reserve=budget["reply_reserve"], window=budget["window"], window_reported=budget["window_reported"])
     s.upd(entry, text=text, reasoning=reasoning)
     return text, [calls[k] for k in sorted(calls)], finish
 
@@ -1265,7 +1270,7 @@ def legacy_handover(earlier, ctx):
          "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text.decode("utf-8", "ignore")}]
 
 
-def request_handover(model, messages, ctx, max_reply):
+def request_handover(s, model, messages, ctx, max_reply):
     budget = context_budget.estimate(messages, [], ctx, max_reply=max_reply)
     if budget["over_limit"]:
         return {}, 0
@@ -1273,7 +1278,7 @@ def request_handover(model, messages, ctx, max_reply):
             "max_tokens": budget["reply_reserve"]}
     request = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=900) as response:
+    with code_lane.slot(s, "compaction"), urllib.request.urlopen(request, timeout=900) as response:
         return json.loads(response.read())["choices"][0], budget["input"]
 
 
@@ -1297,12 +1302,12 @@ def compact(s, model, ctx):
     s.add(kind="note", text="This session is getting long: summarising the earlier part…")
     strategy, summary_input, summary = "legacy", 0, ""
     if bounded:
-        reply, summary_input = request_handover(model, code_compaction.handover(earlier, recorded), ctx, 1200)
+        reply, summary_input = request_handover(s, model, code_compaction.handover(earlier, recorded), ctx, 1200)
         if reply.get("finish_reason") != "length":
             summary = reply.get("message", {}).get("content") or ""
         strategy = "task-state" if summary.strip() else "legacy-fallback"
     if not summary.strip() and not s.stop:
-        reply, legacy_input = request_handover(model, legacy_handover(earlier, ctx), ctx, 3000)
+        reply, legacy_input = request_handover(s, model, legacy_handover(earlier, ctx), ctx, 3000)
         if not reply:
             return False
         summary_input += legacy_input
@@ -1411,6 +1416,8 @@ def run(s, user_text, pics=None):
                                 usage.event(rid, "compaction", compacted["strategy"], secs=time.perf_counter() - compact_started,
                                             before_input=before, after_input=budget["input"], summary_input=compacted["summary_input"],
                                             threshold=budget["summary_at"])
+                    except code_lane.Cancelled:
+                        break
                     except Exception as e:      # noqa: BLE001
                         s.add(kind="error", text=f"Could not summarise ({e}). Start a new session to go on.")
                         break
@@ -2274,9 +2281,12 @@ def against_request(s, task, start_change, start_entry, began):
             paths += [e.path for n, e in enumerate(d) if n < 400 and e.is_file() and e.stat().st_mtime >= began and not e.name.startswith(".")]
         files = askcheck.files_of(paths)
         answer = next((e.get("text", "") for e in reversed(s.entries) if e.get("kind") == "assistant" and (e.get("text") or "").strip()), "")
-        want = askcheck.needs(task)
-        wrong = askcheck.look(task, answer, files, want, steps="\n".join(f"{e.get('name')} {json.dumps(e.get('args'), ensure_ascii=False)[:160]}: {'done' if e.get('status') == 'done' else 'error'}" for e in tools[-30:]))
-        inputs = askcheck.tries(task) if any(re.search(r"\.(py|js|mjs|ts|tsx|go|rs|java|cs|rb|php)$", n, re.I) for n in files) else []
+        with code_lane.check_scope(s):
+            want = askcheck.needs(task)
+            wrong = askcheck.look(task, answer, files, want, steps="\n".join(f"{e.get('name')} {json.dumps(e.get('args'), ensure_ascii=False)[:160]}: {'done' if e.get('status') == 'done' else 'error'}" for e in tools[-30:]))
+            inputs = askcheck.tries(task) if any(re.search(r"\.(py|js|mjs|ts|tsx|go|rs|java|cs|rb|php)$", n, re.I) for n in files) else []
+    except code_lane.Cancelled:
+        return False
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:      # a check that fails never holds the work up
         H.log(f"check against the request: {e!r}")
         return False
@@ -2373,7 +2383,10 @@ def maybe_critic(s, rs, start_entry):
     rs["critic_at"] = len(tools)
     request = " ".join(e["text"] for e in s.entries[start_entry:] if e.get("kind") == "user" and e.get("text"))[:4000]
     try:
-        probs, direction = critic.look(request, critic.record(s.entries[start_entry:]))
+        with code_lane.check_scope(s):
+            probs, direction = critic.look(request, critic.record(s.entries[start_entry:]))
+    except code_lane.Cancelled:
+        return
     except (OSError, ValueError, KeyError, TypeError) as e:      # a look that fails never holds the work up
         H.log(f"critic: {e!r}")
         return
