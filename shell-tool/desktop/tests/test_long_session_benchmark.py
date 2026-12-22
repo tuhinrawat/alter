@@ -40,7 +40,7 @@ class LongSession(unittest.TestCase):
                         ("read_file", {"path": "policy.json"}),
                         ("write_file", {"path": "policy.json", "content": json.dumps(bench.EXPECTED)}),
                         ("run_command", {"command": bench.CHECK})]
-                answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_status": "unknown"})
+                answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_status": "UNKNOWN"})
                 stage = "final"
             else:
                 plan, answer, stage = [], "PACKET_RECORDED", last[:40]
@@ -67,6 +67,7 @@ class LongSession(unittest.TestCase):
             self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
             self.assertEqual(result["metrics"]["peak_engine_input"], 5000)
             self.assertIsNone(result["metrics"]["prefill_s"])
+            self.assertEqual(result["metrics"]["engine_log_status"], "log_not_found")
             self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.EXPECTED)
             self.assertEqual(host.commands, [{"stage": "baseline", "exit": 1}, {"stage": "fix", "exit": 0}])
             self.assertEqual(result["summaries"] > 0, window == 32768)
@@ -84,6 +85,9 @@ class LongSession(unittest.TestCase):
                     _, ok = agent.do_tool(s, name, args, "call")
                     self.assertFalse(ok, name)
                 self.assertEqual(host.denied, ["tool", "path", "pending_preview", "edit"])
+                self.assertEqual(host.denied_details[1], {"stage": "baseline", "reason": "path", "tool": "read_file",
+                                                          "path": "../outside.txt"})
+                self.assertEqual(host.denied_details[2]["command"], bench.PENDING)
                 self.assertEqual(host.commands, [])
                 self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.INITIAL)
 
@@ -103,15 +107,31 @@ class LongSession(unittest.TestCase):
                 self.assertEqual(body["max_tokens"], 1)
                 self.assertFalse(body["stream"])
 
-    def test_engine_metrics_do_not_attribute_extra_engine_calls(self):
-        rows = [{"e": "context", "estimated_input": 7000, "engine_input": 6500},
-                {"e": "end", "engine_scope": "estimated", "calls": 2,
-                 "read_s": 2.4, "read_tokens": 2000, "reused_tokens": 4500}]
-        self.assertIsNone(bench.engine_metrics(rows, 0)["prefill_s"])
-        measured = bench.engine_metrics(rows, 1)
-        self.assertEqual(measured["prefill_s"], 2.4)
-        self.assertEqual(measured["fresh_tokens"], 2000)
-        self.assertEqual(measured["reused_tokens"], 4500)
+    def test_engine_metrics_read_only_the_matched_run_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            agent = bench.load_agent(root)
+            log = root / "run.log"
+            line = "strata serve: prompt 3250 tokens = 2250 reused + 1000 read in 1200 ms, 5 generated in 70 ms\n"
+            log.write_text(line, encoding="utf-8")
+            work = root / "work"
+            work.mkdir()
+            with bench.fixture(agent, work, True, log):
+                start = agent.usage.mark()
+                with log.open("a", encoding="utf-8") as sink:
+                    sink.write(line * 2)
+                rows = [{"e": "context", "estimated_input": 7000, "engine_input": 6500}]
+                mismatched = bench.engine_metrics(rows, 0, agent.usage, start)
+                self.assertIsNone(mismatched["prefill_s"])
+                self.assertEqual(mismatched["engine_log_status"], "call_count_mismatch")
+                self.assertEqual((mismatched["engine_logged_calls"], mismatched["engine_expected_calls"]), (2, 1))
+                measured = bench.engine_metrics(rows, 1, agent.usage, start)
+                self.assertEqual(measured["prefill_s"], 2.4)
+                self.assertEqual(measured["fresh_tokens"], 2000)
+                self.assertEqual(measured["reused_tokens"], 4500)
+
+                log.write_text("", encoding="utf-8")
+                self.assertEqual(bench.engine_metrics(rows, 1, agent.usage, start)["engine_log_status"], "log_changed")
 
 
 if __name__ == "__main__":
