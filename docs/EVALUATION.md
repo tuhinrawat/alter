@@ -272,7 +272,7 @@ In the running app, reopen an existing Code session after restarting the Alter h
 
 ## M03 compaction benchmark on Windows
 
-Use the **256K** Switcher preset for your usual Qwen build. The compaction case adds the same archived text to both disposable session checkpoints. The next Code request crosses Alter's normal threshold of 183,500 estimated input tokens at a 262,144-token window. The fixture runs the real compaction and Code repair on Strata, then submits one short follow-up. The archive packets are seeded locally, so the model sees older history through the compaction request.
+Use the **256K** Switcher preset for your usual Qwen build. The `reorder-policy-compaction-v2` setup records a failing check without editing the policy. The fixture exposes file edits only in the repair turn. It adds the same archived text to both disposable session checkpoints. The next Code request crosses Alter's normal threshold of 183,500 estimated input tokens at a 262,144-token window. The fixture runs the real compaction and Code repair on Strata, then submits one short follow-up. The archive packets are seeded locally, so the model sees older history through the compaction request. Compare v2 reports from the same revision.
 
 From the Windows Alter checkout, with the 256K model loaded and idle, run:
 

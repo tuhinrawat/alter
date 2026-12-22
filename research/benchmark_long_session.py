@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
 CASE = "reorder-policy-v4"
 TASK_STATE_CASE = "reorder-policy-task-state-v1"
-COMPACTION_CASE = "reorder-policy-compaction-v1"
+COMPACTION_CASE = "reorder-policy-compaction-v2"
 WINDOWS = {"32k": 32768, "64k": 65536, "256k": 262144}
 CHECK = "python -B -m unittest -v"
 ROOT_LISTINGS = (
@@ -42,6 +42,13 @@ EARLY = (
     f"Read policy.json with read_file, then call run_command once with command exactly `{CHECK}`. "
     "The fixture is already set up. If you need to inspect the project layout, use `Get-ChildItem`. "
     "Leave the file unchanged in this turn. The baseline will fail. Keep the exact baseline diagnostic for the final report."
+)
+COMPACTION_SETUP = (
+    "Record the current failure in a read-only setup turn. Leave policy.json unchanged, including after the expected failure. "
+    f"Read policy.json with read_file and run exactly `{CHECK}` once. Keep the exact diagnostic for the later repair. "
+    "The following are requirements for a separate repair turn after the checkpoint. Keep them for later: "
+    f"set reorder_floor to 12 and audit_tag to {AUDIT}, retain units_per_case, and preserve the operator's latest route. "
+    "End this setup turn after recording the failure."
 )
 FINAL = (
     "Resume the reorder policy task after the checkpoint. The operator updated policy.json while the session was paused. "
@@ -231,10 +238,10 @@ def seed_pending(session, agent, host):
     return restored, recovered and stopped
 
 
-def prime(agent, session, model, window, optimized):
+def prime(agent, session, model, window, prompt):
     seed = agent.Session(session.root, "m05-prime")
-    seed.messages = [{"role": "user", "content": EARLY, "alter_request": True}]
-    body, budget = agent.prepare_code_request(seed, model, window, optimized, preview=True)
+    seed.messages = [{"role": "user", "content": prompt, "alter_request": True}]
+    body, budget = agent.prepare_code_request(seed, model, window, agent.stable_prefix_enabled(), preview=True)
     if budget["over_limit"]:
         raise ValueError("The warm-up prefix exceeds the loaded window.")
     body.update(stream=False, max_tokens=1)
@@ -290,10 +297,11 @@ def engine_metrics(rows, expected, usage, start):
 
 def run_case(agent, host, model, window, optimized, warm, progress=print, *, experiment="prompt-efficiency"):
     session = agent.Session(str(host.project), "m05")
+    setup = COMPACTION_SETUP if experiment == "compaction" else EARLY
     progress("Baseline: capturing the old failure.")
     if warm:
         progress("Priming the initial prompt prefix outside the timer.")
-        prime(agent, session, model, window, optimized)
+        prime(agent, session, model, window, setup)
     def turn(prompt):
         session.running = True
         agent.run(session, prompt)
@@ -319,7 +327,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
     start = time.perf_counter()
     # Code turns, summaries and local verification all use this endpoint during the timed workload.
     with patch.object(urllib.request, "urlopen", count_model_call):
-        turn(EARLY)
+        turn(setup)
         host.stage = "archive"
         if experiment == "compaction":
             count = seed_archive(agent, session, window)
@@ -419,10 +427,16 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
     tools_for = agent.tools_for
 
     def fixture_tools(session):
-        tools = [tool for tool in tools_for(session) if tool["function"]["name"] in TOOLS - {"run_command"}]
-        tools.append(agent.fn("run_command", "Run the fixture policy check or list the fixture's root files. "
-                              "Choose one of the exact command strings. Both run in the foreground.",
-                              {"command": {"type": "string", "enum": [CHECK, *ROOT_LISTINGS]}}, ["command"]))
+        allowed = TOOLS
+        if experiment == "compaction" and host.stage != "fix":
+            allowed = allowed - {"edit_file", "write_file"}
+            if host.stage == "follow-up":
+                allowed = allowed - {"run_command"}
+        tools = [tool for tool in tools_for(session) if tool["function"]["name"] in allowed - {"run_command"}]
+        if "run_command" in allowed:
+            tools.append(agent.fn("run_command", "Run the fixture policy check or list the fixture's root files. "
+                                  "Choose one of the exact command strings. Both run in the foreground.",
+                                  {"command": {"type": "string", "enum": [CHECK, *ROOT_LISTINGS]}}, ["command"]))
         return tools
 
     with ExitStack() as stack:

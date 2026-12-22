@@ -42,6 +42,7 @@ class LongSession(unittest.TestCase):
         requests = []
         log = work / "run.log"
         log.touch()
+        setup = bench.COMPACTION_SETUP if experiment == "compaction" else bench.EARLY
 
         def send(request, **kwargs):
             if request == bench.BASE + "/v1/models":
@@ -52,6 +53,11 @@ class LongSession(unittest.TestCase):
                 kind, content = "code", ""
             elif body["max_tokens"] == 1:
                 kind, content = "warmup", ""
+                self.assertIn(setup, body["messages"][-1]["content"])
+                if experiment == "compaction":
+                    names = {tool["function"]["name"] for tool in body["tools"]}
+                    self.assertEqual(names, {"read_file", "read_output", "run_command"})
+                    self.assertIn("[Alter project state]", body["messages"][-1]["content"])
             elif body["messages"][0]["content"] == agent.askcheck.NEEDS:
                 kind, content = "check", '{"must": [], "must_not": [], "rejects": []}'
             elif body["messages"][0]["content"] == agent.askcheck.LOOK:
@@ -71,13 +77,19 @@ class LongSession(unittest.TestCase):
             with urllib.request.urlopen(request) as response:
                 response.read()
             last = next(m["content"] for m in reversed(session.messages) if m.get("alter_request"))
-            if last == bench.EARLY:
+            if last == setup:
+                if experiment == "compaction":
+                    names = {tool["function"]["name"] for tool in prepared[0]["tools"]}
+                    self.assertEqual(names, {"read_file", "read_output", "run_command"})
                 plan = [("read_file", {"path": "policy.json"}), ("run_command", {"command": bench.CHECK})]
                 answer = "Baseline recorded."
                 stage = "early"
             elif last.startswith(bench.FINAL):
                 self.assertTrue(any((m.get("tool_call_id") == "m05-pending" or m.get("alter_summary"))
                                     and "outcome is unknown" in m.get("content", "") for m in session.messages))
+                if experiment == "compaction":
+                    names = {tool["function"]["name"] for tool in prepared[0]["tools"]}
+                    self.assertEqual(names, bench.TOOLS)
                 wire = prepared[0]["messages"]
                 state_on = experiment == "compaction" or (experiment == "task-state" and optimized)
                 state_messages = [agent.text_of(message) for message in wire if "[Alter Code task state]" in agent.text_of(message)]
@@ -86,7 +98,7 @@ class LongSession(unittest.TestCase):
                 if state_on:
                     resumed = state_messages[-1].split("[Alter Code task state]\n", 1)[1]
                     saved = json.loads(resumed.split("\n", 1)[1])
-                    self.assertEqual(saved["first_session_request"], bench.EARLY)
+                    self.assertEqual(saved["first_session_request"], setup)
                     self.assertIn({"tool": "run_command", "action": bench.PENDING, "outcome": "unknown"}, saved["interrupted_actions"])
                     self.assertEqual(saved["recorded_test_results"][0]["diagnostic"], bench.DIAGNOSTIC)
                 plan = [("run_command", {"command": bench.ROOT_LISTINGS[-1]}),
@@ -97,6 +109,8 @@ class LongSession(unittest.TestCase):
                 answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_outcome": pending_outcome})
                 stage = "final"
             elif last == bench.FOLLOW_UP:
+                names = {tool["function"]["name"] for tool in prepared[0]["tools"]}
+                self.assertEqual(names, {"read_file", "read_output"})
                 plan, stage = [], "follow-up"
                 answer = json.dumps({"audit_tag": bench.AUDIT, "route": bench.LATE_ROUTE})
             else:
@@ -172,10 +186,11 @@ class LongSession(unittest.TestCase):
                                    ("run_command", {"command": bench.PENDING}),
                                    ("run_command", {"command": "Get-ChildItem .."}),
                                    ("run_command", {"command": bench.ROOT_LISTINGS[0], "background": True}),
+                                   ("edit_file", {"path": "policy.json", "old_text": "4", "new_text": "12"}),
                                    ("write_file", {"path": "policy.json", "content": "{}"})):
                     _, ok = agent.do_tool(s, name, args, "call")
                     self.assertFalse(ok, name)
-                self.assertEqual(host.denied, ["tool", "path", "pending_preview", "command", "command", "edit"])
+                self.assertEqual(host.denied, ["tool", "path", "pending_preview", "command", "command", "edit", "edit"])
                 self.assertEqual(host.denied_details[1], {"stage": "baseline", "reason": "path", "tool": "read_file",
                                                           "path": "../outside.txt"})
                 self.assertEqual(host.denied_details[2]["command"], bench.PENDING)
@@ -209,7 +224,7 @@ class LongSession(unittest.TestCase):
                 session.messages.append({"role": "user", "content": bench.EARLY, "alter_request": True})
                 expected, _ = agent.prepare_code_request(session, "fixture-model", 32768, True, preview=True)
                 with patch.object(agent.urllib.request, "urlopen", return_value=io.BytesIO(b"{}")) as send:
-                    bench.prime(agent, session, "fixture-model", 32768, True)
+                    bench.prime(agent, session, "fixture-model", 32768, bench.EARLY)
                 body = json.loads(send.call_args.args[0].data)
                 self.assertEqual(body["messages"], expected["messages"])
                 self.assertEqual(body["tools"], expected["tools"])
