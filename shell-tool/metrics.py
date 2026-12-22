@@ -150,6 +150,17 @@ def record_memory(rid, hardware):
                 samples[count] = samples.get(count, 0) + 1
 
 
+def read_hardware(url):
+    """Read one bounded sample from Strata, or return an empty sample."""
+    try:
+        with urllib.request.urlopen(url, timeout=1) as response:
+            payload = json.loads(response.read(256_000))
+        hardware = payload.get("hardware") if isinstance(payload, dict) else None
+        return hardware if isinstance(hardware, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def watch_memory(rid, url):
     """Sample Strata hardware metrics off the Code request path."""
     if not rid:
@@ -160,13 +171,9 @@ def watch_memory(rid, url):
             with lock:
                 if rid not in active:
                     return
-            try:
-                with urllib.request.urlopen(url, timeout=1) as response:
-                    hardware = json.loads(response.read(256_000)).get("hardware")
-                if isinstance(hardware, dict):
-                    record_memory(rid, hardware)
-            except (OSError, ValueError, AttributeError):
-                pass
+            hardware = read_hardware(url)
+            if hardware:
+                record_memory(rid, hardware)
             time.sleep(2)
 
     threading.Thread(target=sample, daemon=True).start()
@@ -337,7 +344,7 @@ def timeline(x):
             "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "read_tokens", "reused_tokens", "written_tokens", "rereads", "reread_s", "engine_scope", "visual_calls")} if e else None,
             "phases": {k: round(v, 2) for k, v in stages.items()},
             "cost": round(sum(v.get("cost") or 0 for v in x["events"]), 4),
-            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified", "held")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"] if v["e"] != "context"][:200]}
+            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified", "held", "memory_wait_s")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"] if v["e"] != "context"][:200]}
 
 
 def summary(days=7):

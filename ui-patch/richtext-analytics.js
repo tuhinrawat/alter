@@ -9,7 +9,7 @@
   const when = (t) => new Date(t * 1000).toLocaleString(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
   const OUT = {checked: ["ok", "✓ Done and checked"], done: ["ok", "✓ Done"], plain: ["dim", "Answered"], needs_you: ["warn", "! Needs you"], stopped: ["dim", "Stopped"], gave_up: ["warn", "! Gave up"], limit: ["bad", "✗ Step limit"], error: ["bad", "✗ Error"], running: ["wait", "… Running"]};
   const pill = (o) => { const p = OUT[o] || ["dim", o]; return `<span class="rt-int__pill rt-int__pill--${p[0]}">${E(p[1])}</span>`; };
-  const STEP = {tool: "Tool", card: "Approval", check: "Check", task: "Helper task", plan: "Job plan", queue: "Wait for computer tool", step_wait: "Wait for Qwen"};
+  const STEP = {tool: "Tool", card: "Approval", check: "Check", task: "Helper task", plan: "Job plan", queue: "Wait for computer tool", inference_queue: "Code inference queue", step_wait: "Wait for Qwen"};
   const PHASE = {tool: "Tool time", card: "Approval wait", queue: "Computer tool queue", check: "Verification", inference_queue: "Code inference queue"};
   let days = 7, data = null, open = "", timer = null;
   const panel = W.StrataSidebar.register({id: "analytics", icon: "📊", title: "Analytics", mount(el) {
@@ -74,7 +74,7 @@
     return `<div class="rt-an__detail">${codeDetails ? `<div class="rt-f__note">${E(codeDetails)}</div>` : ""}${waits ? `<div class="rt-f__note">${E(waits)}</div>` : ""}${context ? `<div class="rt-f__note">${E(context)}</div>` : ""}${peaks ? `<div class="rt-f__note">Sampled system peaks during request · ${E(peaks)}</div>` : ""}${engine ? `<div class="rt-f__note">${E(engine)}</div>` : ""}${m?.visual_calls ? `<div class="rt-f__note">Computer vision calls: ${E(m.visual_calls)}</div>` : ""}${phase ? `<div class="rt-f__note">${E(phase)}</div>` : ""}
       <ol class="rt-an__steps">${r.steps.map((s) => { const bad = s.result && !["done"].includes(s.result) || s.ok === false || ["deny", "timeout"].includes(s.decision) || (s.found || 0) > 0;
         const what = s.e === "card" ? `${s.covered === "auto" ? "approved automatically" : s.covered ? "covered by the plan" : s.decision}${s.app ? " · " + s.app : ""}` : s.e === "check" ? `${s.name.replace("_", " ")}: ${s.found ? `found ${s.found} (${(s.kinds || []).join(", ").replace(/_/g, " ")})` : s.ok === false ? "not finished yet" : "nothing to correct"}`
-          : s.e === "task" ? `${s.name} · ${s.ok ? (s.verified ? "done, checked" : "done, not confirmed") : s.held ? "held back by the plan" : "not done"}` : s.e === "queue" ? s.name : s.e === "step_wait" ? "From tool completion to first model output" : `${s.result || (s.ok ? "ok" : "not ok")}`;
+          : s.e === "task" ? `${s.name} · ${s.ok ? (s.verified ? "done, checked" : "done, not confirmed") : s.held ? "held back by the plan" : "not done"}` : s.e === "queue" ? s.name : s.e === "inference_queue" ? `${s.lane || "Code"}${s.memory_wait_s ? ` · ${preciseSecs(s.memory_wait_s)} held for memory` : ""}` : s.e === "step_wait" ? "From tool completion to first model output" : `${s.result || (s.ok ? "ok" : "not ok")}`;
         return `<li class="${bad ? "rt-an__bad" : ""}"><small>+${E(secs(s.after))}</small> <b>${E(STEP[s.e] || s.e)}</b> ${E(s.e === "tool" ? s.name : "")} ${bad ? "⚠ " : ""}${E(what)}${s.secs != null ? ` <small>${E(s.e === "step_wait" ? preciseSecs(s.secs) : secs(s.secs))}</small>` : ""}</li>`; }).join("") || "<li>No steps recorded.</li>"}</ol></div>`;
   }
   function draw() {

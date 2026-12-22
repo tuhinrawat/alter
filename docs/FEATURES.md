@@ -42,6 +42,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Steering:** send a message while it works and it reads it at the next step. Stop any time.
 - **Background sessions:** several sessions per project; the Tasks panel shows them all.
 - **Code scheduling pilot.** The most recently submitted Code session gets priority at the next model-call boundary, and older queued work gets a turn. Tasks shows when a session is waiting for Qwen. [Windows scheduling benchmark](EVALUATION.md#p03-code-inference-scheduling-on-windows)
+- **Code memory guard pilot.** Background Code turns can wait for RAM or GPU memory to recover before getting a model slot. Tasks shows the memory reading behind the hold. [Windows memory guard benchmark](EVALUATION.md#p04-code-memory-backpressure-on-windows)
 - **Long sessions.** As the context fills, Alter uses the recorded task state and short excerpts to summarize older turns. It keeps the current request and its tool results available in full.
 - **Resuming Code work.** When you reopen a saved session and send a message, Alter gives the local model a short record of earlier requests, edits, test results, and actions whose outcomes are unknown. The Code session shows a note when it loads that record. Alter also includes this record after summarising older conversation context.
 - **Git panel:** status, diff, stage, commit and branch, from the sidebar.

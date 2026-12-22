@@ -309,3 +309,28 @@ python -I -B .\research\benchmark_code_scheduling.py --context 256k --pairs 2 --
 Check **Verified** for both rows. Then compare **Foreground first output s** and **Foreground queue s**, along with **Background queue s**. This is a controlled test of priority at a call boundary. It uses short prompts with the model loaded at 256K. An already-dispatched turn keeps its slot until it finishes.
 
 The host pilot is opt-in. To try it in the app, set `$env:ALTER_CODE_SCHEDULING = 'priority'` in PowerShell and run `.\sync.ps1 -Full` to restart the Switcher and host with that setting. Submit work in one Code session, switch to a second session, and send a new request. Open **Tasks** to see the active and queued sessions. Set `$env:ALTER_CODE_SCHEDULING = 'off'` and restart the same way to return to ordinary dispatch.
+
+## P04 Code memory backpressure on Windows
+
+The memory guard is an opt-in addition to P03 foreground priority. When a background Code turn is queued, Alter samples Strata's system RAM and GPU memory. The default pilot holds background admission at **90% RAM** or **97% VRAM** and releases the corresponding hold at **85% RAM** or **94% VRAM**. Separate thresholds prevent oscillation around a single boundary. Foreground Code turns remain eligible, and already-running model calls finish. A persistent hold remains visible in **Tasks** until memory recovers or the turn is stopped. Missing or stale readings fall back to the one-slot P03 policy.
+
+Keep the same Qwen build loaded at **256K** and let other model requests finish. Compare P03 priority with the guard off and on:
+
+```powershell
+git pull --ff-only origin main
+python .\research\evaluate_local.py --only code_scheduling --only metrics
+$report = Join-Path $env:TEMP ("alter-p04-" + [guid]::NewGuid().ToString("N") + ".json")
+python -I -B .\research\benchmark_code_scheduling.py --context 256k --pairs 2 --memory-test --output $report
+```
+
+The timing comparison simulates the memory-pressure signal and runs real Qwen Code requests. With the guard enabled, the foreground answer finishes before the simulated recovery releases the background turn. **Verified** covers both answers, dispatch order, and whether the hold was applied. Compare **Foreground first output s**, **Background memory wait s**, and the sampled peak RAM and VRAM. The peak columns use live Strata readings. Actual latency and memory relief under naturally high memory usage require an app workload that reaches the thresholds.
+
+To try the live policy in the app, set both variables and restart the Switcher and host:
+
+```powershell
+$env:ALTER_CODE_SCHEDULING = 'priority'
+$env:ALTER_CODE_MEMORY_GUARD = 'on'
+.\sync.ps1 -Full
+```
+
+Open **Tasks** to see the current hold reason. **Analytics** records time spent held for memory within each Code queue wait. Set `$env:ALTER_CODE_MEMORY_GUARD = 'off'` and restart the same way to return to P03 priority alone. The guard uses the selected model, context window, and vision settings.
