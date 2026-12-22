@@ -80,7 +80,8 @@ def code_evidence(key, data, model, window):
         metrics = data["metrics"]
         return {
             "verified": data["verified"] is True and validated_checks(data["policy_checks"]) and validated_checks(data["evidence"]),
-            "config": {"model": model, "window": window, "case": data["case"], "start": data["start"], "fast_mode": data["fast_mode"]},
+            "config": {"model": model, "window": window, "case": data["case"], "start": data["start"], "fast_mode": data["fast_mode"],
+                       **({"compact_verification": True} if data.get("compact_verification") else {})},
             "acceptance": checks, "metric_name": "Resume s", "measurement": metrics.get("resume_s"),
             "measurements": {field: metrics.get(field) for field in ("compaction_s", "follow_up_s", "peak_ram_bytes", "peak_vram_bytes")},
         }
@@ -115,7 +116,7 @@ def run_live_code(directory, context, model, timeout, revision):
         "memory_guard": ("benchmark_code_scheduling.py", "--pairs", "2", "--memory-test"),
     }
     env = {**os.environ, "ALTER_FAST": "0", "ALTER_CRITIC_EVERY": "0", "ALTER_CODE_SCHEDULING": "off",
-           "ALTER_CODE_MEMORY_GUARD": "off"}
+           "ALTER_CODE_MEMORY_GUARD": "off", "ALTER_CODE_COMPACT_VERIFICATION": "off"}
     for key, (script, *arguments) in commands.items():
         if loaded_model() != (model, window):
             yield status_line(key, "unverified", "The loaded model or context changed during the release check.")

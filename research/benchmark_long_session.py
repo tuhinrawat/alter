@@ -480,6 +480,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
     compacted = sum(e.get("text", "").startswith("Summarised the earlier part") for e in session.entries)
     return {"case": case, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
             "start": "warm" if warm else "cold", "fast_mode": agent.FAST, "elapsed_s": elapsed, "summaries": compacted,
+            "compact_verification": os.environ.get("ALTER_CODE_COMPACT_VERIFICATION") == "on",
             "verified": all(checks.values()) and all(evidence.values()), "policy_checks": checks, "evidence": evidence,
             "errors": errors, "denied_actions": host.denied, "denied_details": host.denied_details,
             "observed_policy": {key: data.get(key) for key in EXPECTED},
@@ -591,6 +592,8 @@ def compare(paths):
     for key in ("case", "model", "revision", "start", "fast_mode"):
         if len({r[key] for r in reports}) != 1:
             raise ValueError(f"Compare runs with the same {key}.")
+    if len({r.get("compact_verification", False) for r in reports}) != 1:
+        raise ValueError("Compare long-session runs with the same verification format.")
     groups = {}
     for r in reports:
         groups.setdefault((r["context"], r["variant"]), []).append(r)

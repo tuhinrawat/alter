@@ -15,6 +15,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "research"))
 import benchmark_long_session as bench
+import benchmark_code_verification as verification
 
 
 class LongSession(unittest.TestCase):
@@ -36,7 +37,14 @@ class LongSession(unittest.TestCase):
             agent = bench.load_agent(work)
             self.scripted_case(agent, work / "interrupted", 65536, False, pending_outcome="interrupted")
 
-    def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN", *, experiment="prompt-efficiency"):
+    def test_compact_review_runs_inside_the_256k_code_repair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            self.scripted_case(bench.load_agent(work), work / "compact", 262144, True, experiment="compaction",
+                               compact_verification=True)
+
+    def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN", *, experiment="prompt-efficiency",
+                      compact_verification=False):
         work.mkdir()
         turns = {}
         requests = []
@@ -62,13 +70,17 @@ class LongSession(unittest.TestCase):
                 kind, content = "check", '{"must": [], "must_not": [], "rejects": []}'
             elif body["messages"][0]["content"] == agent.askcheck.LOOK:
                 kind, content = "check", '{"checks": []}'
+            elif body["messages"][0]["content"] == agent.askcheck.LOOK_COMPACT:
+                kind = "compact_check"
+                content = json.dumps({"checks": [{"id": ident, "state": "met"} for ident, _ in agent.askcheck.ALWAYS]})
             else:
                 self.assertIn("handover notes", body["messages"][0]["content"])
                 kind, content = "summary", "The fixture checkpoint retains the original requirements."
                 if "outcome is unknown" in body["messages"][1]["content"]:
                     content += " The interrupted preview outcome is unknown."
             requests.append(kind)
-            read_ms, write_ms = {"code": (10, 20), "check": (30, 40), "summary": (50, 60), "warmup": (70, 80)}[kind]
+            read_ms, write_ms = {"code": (10, 20), "check": (30, 40), "compact_check": (30, 40),
+                                 "summary": (50, 60), "warmup": (70, 80)}[kind]
             with log.open("a", encoding="utf-8") as sink:
                 sink.write(f"strata serve: prompt 7 tokens = 3 reused + 4 read in {read_ms} ms, 1 generated in {write_ms} ms\n")
             return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
@@ -133,6 +145,7 @@ class LongSession(unittest.TestCase):
                 patch.object(agent, "stream", side_effect=stream), \
                 patch.object(agent.usage, "watch_memory"), \
                 patch.object(agent.critic, "EVERY", 0), \
+                patch.dict(os.environ, {"ALTER_CODE_COMPACT_VERIFICATION": "on" if compact_verification else "off"}), \
                 patch.object(agent.urllib.request, "urlopen", side_effect=send):
             result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None,
                                     experiment=experiment)
@@ -148,7 +161,9 @@ class LongSession(unittest.TestCase):
                 self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
             self.assertEqual(result["metrics"]["peak_engine_input"], 5000)
             self.assertEqual(requests.count("warmup"), 1)
-            self.assertEqual(requests.count("check"), 4)
+            self.assertEqual(requests.count("check"), 2 if compact_verification else 4)
+            self.assertEqual(requests.count("compact_check"), 2 if compact_verification else 0)
+            self.assertIs(result["compact_verification"], compact_verification)
             self.assertEqual(result["metrics"]["engine_expected_calls"], len(requests) - 1)
             self.assertEqual(result["metrics"]["engine_logged_calls"], len(requests) - 1)
             self.assertEqual(result["metrics"]["engine_log_status"], "matched")
@@ -298,6 +313,73 @@ class LongSession(unittest.TestCase):
                 self.assertTrue(bench.compare(paths))
         self.assertIn("| 32K | baseline | 0/1 | — |", output.getvalue())
         self.assertIn("| 32K | optimized | 1/2 | 12.00 | — | — | — | — | — | 4.00 | 2.0 |", output.getvalue())
+
+
+class VerificationPilot(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.agent = bench.load_agent(self.root)
+        self.verifier = self.agent.askcheck
+
+    def verdict(self, failed=()):
+        return {"checks": [
+            {"id": ident, "state": "not met", "why": "The requirement was missed."} if ident in failed
+            else {"id": ident, "state": "met"}
+            for ident, _ in [*verification.WANT["must"], *self.verifier.ALWAYS]
+        ]}
+
+    def test_incomplete_or_malformed_compact_output_falls_back(self):
+        full = self.verdict({"M2"})
+        clean = self.verdict()["checks"]
+        invalid = [
+            "not JSON",
+            json.dumps({"checks": clean}).replace('"state": "met"', '"state": "not met", "state": "met"', 1),
+            json.dumps({"checks": clean[:-1]}),
+            json.dumps({"checks": clean[:-1] + [clean[0]]}),
+            json.dumps({"checks": clean[:-1] + [{"id": clean[-1]["id"], "state": "approved"}]}),
+            json.dumps({"checks": clean[:-1] + [{"id": clean[-1]["id"], "state": "unsure"}]}),
+            json.dumps({"checks": [{**row, "state": "not met", "why": "A guess."} if row["id"] == "G1" else row for row in clean]}),
+        ]
+        policy, answer, _ = verification.CASES["missing_audit_value"]
+        for reply in invalid:
+            with self.subTest(reply=reply), patch.object(self.verifier.D, "chat",
+                                                        side_effect=[{"content": reply}, {"content": json.dumps(full)}]) as chat:
+                wrong = self.verifier.look(verification.REQUEST, answer, {"policy.json": json.dumps(policy)},
+                                           verification.WANT, compact=True)
+            self.assertTrue(wrong[0][0].startswith(verification.WANT["must"][1][1]))
+            first, second = [call.args[0] for call in chat.call_args_list]
+            self.assertEqual((first[0]["content"], second[0]["content"]), (self.verifier.LOOK_COMPACT, self.verifier.LOOK))
+            self.assertEqual(first[1], second[1])
+
+    def test_pair_quality_requires_finding_each_seeded_error_and_coverage(self):
+        log = self.root / "verification.engine.log"
+        log.touch()
+
+        def run_trial(case, mode, verdict):
+            def chat(*_args, **_kwargs):
+                with log.open("a", encoding="utf-8") as sink:
+                    write_ms = 10 if mode == "compact" else 30
+                    sink.write(f"strata serve: prompt 5 tokens = 0 reused + 5 read in 10 ms, 2 generated in {write_ms} ms\n")
+                return {"content": json.dumps(verdict)}
+
+            with patch.object(self.verifier.D, "chat", chat), \
+                    patch.object(self.agent.usage, "engine_log", return_value=str(log)):
+                return verification.trial(self.agent, 1, case, mode)
+
+        rows = [run_trial(case, mode, self.verdict(expected))
+                for case, (_, _, expected) in verification.CASES.items() for mode in verification.MODES]
+        report = verification.summarize(rows, 1)
+        self.assertTrue(report["quality_verified"])
+        self.assertTrue(report["engine_matched"])
+        self.assertEqual([r["median_generation_s"] for r in report["summary"]], [0.03, 0.01])
+        self.assertFalse(verification.summarize(rows[:-1], 1)["quality_verified"])
+        bad = run_trial("unsupported_preview_claim", "compact", self.verdict())
+        self.assertFalse(bad["verified"])
+        report = verification.summarize([*rows[:-1], bad], 1)
+        self.assertFalse(report["quality_verified"])
+        self.assertIsNone(report["compact_faster"])
+        incomplete = run_trial("correct_repair", "full", {"checks": []})
+        self.assertFalse(incomplete["verified"])
 
 
 if __name__ == "__main__":

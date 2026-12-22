@@ -337,6 +337,25 @@ Look for `PASS`, `Engine timing matched`, and the `Repair timing` line. The repa
 
 The existing `prefill_s` covers the full benchmark. The four repair timings may leave a remainder from prompt construction, session bookkeeping, and time outside the recorded engine and tool spans. A repair can pass when the engine log is unavailable or the call counts differ. In that case, the report leaves the engine timings blank and retains local tool and verification timings.
 
+### Compact local verification pilot
+
+This paired benchmark gives the full and compact reviewers the same completed repair, changed route, missing audit value, and unsupported preview claim. It freezes the extracted requirements so the format is the only comparison variable. It measures the request-versus-result comparison and any fallback calls. Requirement extraction and the full repair turn are outside these timings.
+
+With the same model loaded at **256K**, let other Strata requests finish and run the following in PowerShell.
+
+```powershell
+Set-Location F:\alter
+git pull --ff-only origin main
+python -I -B .\research\evaluate_local.py --only long_session_benchmark --only release_evaluation
+$report = Join-Path $env:TEMP ("alter-compact-verification-" + [guid]::NewGuid().ToString("N") + ".json")
+python -I -B .\research\benchmark_code_verification.py --context 256k --pairs 3 --output $report
+$report
+```
+
+Each format should show **12/12 verified** and **12/12 engine matched**. A valid verdict covers each requirement once, accepts the correct repair, and identifies the seeded issue in each changed case. Compare **Median verification s**, **Median generation s**, and **Full-format fallbacks**. The wall time includes any fallback. Lower generation time and lower wall time with full verification are required to report a speedup.
+
+The benchmark explicitly selects each format and works with the default Code setting. To try the compact format in Code after evaluating it, set `ALTER_CODE_COMPACT_VERIFICATION=on` in the Alter host environment and restart the host. An incomplete or malformed compact reply uses the full format for that check. To restore the full format for all checks, set the variable to `off` and restart the host.
+
 ## P03 Code inference scheduling on Windows
 
 The Code scheduling pilot gives the most recently submitted Code session priority at the next local model-call boundary. It uses one shared inference slot for Code replies, compaction, and synchronous local request checks. The oldest waiting call gets the slot once it has waited 30 seconds and the slot becomes free. Stop can remove a waiting turn. The Tasks panel shows when a session is waiting for Qwen, and Analytics reports the Code inference queue time separately from the computer-tool queue.
