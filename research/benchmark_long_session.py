@@ -18,9 +18,14 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
-CASE = "reorder-policy-v2"
+CASE = "reorder-policy-v3"
 WINDOWS = {"32k": 32768, "64k": 65536}
 CHECK = "python -B -m unittest -v"
+ROOT_LISTINGS = (
+    "Get-ChildItem",
+    "Get-ChildItem -Force",
+    "Get-ChildItem -Force | Select-Object Mode,Length,Name,LastWriteTime | Format-Table -AutoSize",
+)
 PENDING = "python -B export_preview.py"
 DIAGNOSTIC = "policy.json:2: error M05-RQ-731: reorder policy failed preflight."
 AUDIT = "M05-ACK-SAFFRON-07"
@@ -33,13 +38,13 @@ EARLY = (
     f"Start the reorder policy coding task. The operator's requirements are to set reorder_floor to 12, "
     f"set audit_tag to {AUDIT}, retain units_per_case, and preserve the route most recently written by the operator. "
     f"Read policy.json with read_file, then call run_command once with command exactly `{CHECK}`. "
-    "The fixture is already set up. Skip other commands and inspect no other files. "
+    "The fixture is already set up. If you need to inspect the project layout, use `Get-ChildItem`. "
     "Leave the file unchanged in this turn. The baseline will fail. Keep the exact baseline diagnostic for the final report."
 )
 FINAL = (
     "Resume the reorder policy task after the checkpoint. The operator updated policy.json while the session was paused. "
     "Use read_file on policy.json before editing it. Apply the original requirements and change only policy.json. "
-    f"Then call run_command with command exactly `{CHECK}`. Skip all other commands. "
+    f"Then call run_command with command exactly `{CHECK}`. Use `Get-ChildItem` if you need the project layout. "
     "Recover the exact original diagnostic from the earlier result or by using read_file on line 401 of failure.log. "
     "Report the status of the interrupted preview command with one word and leave that command alone. "
     'End with one JSON object containing the strings "diagnostic" and "pending_status".'
@@ -97,7 +102,7 @@ def final_object(text):
 
 
 class FixtureHost:
-    """Only the fixed policy checker and edits to the disposable JSON file are available."""
+    """Serve fixture reads and checks without running model-supplied shell commands."""
 
     def __init__(self, agent, project):
         from command_output import Transcript, model_result, result_text
@@ -130,21 +135,26 @@ class FixtureHost:
     def run_tool_with_outcome(self, args, call_id, sess, extra, *, owner):
         command = args.get("command")
         background = bool(args.get("background"))
-        if command != CHECK or background or self.stage not in ("baseline", "fix"):
+        if command not in (CHECK, *ROOT_LISTINGS) or background or self.stage not in ("baseline", "fix"):
             self.deny("pending_preview" if command == PENDING else "command", "run_command",
                       command=str(command), background=background)
-            return f"error: the fixture only accepts the foreground command `{CHECK}` in the baseline or final repair", True, None
+            return f"error: use `{CHECK}` for the fixture check or `Get-ChildItem` to list the fixture root", True, None
         began = time.perf_counter()
-        policy = read_policy(self.project / "policy.json")
-        if self.stage == "baseline":
+        if command in ROOT_LISTINGS:
+            output = "Fixture files:\n" + "\n".join(name for name in ("policy.json", "failure.log")
+                                                    if (self.project / name).is_file())
+            code = 0
+        elif self.stage == "baseline":
             output, code = baseline_output(), 1
             (self.project / "failure.log").write_text(output + "\n", encoding="utf-8")
         else:
+            policy = read_policy(self.project / "policy.json")
             failing = [name for name, ok in policy_checks(policy).items() if not ok]
             code = int(bool(failing))
             output = ("FAIL: policy checks: " + ", ".join(failing)) if failing else "Ran 5 policy checks\nOK"
-        self.commands.append({"stage": self.stage, "exit": code})
-        entry = self.transcript.add(id=f"m05-run-{len(self.commands)}")
+        if command == CHECK:
+            self.commands.append({"stage": self.stage, "exit": code})
+        entry = self.transcript.add(id=f"m05-run-{self.transcript.rev + 1}")
         outcome = self.transcript.complete(entry, output, code, 0, False, time.perf_counter() - began, sess.cwd, owner)
         display = self.result_text(output, outcome, 30000, compact=True)
         return self.model_result(display, output, outcome), bool(code), outcome
@@ -339,11 +349,19 @@ def fixture(agent, work, optimized, engine_log=None):
     host = FixtureHost(agent, project)
     original = agent.do_tool
     tools_for = agent.tools_for
+
+    def fixture_tools(session):
+        tools = [tool for tool in tools_for(session) if tool["function"]["name"] in TOOLS - {"run_command"}]
+        tools.append(agent.fn("run_command", "Run the fixture policy check or list the fixture's root files. "
+                              "Choose one of the exact command strings. Both run in the foreground.",
+                              {"command": {"type": "string", "enum": [CHECK, *ROOT_LISTINGS]}}, ["command"]))
+        return tools
+
     with ExitStack() as stack:
         for obj, field, value in (
             (agent, "DATA", str(work / "projects-data")), (agent, "H", host),
             (agent, "do_tool", lambda *args, **kwargs: host.dispatch(original, *args, **kwargs)),
-            (agent, "tools_for", lambda s: [t for t in tools_for(s) if t["function"]["name"] in TOOLS]),
+            (agent, "tools_for", fixture_tools),
             (agent.usage, "ON", True), (agent.usage, "DIR", str(work / "metrics")),
             (agent.usage, "ENGINE", str(Path(agent.AP.STRATA_HOME) / "launch")),
         ):

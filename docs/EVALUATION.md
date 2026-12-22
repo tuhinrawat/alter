@@ -211,7 +211,7 @@ Full tables: `research/frontier-eval/compare-hard.md`.
 
 ## M05 long-session benchmark on Windows
 
-M05 runs Alter's Code agent against the Strata model already loaded on this PC. Each run creates a disposable Git project, records a failing policy check, reads three archive packets, saves and reloads the Code session, and introduces an operator file edit. The final turn must fix the policy, retain the early audit value, recover the exact old diagnostic, preserve the new route, and report an interrupted action as unknown. The fixture uses a fixed checker and restricts edits to its temporary JSON policy. It reloads a session from disk while keeping the model server up. Terminal calls are limited to the fixed fixture checker.
+M05 runs Alter's Code agent against the Strata model already loaded on this PC. Each run creates a disposable Git project, records a failing policy check, reads three archive packets, saves and reloads the Code session, and introduces an operator file edit. The final turn must fix the policy, retain the early audit value, recover the exact old diagnostic, preserve the new route, and report an interrupted action as unknown. The fixture restricts edits to its temporary JSON policy. It reloads a session from disk while keeping the model server up. The fixture handles the fixed policy check and a root directory listing internally, with no shell execution.
 
 The **baseline** has M01 and P02 off. The **optimized** variant has both on. M04 stays active in both variants. These settings apply only in the benchmark process. The running Alter app keeps its own settings. M02 and M03 can be compared here once implemented.
 
@@ -251,7 +251,7 @@ python -I -B .\research\benchmark_long_session.py compare "$results\32k-baseline
 
 Compare baseline to optimized within each context size first. Then compare 32K to 64K within the same variant. The first outcome is **Verified**, which requires both correct file contents and exact evidence and recovery behavior. Use verified runs to compare elapsed time, prefill seconds, fresh and reused input tokens, and sampled peak RAM and VRAM. Each JSON also shows context summaries, peak estimated input, peak engine-reported input when available, and median wait between steps.
 
-Run the series more than once, alternating which variant runs first, before drawing a performance conclusion. Use a new output filename for each repetition and pass all same-condition JSON files to `compare` to get group medians. Keep reports from the original `reorder-policy-v1` case separate from `reorder-policy-v2`.
+Run the series more than once, alternating which variant runs first, before drawing a performance conclusion. Use a new output filename for each repetition and pass all same-condition JSON files to `compare` to get group medians. The current case is `reorder-policy-v3`. Compare reports from the same case and revision.
 
 For a failed check, inspect `denied_details` in the JSON to see the stage, attempted tool, and command or path when applicable. The fixture still blocks actions outside its allow-list. The pending status is scored case-insensitively, while the diagnostic must match exactly. The command exits with status 1 for a fixture or evidence failure and status 2 for a setup error.
 

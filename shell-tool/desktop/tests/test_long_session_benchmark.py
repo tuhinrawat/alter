@@ -47,6 +47,8 @@ class LongSession(unittest.TestCase):
             else:
                 self.assertTrue(body["messages"][0]["content"].startswith("You write handover notes"))
                 kind, content = "summary", "The fixture checkpoint retains the original requirements."
+                if "outcome is unknown" in body["messages"][1]["content"]:
+                    content += " The interrupted preview outcome is unknown."
             requests.append(kind)
             with log.open("a", encoding="utf-8") as sink:
                 sink.write("strata serve: prompt 7 tokens = 3 reused + 4 read in 10 ms, 1 generated in 10 ms\n")
@@ -62,9 +64,10 @@ class LongSession(unittest.TestCase):
                 answer = "Baseline recorded."
                 stage = "early"
             elif last.startswith(bench.FINAL):
-                self.assertTrue(any(m.get("tool_call_id") == "m05-pending" and "outcome is unknown" in m.get("content", "")
-                                    for m in session.messages))
-                plan = [("read_file", {"path": "failure.log", "offset": 401, "limit": 1}),
+                self.assertTrue(any((m.get("tool_call_id") == "m05-pending" or m.get("alter_summary"))
+                                    and "outcome is unknown" in m.get("content", "") for m in session.messages))
+                plan = [("run_command", {"command": bench.ROOT_LISTINGS[-1]}),
+                        ("read_file", {"path": "failure.log", "offset": 401, "limit": 1}),
                         ("read_file", {"path": "policy.json"}),
                         ("write_file", {"path": "policy.json", "content": json.dumps(bench.EXPECTED)}),
                         ("run_command", {"command": bench.CHECK})]
@@ -113,15 +116,35 @@ class LongSession(unittest.TestCase):
                 for name, args in (("use_browser", {"task": "blocked"}),
                                    ("read_file", {"path": "../outside.txt"}),
                                    ("run_command", {"command": bench.PENDING}),
+                                   ("run_command", {"command": "Get-ChildItem .."}),
+                                   ("run_command", {"command": bench.ROOT_LISTINGS[0], "background": True}),
                                    ("write_file", {"path": "policy.json", "content": "{}"})):
                     _, ok = agent.do_tool(s, name, args, "call")
                     self.assertFalse(ok, name)
-                self.assertEqual(host.denied, ["tool", "path", "pending_preview", "edit"])
+                self.assertEqual(host.denied, ["tool", "path", "pending_preview", "command", "command", "edit"])
                 self.assertEqual(host.denied_details[1], {"stage": "baseline", "reason": "path", "tool": "read_file",
                                                           "path": "../outside.txt"})
                 self.assertEqual(host.denied_details[2]["command"], bench.PENDING)
                 self.assertEqual(host.commands, [])
                 self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.INITIAL)
+
+    def test_fixture_listing_uses_no_shell_and_exposes_only_fixture_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            agent = bench.load_agent(root)
+            with bench.fixture(agent, root, True) as host:
+                (host.project / "failure.log").write_text("old failure", encoding="utf-8")
+                (host.project / "unrelated.txt").touch()
+                session = agent.Session(str(host.project), "case")
+                host.stage = "fix"
+                with patch.object(bench.subprocess, "Popen", side_effect=AssertionError("unexpected shell process")):
+                    for command in bench.ROOT_LISTINGS:
+                        text, ok = agent.do_tool(session, "run_command", {"command": command}, "list")
+                        self.assertTrue(ok, text)
+                        self.assertIn("policy.json\nfailure.log", text)
+                        self.assertNotIn("unrelated.txt", text)
+                self.assertEqual(host.denied, [])
+                self.assertEqual(host.commands, [])
 
     def test_warm_start_primes_the_actual_first_turn(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -136,6 +159,8 @@ class LongSession(unittest.TestCase):
                 body = json.loads(send.call_args.args[0].data)
                 self.assertEqual(body["messages"], expected["messages"])
                 self.assertEqual(body["tools"], expected["tools"])
+                command = next(t["function"] for t in body["tools"] if t["function"]["name"] == "run_command")
+                self.assertEqual(command["parameters"]["properties"]["command"]["enum"], [bench.CHECK, *bench.ROOT_LISTINGS])
                 self.assertEqual(body["max_tokens"], 1)
                 self.assertFalse(body["stream"])
 
