@@ -20,7 +20,7 @@ This report records Windows verification through the P06 repair timings at `2523
 | P04 · Code memory guard pilot | Holds queued background Code turns during RAM or VRAM pressure and releases them when memory recovers. | All four 256K runs verified under simulated pressure. With the guard enabled, foreground first output fell from 5.133 s to 0.507 s and the background turn resumed. | [`6d105af`](https://github.com/tuhinrawat/alter/commit/6d105af) |
 | P05 · Release benchmark | Runs regression fixtures and optional live Code workloads, saves evidence, and compares matched passing runs across revisions. | All 18 fixture groups and all three live Code workloads passed on Windows at 256K. | [`e5bfca9`](https://github.com/tuhinrawat/alter/commit/e5bfca9) |
 | P06 · Repair timings | Measures prefill, generation, tool execution, and local verification inside the repair turn. | The warm 256K repair passed and matched all 13 engine calls. Generation accounted for 82% of the non-compaction resume time. | [`252359e`](https://github.com/tuhinrawat/alter/commit/252359e) |
-| P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 Windows trials at 256K. Median verifier time fell from 3.862 s to 1.972 s on the frozen repairs. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
+| P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 fixed-input trials and 2/2 full repairs at 256K on Windows. Median verification time in the full repairs fell from 10.453 s to 6.199 s. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -214,6 +214,21 @@ The four unverified trials failed checklist coverage. Each returned the expected
 | Median generated tokens | 314.5 | 128.5 | 186 fewer (59.1%) |
 
 Both formats accepted the correct repair and caught the changed route, missing audit value, and unsupported preview claim in all three pairs. The comparison used fixed requirements and completed repairs. Requirement extraction, total repair time, and the effect on broader Code workloads remain unmeasured by this pilot. [Compact verification instructions](EVALUATION.md#compact-local-verification-pilot)
+
+### Compact verification in the full 256K repair benchmark
+
+The Windows comparison used revision `3f13402` with two warm optimized compaction pairs. The first pair ran with compact verification off then on, and the second reversed the order. All four runs used task-state compaction, passed the repair and follow-up checks, and matched the engine log. Each run made two verification model calls.
+
+| Pair | Compact verification | Verified | Matched engine calls | Resume | Compaction | Verification | Verification generation |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Off | Passed | 14 | 30.900 s | 7.770 s | 11.698 s | 10.175 s |
+| 1 | On | Passed | 12 | 22.110 s | 6.430 s | 6.298 s | 4.481 s |
+| 2 | On | Passed | 12 | 20.560 s | 5.130 s | 6.100 s | 4.470 s |
+| 2 | Off | Passed | 13 | 33.530 s | 11.560 s | 9.208 s | 7.731 s |
+
+Compact verification saved 5.400 s and 3.108 s across the two pairs. Median verification fell from 10.453 s to 6.199 s (40.7%), and median verification generation fell from 8.953 s to 4.476 s (50.0%). Median full resume fell from 32.215 s to 21.335 s (33.8%). Compaction was also shorter by a median of 3.885 s in these runs. After excluding compaction, median resume fell from 22.550 s to 15.555 s (31.0%). The two pairs establish an observed benefit for this workload. Broader Code workloads and the distribution of end-to-end gains remain unmeasured.
+
+To reproduce the comparison, run the warm optimized 256K compaction benchmark with `ALTER_CODE_COMPACT_VERIFICATION=off` and `on`, reversing the order for the second pair. Use separate JSON output files and compare `repair_verification_s`, `repair_verification_generation_s`, `resume_s`, and `compaction_s` after checking `verified`, `engine_log_matched`, and `compact_verification` in each report. [256K benchmark instructions](EVALUATION.md#p06-repair-timings-at-256k-on-windows)
 
 ## Reproduce the checks
 
