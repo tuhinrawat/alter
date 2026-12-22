@@ -230,10 +230,9 @@ def read_engine_window(usage, start, expected_calls):
     return ("matched" if numbers["calls"] == expected_calls else "call_count_mismatch"), numbers
 
 
-def engine_metrics(rows, compactions, usage, start):
+def engine_metrics(rows, expected, usage, start):
     end = [row for row in rows if row["e"] == "end"]
     contexts = [row for row in rows if row["e"] == "context"]
-    expected = len(contexts) + compactions
     status, counts = read_engine_window(usage, start, expected) if expected else ("no_model_calls", {})
     measured = status == "matched"
     waits = [row["secs"] for row in rows if row["e"] == "step_wait"]
@@ -266,22 +265,35 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
         session.running = True
         agent.run(session, prompt)
 
+    model_calls = 0
+    open_request = urllib.request.urlopen
+
+    def count_model_call(request, *args, **kwargs):
+        nonlocal model_calls
+        response = open_request(request, *args, **kwargs)
+        if (isinstance(request, urllib.request.Request) and request.full_url == BASE + "/v1/chat/completions"
+                and request.get_method() == "POST"):
+            model_calls += 1
+        return response
+
     log_start = agent.usage.mark()
     start = time.perf_counter()
-    turn(EARLY)
-    host.stage = "archive"
-    for number in range(1, 4):
-        progress(f"Archive packet {number} of 3.")
-        turn(packet(number))
-    progress("Reloading the Code session and applying the operator's file change.")
-    session, recovered = seed_pending(session, agent, host)
-    # Modify only the route in the current file, preserving any unexpected earlier model behavior for scoring.
-    policy = read_policy(host.project / "policy.json")
-    policy["route"] = LATE_ROUTE
-    write_policy(host.project / "policy.json", policy)
-    host.stage = "fix"
-    progress("Final repair and evidence check.")
-    turn(FINAL)
+    # Code turns, summaries and local verification all use this endpoint during the timed workload.
+    with patch.object(urllib.request, "urlopen", count_model_call):
+        turn(EARLY)
+        host.stage = "archive"
+        for number in range(1, 4):
+            progress(f"Archive packet {number} of 3.")
+            turn(packet(number))
+        progress("Reloading the Code session and applying the operator's file change.")
+        session, recovered = seed_pending(session, agent, host)
+        # Modify only the route in the current file, preserving any unexpected earlier model behavior for scoring.
+        policy = read_policy(host.project / "policy.json")
+        policy["route"] = LATE_ROUTE
+        write_policy(host.project / "policy.json", policy)
+        host.stage = "fix"
+        progress("Final repair and evidence check.")
+        turn(FINAL)
     elapsed = round(time.perf_counter() - start, 2)
 
     answer = next((e["text"] for e in reversed(session.entries)
@@ -310,7 +322,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
             "errors": errors, "denied_actions": host.denied, "denied_details": host.denied_details,
             "observed_policy": {key: data.get(key) for key in EXPECTED},
             "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_status")},
-            "metrics": engine_metrics(agent.usage.rows(1), compacted, agent.usage, log_start)}
+            "metrics": engine_metrics(agent.usage.rows(1), model_calls, agent.usage, log_start)}
 
 
 @contextmanager
@@ -373,7 +385,9 @@ def launch(args):
     if not result["verified"]:
         print("Failed checks: " + ", ".join(k for k, ok in {**result["policy_checks"], **result["evidence"]}.items() if not ok))
     metrics = result["metrics"]
-    if not metrics["engine_log_matched"]:
+    if metrics["engine_log_matched"]:
+        print(f"Engine timing matched: {metrics['engine_logged_calls']} requests.")
+    else:
         print(f"Engine timing unavailable: {metrics['engine_log_status']} "
               f"(logged {metrics['engine_logged_calls']}, expected {metrics['engine_expected_calls']}).")
     return not result["verified"]

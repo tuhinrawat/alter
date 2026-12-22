@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,8 +27,35 @@ class LongSession(unittest.TestCase):
     def scripted_case(self, agent, work, window, optimized):
         work.mkdir()
         turns = {}
-        summary = json.dumps({"choices": [{"message": {"content": "The fixture checkpoint retains the original requirements."}}]}).encode()
+        requests = []
+        log = work / "run.log"
+        log.touch()
+
+        def send(request, **kwargs):
+            if request == bench.BASE + "/v1/models":
+                return io.BytesIO(b'{"data": [{"id": "fixture-model"}]}')
+            self.assertEqual(request.full_url, bench.BASE + "/v1/chat/completions")
+            body = json.loads(request.data)
+            if body.get("stream"):
+                kind, content = "code", ""
+            elif body["max_tokens"] == 1:
+                kind, content = "warmup", ""
+            elif body["messages"][0]["content"] == agent.askcheck.NEEDS:
+                kind, content = "check", '{"must": [], "must_not": [], "rejects": []}'
+            elif body["messages"][0]["content"] == agent.askcheck.LOOK:
+                kind, content = "check", '{"checks": []}'
+            else:
+                self.assertTrue(body["messages"][0]["content"].startswith("You write handover notes"))
+                kind, content = "summary", "The fixture checkpoint retains the original requirements."
+            requests.append(kind)
+            with log.open("a", encoding="utf-8") as sink:
+                sink.write("strata serve: prompt 7 tokens = 3 reused + 4 read in 10 ms, 1 generated in 10 ms\n")
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
         def stream(session, model, entry, *, prepared, after_tools=None):
+            request = urllib.request.Request(bench.BASE + "/v1/chat/completions", data=json.dumps(prepared[0]).encode())
+            with urllib.request.urlopen(request) as response:
+                response.read()
             last = next(m["content"] for m in reversed(session.messages) if m.get("alter_request"))
             if last == bench.EARLY:
                 plan = [("read_file", {"path": "policy.json"}), ("run_command", {"command": bench.CHECK})]
@@ -56,18 +84,22 @@ class LongSession(unittest.TestCase):
             session.upd(entry, text=answer)
             return answer, [], "stop"
 
-        with bench.fixture(agent, work, optimized) as host, \
+        with bench.fixture(agent, work, optimized, log) as host, \
                 patch.object(agent, "model_info", return_value=("fixture-model", window)), \
                 patch.object(agent, "stream", side_effect=stream), \
                 patch.object(agent.usage, "watch_memory"), \
-                patch.object(agent.usage, "mark", return_value=("", 0)), \
-                patch.object(agent.urllib.request, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(summary)):
-            result = bench.run_case(agent, host, "fixture-model", window, optimized, False, progress=lambda _: None)
+                patch.object(agent.critic, "EVERY", 0), \
+                patch.object(agent.urllib.request, "urlopen", side_effect=send):
+            result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None)
             self.assertTrue(result["verified"], result)
             self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
             self.assertEqual(result["metrics"]["peak_engine_input"], 5000)
-            self.assertIsNone(result["metrics"]["prefill_s"])
-            self.assertEqual(result["metrics"]["engine_log_status"], "log_not_found")
+            self.assertEqual(requests.count("warmup"), 1)
+            self.assertEqual(requests.count("check"), 4)
+            self.assertEqual(result["metrics"]["engine_expected_calls"], len(requests) - 1)
+            self.assertEqual(result["metrics"]["engine_logged_calls"], len(requests) - 1)
+            self.assertEqual(result["metrics"]["engine_log_status"], "matched")
+            self.assertEqual(result["metrics"]["fresh_tokens"], (len(requests) - 1) * 4)
             self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.EXPECTED)
             self.assertEqual(host.commands, [{"stage": "baseline", "exit": 1}, {"stage": "fix", "exit": 0}])
             self.assertEqual(result["summaries"] > 0, window == 32768)
@@ -121,17 +153,17 @@ class LongSession(unittest.TestCase):
                 with log.open("a", encoding="utf-8") as sink:
                     sink.write(line * 2)
                 rows = [{"e": "context", "estimated_input": 7000, "engine_input": 6500}]
-                mismatched = bench.engine_metrics(rows, 0, agent.usage, start)
+                mismatched = bench.engine_metrics(rows, 1, agent.usage, start)
                 self.assertIsNone(mismatched["prefill_s"])
                 self.assertEqual(mismatched["engine_log_status"], "call_count_mismatch")
                 self.assertEqual((mismatched["engine_logged_calls"], mismatched["engine_expected_calls"]), (2, 1))
-                measured = bench.engine_metrics(rows, 1, agent.usage, start)
+                measured = bench.engine_metrics(rows, 2, agent.usage, start)
                 self.assertEqual(measured["prefill_s"], 2.4)
                 self.assertEqual(measured["fresh_tokens"], 2000)
                 self.assertEqual(measured["reused_tokens"], 4500)
 
                 log.write_text("", encoding="utf-8")
-                self.assertEqual(bench.engine_metrics(rows, 1, agent.usage, start)["engine_log_status"], "log_changed")
+                self.assertEqual(bench.engine_metrics(rows, 2, agent.usage, start)["engine_log_status"], "log_changed")
 
 
 if __name__ == "__main__":
