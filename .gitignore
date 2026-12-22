@@ -49,6 +49,7 @@ __pycache__/
 # research: only the evaluation harnesses, tasks and reports
 /research/*
 !/research/evaluate_local.py
+!/research/evaluate_release.py
 !/research/benchmark_long_session.py
 !/research/benchmark_code_scheduling.py
 !/research/frontier-eval/

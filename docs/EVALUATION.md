@@ -2,6 +2,32 @@
 
 # Hard eval, cost savings, learning loop, and efficient frontier messages
 
+## P05 Windows release benchmark
+
+Run the same evaluation at two Alter revisions to compare verified outcomes and live Code timings. Use the same PC, Python version, Strata build, model, and context preset. In Switcher, load your usual model at **256K** and let other Alter requests finish before the live run. Run from the Windows checkout.
+
+```powershell
+Set-Location F:\alter
+git pull --ff-only origin main
+$baseline = Join-Path $env:TEMP ("alter-p05-baseline-" + [guid]::NewGuid().ToString("N"))
+python -I -B .\research\evaluate_release.py --output $baseline --live-code --context 256k
+Get-Content -LiteralPath (Join-Path $baseline 'release.md')
+$baseline
+```
+
+Save the printed baseline path. After pulling a candidate revision, reuse that path for the comparison. The output directory must be new for each run.
+
+```powershell
+git pull --ff-only origin main
+$candidate = Join-Path $env:TEMP ("alter-p05-candidate-" + [guid]::NewGuid().ToString("N"))
+python -I -B .\research\evaluate_release.py --output $candidate --baseline (Join-Path $baseline 'release.json') --live-code --context 256k
+Get-Content -LiteralPath (Join-Path $candidate 'release.md')
+```
+
+The **Regression fixtures** table covers Code, project and PC search, browser, Windows apps, research, design preview, and the frontier handoff with a stand-in provider. These are repeatable checks with expected outcomes. Omit `--live-code` for the fixture-only run. The **Live workloads** table shows whether the model passed compaction and repair, foreground priority, and the memory guard. Memory guard timings use real local inference and a simulated pressure signal. Live coverage for the other workflows remains unverified in this suite. The command makes no paid provider calls.
+
+Read pass status before comparing **Resume s**, **Foreground first output s**, or peak RAM and VRAM. The comparison calculates deltas for matched passing runs when both reports have samples. Peak columns use sampled system usage and may be blank. Keep `release.json` and the raw live reports if a run fails, times out, or is stopped. `release.json` includes acceptance outcomes and available diagnostics. A failed check or an explicitly requested live Code run without verified evidence returns a nonzero exit code.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

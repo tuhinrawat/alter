@@ -26,6 +26,7 @@ FIXTURES = {
         "Checks.test_a_check_never_breaks_the_edit",
     )),
     "project_search": ("test_codemap.py", ()),
+    "pc_file_search": ("test_files.py", ("Files.test_find",)),
     "terminal_results": ("test_command_output.py", ()),
     "tool_observations": ("test_tool_observations.py", ()),
     "prompt_prefix": ("test_prompt_prefix.py", ()),
@@ -34,6 +35,9 @@ FIXTURES = {
     "code_scheduling": ("test_code_scheduling.py", ()),
     "session_recovery": ("test_session_store.py", ()),
     "research_checks": ("test_askcheck.py", ("Claims",)),
+    "research_sources": ("test_gather.py", ("Gather.test_the_facts_come_back_in_a_table_and_as_proof",
+                                           "Gather.test_a_value_that_is_not_on_the_page_never_counts",
+                                           "Gather.test_many_pages_keep_their_own_facts")),
     "design_preview": ("test_pages.py", () if WINDOWS else (
         "PagesTest.test_make_show_and_change",
         "PagesTest.test_a_page_from_a_private_chat_gets_nothing_from_the_web",
@@ -43,8 +47,10 @@ FIXTURES = {
     )),
     "browser": ("test_web.py", ()),
     "windows_apps": ("test_computer.py", ()),
+    "frontier_handoff": ("test_frontier_handoff.py", ()),
+    "release_evaluation": ("test_release_evaluation.py", ()),
 }
-WINDOWS_ONLY = {"research_checks", "browser", "windows_apps"}
+WINDOWS_ONLY = {"pc_file_search", "research_checks", "research_sources", "browser", "windows_apps"}
 LIVE_WORKLOADS = {
     "coding_and_frontier": "research/frontier-eval/run_ab.py",
     "long_session": "research/benchmark_long_session.py",
