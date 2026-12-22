@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-Measured on Windows on 22 December 2026. This report covers the project navigation, recovery, terminal, and Code context changes through `1130e09`.
+This report covers Windows verification of project navigation, recovery, terminal, Code context, and long-session benchmarking changes through `ea401b8`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -13,6 +13,7 @@ Measured on Windows on 22 December 2026. This report covers the project navigati
 | M01 · Bounded tool output | Shorter model-facing file and terminal observations, with revision-checked source reads and exact transcript line retrieval. | The Windows fixture comparison passed. A live Code session reused the revision from a broad file read to retrieve and quote exactly line 120. | [`dc0d549`](https://github.com/tuhinrawat/alter/commit/dc0d549) |
 | P02 · Stable prompt prefixes | Changing Git state travels with conversation updates. Analytics measures the wait from tool completion to the next model output. | The Windows pilot met its median wait target in one paired run. Both request cards reported passing tests. | [`34af6e2`](https://github.com/tuhinrawat/alter/commit/34af6e2) |
 | M04 · Full-request context budget | Code estimates the complete request, reserves reply space, and shows estimated and engine-reported input side by side when available. Analytics can also show sampled memory peaks. | All seven Windows comparison checks passed. A live Code session displayed the full budget for a short prompt and again after a text attachment. | [`1926d15`](https://github.com/tuhinrawat/alter/commit/1926d15) |
+| M05 · Long-session benchmark | Repeatable Windows Code runs at 32K and 64K with correctness, engine timing, token reuse and sampled memory measurements. | All four warm-start runs verified and matched their engine logs. The optimized run finished 3.24 s sooner at 32K and 50.49 s sooner at 64K. | [`ea401b8`](https://github.com/tuhinrawat/alter/commit/ea401b8) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -76,18 +77,36 @@ The user sent `Reply only with M04_OK.` twice in the same Windows Code session w
 
 The estimate ran 18.8% high on the first turn and 20.9% high on the second. Free space fell as the request grew, and the reply reserve held. These two turns verify the live meter and text-attachment behavior. Image cost and over-budget rejection were covered by fixtures. Live memory peaks and a general estimate accuracy rate remain unmeasured.
 
+## M05 long-session results on Windows
+
+The `reorder-policy-v4` case used the same loaded model for all four warm-start runs. Baseline runs had M01 and P02 off. Optimized runs had both enabled. M04 was active in all runs. Each run fixed the policy, preserved the earlier audit value and the operator's latest route, recovered the exact old diagnostic, and reported the interrupted preview's outcome as unknown without retrying it. Engine log entries matched the completion requests in every run.
+
+| Context | Variant | Verified | Elapsed | Prefill | New input tokens | Reused input tokens | Peak RAM | Peak VRAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32K | Baseline | 1/1 | 126.66 s | 33.52 s | 82,362 | 38,266 | 41.93 GiB | 11.30 GiB |
+| 32K | Optimized | 1/1 | 123.42 s | 30.51 s | 72,646 | 67,493 | 44.05 GiB | 10.94 GiB |
+| 64K | Baseline | 1/1 | 113.43 s | 35.92 s | 86,803 | 233,482 | 44.00 GiB | 11.07 GiB |
+| 64K | Optimized | 1/1 | 62.94 s | 20.69 s | 42,384 | 198,861 | 45.17 GiB | 10.57 GiB |
+
+- **32K.** The run finished 3.24 s sooner, a 2.6% reduction. Prefill time fell 9.0% and new input tokens fell 11.8%. The share of input tokens reused rose from 31.7% to 48.2%. Sampled peak RAM rose 2.12 GiB and peak VRAM fell 0.36 GiB.
+- **64K.** The run finished 50.49 s sooner, a 44.5% reduction. Prefill time fell 42.4% and new input tokens fell 51.2%. Total input across requests fell 24.7%, and the share reused rose from 72.9% to 82.4%. Sampled peak RAM rose 1.17 GiB and peak VRAM fell 0.50 GiB.
+
+Each row represents one run, so the benchmark's displayed median is that run's elapsed time. The results measure M01 and P02 together on this workload. Repeated pairs with alternating run order would show how stable the time and memory differences are.
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
 
 ```powershell
-python .\research\evaluate_local.py --only project_search --only session_recovery --only terminal_results --only tool_observations --only prompt_prefix --only context_budget --only metrics
+python .\research\evaluate_local.py --only project_search --only session_recovery --only terminal_results --only tool_observations --only prompt_prefix --only context_budget --only metrics --only long_session_benchmark
 python -I -B .\shell-tool\desktop\tests\test_tool_observations.py --compare
 python -I -B .\shell-tool\desktop\tests\test_context_budget.py --compare
 ```
 
 For a live P02 rerun, use fresh copies of the same test project, the same model, context preset, warm-up and approval settings. Keep `ALTER_TOOL_OBSERVATIONS=on`, toggle `ALTER_CODE_PROMPT_PREFIX` between `off` and `on`, and restart the host between settings. In Analytics, record median and p90 step waits, reused and new input tokens, active time and test results. Alternate the order across pairs to check for warm-up or run-order effects. [Evaluation guide](EVALUATION.md)
 
+For M05, use the same model build and the same benchmark revision for both variants at each context size. [M05 Windows benchmark instructions](EVALUATION.md#m05-long-session-benchmark-on-windows)
+
 ## Next validation milestone
 
-M05 adds repeatable long-session Code benchmarks to compare verified completion, exact evidence recovery, prompt processing, new and reused input tokens, and sampled memory. Establish matched 32K and 64K baselines where the model supports them before evaluating structured task state and compaction in M02 and M03.
+The verified M05 runs establish a first 32K and 64K reference for evaluating structured task state in M02 and compaction in M03.
