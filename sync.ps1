@@ -21,11 +21,12 @@ $STRATA = "F:\Strata"
 $WEB = Join-Path $env:LOCALAPPDATA "Strata\components\control\0.1.84\serve\web"
 
 # git writes its progress to stderr, which PowerShell turns into a terminating error under $ErrorActionPreference = Stop.
-function Git { param($repo, [parameter(ValueFromRemainingArguments = $true)]$args) & git -C $repo @args 2>$null }
+# Run it through cmd so stderr stays ordinary text.
+function G { param($repo, $rest) cmd /c "git -C `"$repo`" $rest 2>nul" }
 
 function Head($path) {
-    $h = Git $path rev-parse --short HEAD
-    $n = (Git $path status --porcelain | Measure-Object).Count
+    $h = (cmd /c "git -C `"$path`" rev-parse --short HEAD 2>nul")
+    $n = ((cmd /c "git -C `"$path`" status --porcelain 2>nul") | Measure-Object).Count
     "{0,-8} {1}  {2} changed" -f (Split-Path $path -Leaf), $h, $n
 }
 
@@ -43,8 +44,8 @@ if ($Status) {
 
 # 1. code
 Write-Host "== pulling ==" -ForegroundColor Cyan
-Git $ALTER pull --ff-only origin main
-Git $STRATA pull --ff-only origin main
+G $ALTER "pull --ff-only origin main"
+G $STRATA "pull --ff-only origin main"
 Head $ALTER; Head $STRATA
 
 # 2. page add-ons: the script says "updated files" even when it copied nothing, so check the bytes
