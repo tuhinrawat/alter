@@ -7,6 +7,7 @@
 !/install.ps1
 !/requirements-host.txt
 !/alter_paths.py
+!/sync.ps1
 !/docs/
 !/shell-tool/
 !/ui-patch/
