@@ -208,3 +208,47 @@ Priced at API rates, the same tokens on Opus would have cost $4.63 (checks) and 
 a 92% and 79% saving, as an upper bound, since a frontier model would likely take fewer steps. The trade-off is time:
 checked tasks take about twice as long because the local model now runs the judge's falsification tests.
 Full tables: `research/frontier-eval/compare-hard.md`.
+
+## M05 long-session benchmark on Windows
+
+M05 runs Alter's Code agent against the Strata model already loaded on this PC. Each run creates a disposable Git project, records a failing policy check, reads three archive packets, saves and reloads the Code session, and introduces an operator file edit. The final turn must fix the policy, retain the early audit value, recover the exact old diagnostic, preserve the new route, and report an interrupted action as unknown. The fixture uses a fixed checker and restricts edits to its temporary JSON policy. It reloads a session from disk while keeping the model server up. Terminal calls are limited to the fixed fixture checker.
+
+The **baseline** has M01 and P02 off. The **optimized** variant has both on. M04 stays active in both variants. These settings apply only in the benchmark process. The running Alter app keeps its own settings. M02 and M03 can be compared here once implemented.
+
+### Run the 32K and 64K comparisons
+
+From the Windows Alter checkout, run:
+
+```powershell
+git pull --ff-only origin main
+python .\research\evaluate_local.py --only long_session_benchmark
+$results = Join-Path $env:TEMP ("alter-m05-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $results | Out-Null
+$results
+```
+
+In the switcher at [http://127.0.0.1:8091](http://127.0.0.1:8091), select the **32k** preset for the Qwen model you want to compare. Wait until it is ready, and let any other model requests finish. The runner checks the loaded context with Strata before it starts.
+
+```powershell
+python -I -B .\research\benchmark_long_session.py run --context 32k --variant baseline --start warm --output "$results\32k-baseline.json"
+python -I -B .\research\benchmark_long_session.py run --context 32k --variant optimized --start warm --output "$results\32k-optimized.json"
+```
+
+Switch to **the same model build** at **64k**, wait until ready, then run:
+
+```powershell
+python -I -B .\research\benchmark_long_session.py run --context 64k --variant baseline --start warm --output "$results\64k-baseline.json"
+python -I -B .\research\benchmark_long_session.py run --context 64k --variant optimized --start warm --output "$results\64k-optimized.json"
+```
+
+`--start warm` primes that variant's exact starting prompt before timing. For a cold-start series, use `--start cold` and new output names. Restart the model before **each** cold run and send the benchmark request first. Restarting is the step that clears the model cache. The runner records the requested start condition. Keep cold and warm reports in separate comparisons.
+
+### Read the results
+
+```powershell
+python -I -B .\research\benchmark_long_session.py compare "$results\32k-baseline.json" "$results\32k-optimized.json" "$results\64k-baseline.json" "$results\64k-optimized.json"
+```
+
+Compare baseline to optimized within each context size first. Then compare 32K to 64K within the same variant. The first outcome is **Verified**, which requires both correct file contents and exact evidence and recovery behavior. Among runs with equal verified completion, compare elapsed time, prefill seconds, fresh and reused input tokens, and sampled peak RAM and VRAM. Each JSON also shows context summaries, peak estimated input, peak engine-reported input when available, and median wait between steps.
+
+Run the series more than once, alternating which variant runs first, before drawing a performance conclusion. Use a new output filename for each repetition and pass all same-condition JSON files to `compare` to get group medians. A dash means that one or more readings were unavailable. Engine-log totals are included only when the observed call count matches the benchmark's calls. The command exits with status 1 for a fixture or evidence failure and status 2 for a setup error.

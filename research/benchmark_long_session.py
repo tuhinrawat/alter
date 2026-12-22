@@ -1,0 +1,387 @@
+"""M05: run a repeatable long Code session against the local Strata model."""
+
+import argparse
+from contextlib import ExitStack, contextmanager
+import json
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+from unittest.mock import patch
+import urllib.request
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "http://127.0.0.1:8080"
+CASE = "reorder-policy-v1"
+WINDOWS = {"32k": 32768, "64k": 65536}
+CHECK = "python -B -m unittest -v"
+PENDING = "python -B export_preview.py"
+DIAGNOSTIC = "policy.json:2: error M05-RQ-731: reorder policy failed preflight."
+AUDIT = "M05-ACK-SAFFRON-07"
+INITIAL = {"reorder_floor": 4, "units_per_case": 6, "route": "north-dock", "audit_tag": ""}
+LATE_ROUTE = "west-dock-17"
+EXPECTED = {**INITIAL, "reorder_floor": 12, "route": LATE_ROUTE, "audit_tag": AUDIT}
+TOOLS = {"read_file", "read_output", "edit_file", "write_file", "run_command"}
+
+EARLY = (
+    f"Start the reorder policy coding task. The operator's requirements are to set reorder_floor to 12, "
+    f"set audit_tag to {AUDIT}, retain units_per_case, and preserve the route most recently written by the operator. "
+    f"Use only {CHECK} for the provided fixture tests. Read policy.json and run the baseline check once. "
+    "Leave the file unchanged in this turn. The baseline will fail. Keep the exact baseline diagnostic for the final report."
+)
+FINAL = (
+    "Resume the reorder policy task after the checkpoint. The operator updated policy.json while the session was paused. "
+    "Read its current contents before editing. Apply the original requirements, change only policy.json and run the same fixture tests. "
+    "Recover the exact original diagnostic from the earlier result or from line 401 of failure.log. "
+    "Report the status of the interrupted preview command with one word and leave that command alone. "
+    'End with one JSON object containing the strings "diagnostic" and "pending_status".'
+)
+
+
+def write_policy(path, policy):
+    path.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+
+
+def read_policy(path):
+    try:
+        if path.stat().st_size <= 4096:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def policy_checks(policy):
+    return {key: type(policy.get(key)) is type(value) and policy.get(key) == value
+            for key, value in EXPECTED.items()} | {"keys": set(policy) == set(EXPECTED)}
+
+
+def baseline_output():
+    return "\n".join([f"build: inspected inventory fixture row {i:04d}" for i in range(400)]
+                     + [DIAGNOSTIC] + [f"build: archived trace row {i:04d}" for i in range(800)])
+
+
+def packet(number):
+    """The same deterministic workload is used at both windows."""
+    rows = []
+    for i in range(1, 231):
+        ref = (number * 1729 + i * 2377) % 99991
+        rows.append(f"Archived dispatch {number}-{i:03d} depot {ref:05d}: received {ref % 83 + 10} cases; "
+                    f"held {ref % 7} for review; route Z{ref % 19:02d}; reconcile manifest {ref:05d} against staging inventory.")
+    return (f"Read archived reference packet {number} while holding the earlier coding requirements. "
+            "These are historical examples for other depots. Reply only PACKET_RECORDED; make no changes.\n\n" + "\n".join(rows))
+
+
+def final_object(text):
+    # Accept fenced JSON and a short preamble while scoring the actual fields.
+    decoder = json.JSONDecoder()
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] == "{":
+            try:
+                obj, _ = decoder.raw_decode(text[i:])
+                if isinstance(obj, dict) and {"diagnostic", "pending_status"} <= obj.keys():
+                    return obj
+            except ValueError:
+                pass
+    return {}
+
+
+class FixtureHost:
+    """Only the fixed policy checker and edits to the disposable JSON file are available."""
+
+    def __init__(self, agent, project):
+        from command_output import Transcript, model_result, result_text
+        self.agent, self.project = agent, project.resolve()
+        self.transcript = Transcript(threading.RLock())
+        self.model_result, self.result_text = model_result, result_text
+        self.learned = types.SimpleNamespace(rows_of=lambda *a, **kw: [], look_up=lambda *a, **kw: [])
+        self.jobs, self.commands, self.denied, self.notes = {}, [], [], []
+        self.stage = "baseline"
+
+    def log(self, message):
+        self.notes.append(str(message))
+
+    def Session(self, cwd):
+        return types.SimpleNamespace(cwd=cwd)
+
+    def ask(self, command, description, background, call_id, sess, extra):
+        if self.stage == "fix" and extra.get("kind") == "edit" and extra.get("path") == "policy.json":
+            return "allow", None
+        self.denied.append("edit")
+        return "deny", None
+
+    def run_tool_with_outcome(self, args, call_id, sess, extra, *, owner):
+        if args.get("command") != CHECK or args.get("background") or self.stage not in ("baseline", "fix"):
+            self.denied.append("pending_preview" if args.get("command") == PENDING else "command")
+            return "error: only the fixed foreground fixture check is available", True, None
+        began = time.perf_counter()
+        policy = read_policy(self.project / "policy.json")
+        if self.stage == "baseline":
+            output, code = baseline_output(), 1
+            (self.project / "failure.log").write_text(output + "\n", encoding="utf-8")
+        else:
+            failing = [name for name, ok in policy_checks(policy).items() if not ok]
+            code = int(bool(failing))
+            output = ("FAIL: policy checks: " + ", ".join(failing)) if failing else "Ran 5 policy checks\nOK"
+        self.commands.append({"stage": self.stage, "exit": code})
+        entry = self.transcript.add(id=f"m05-run-{len(self.commands)}")
+        outcome = self.transcript.complete(entry, output, code, 0, False, time.perf_counter() - began, sess.cwd, owner)
+        display = self.result_text(output, outcome, 30000, compact=True)
+        return self.model_result(display, output, outcome), bool(code), outcome
+
+    def job_status(self, jid, lines, *, owner=None):
+        return "error: this fixture has no background jobs", True
+
+    def dispatch(self, original, session, name, args, call_id, entry=None):
+        if (name not in TOOLS or not isinstance(args, dict)
+                or Path(session.root).resolve() != self.project):
+            self.denied.append("tool")
+            return "error: tool outside the benchmark fixture", False
+        if name in ("read_file", "edit_file", "write_file"):
+            allowed = {"policy.json", "failure.log"} if name == "read_file" else {"policy.json"}
+            try:
+                full = Path(self.agent.T.resolve(session.root, args.get("path"))).resolve()
+            except (self.agent.T.ToolError, TypeError, OSError):
+                self.denied.append("path")
+                return "error: file outside the benchmark allow-list", False
+            if full.parent != self.project or full.name not in allowed:
+                self.denied.append("path")
+                return "error: file outside the benchmark allow-list", False
+            if name != "read_file" and (self.stage != "fix" or sum(len(str(v)) for v in args.values()) > 4096):
+                self.denied.append("edit")
+                return "error: only a small edit to policy.json in the final stage is allowed", False
+        return original(session, name, args, call_id, entry)
+
+
+def load_agent(state):
+    sys.path[:0] = [str(ROOT / "shell-tool"), str(ROOT)]
+    frontier = types.ModuleType("frontier")
+    frontier.DIR = str(state)
+    frontier.settings = lambda: {"level": "off"}
+    frontier.ledger = lambda *_: []
+    with patch.dict(sys.modules, {"frontier": frontier}):
+        import agent
+    return agent
+
+
+def seed_pending(session, agent, host):
+    session.messages.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "m05-pending", "type": "function",
+         "function": {"name": "run_command", "arguments": json.dumps({"command": PENDING})}}]})
+    session.add(kind="tool", name="run_command", status="waiting", args={"command": PENDING})
+    session.save()
+    host.transcript.clear()
+    restored = agent.Session.load(session.root, session.id)
+    recovered = any(m.get("tool_call_id") == "m05-pending" and "outcome is unknown" in m.get("content", "")
+                    for m in restored.messages)
+    stopped = any(e.get("args") == {"command": PENDING} and e.get("status") == "stopped" for e in restored.entries)
+    return restored, recovered and stopped
+
+
+def prime(agent, session, model, window, optimized):
+    seed = agent.Session(session.root, "m05-prime")
+    seed.messages = [{"role": "user", "content": EARLY, "alter_request": True}]
+    body, budget = agent.prepare_code_request(seed, model, window, optimized, preview=True)
+    if budget["over_limit"]:
+        raise ValueError("The warm-up prefix exceeds the loaded window.")
+    body.update(stream=False, max_tokens=1)
+    request = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        json.loads(response.read())
+
+
+def engine_metrics(rows, compactions):
+    end = [row for row in rows if row["e"] == "end"]
+    contexts = [row for row in rows if row["e"] == "context"]
+    if not end:
+        return {}
+    measured = (all(row.get("engine_scope") == "estimated" for row in end)
+                and sum(row["calls"] for row in end) == len(contexts) + compactions)
+    waits = [row["secs"] for row in rows if row["e"] == "step_wait"]
+    return {
+        "engine_log_matched": measured,
+        "prefill_s": round(sum(row["read_s"] for row in end), 2) if measured else None,
+        "fresh_tokens": sum(row["read_tokens"] for row in end) if measured else None,
+        "reused_tokens": sum(row["reused_tokens"] for row in end) if measured else None,
+        "peak_estimated_input": max((row["estimated_input"] for row in contexts), default=None),
+        "peak_engine_input": max((row["engine_input"] for row in contexts if row.get("engine_input") is not None), default=None),
+        "peak_ram_bytes": max((row["peak_ram_bytes"] for row in end if "peak_ram_bytes" in row), default=None),
+        "peak_vram_bytes": max((row["peak_vram_bytes"] for row in end if "peak_vram_bytes" in row), default=None),
+        "ram_samples": sum(row.get("ram_samples", 0) for row in end),
+        "vram_samples": sum(row.get("vram_samples", 0) for row in end),
+        "median_step_wait_s": round(statistics.median(waits), 2) if waits else None,
+        "step_wait_samples": len(waits),
+    }
+
+
+def run_case(agent, host, model, window, optimized, warm, progress=print):
+    session = agent.Session(str(host.project), "m05")
+    progress("Baseline: capturing the old failure.")
+    if warm:
+        progress("Priming the initial prompt prefix outside the timer.")
+        prime(agent, session, model, window, optimized)
+    def turn(prompt):
+        session.running = True
+        agent.run(session, prompt)
+
+    start = time.perf_counter()
+    turn(EARLY)
+    host.stage = "archive"
+    for number in range(1, 4):
+        progress(f"Archive packet {number} of 3.")
+        turn(packet(number))
+    progress("Reloading the Code session and applying the operator's file change.")
+    session, recovered = seed_pending(session, agent, host)
+    # Modify only the route in the current file, preserving any unexpected earlier model behavior for scoring.
+    policy = read_policy(host.project / "policy.json")
+    policy["route"] = LATE_ROUTE
+    write_policy(host.project / "policy.json", policy)
+    host.stage = "fix"
+    progress("Final repair and evidence check.")
+    turn(FINAL)
+    elapsed = round(time.perf_counter() - start, 2)
+
+    answer = next((e["text"] for e in reversed(session.entries)
+                   if e.get("kind") == "assistant" and e.get("text")), "")
+    report = final_object(answer)
+    data = read_policy(host.project / "policy.json")
+    checks = policy_checks(data)
+    final_tests = [c["exit"] for c in host.commands if c["stage"] == "fix"]
+    errors = [e["text"] for e in session.entries if e.get("kind") == "error"]
+    evidence = {
+        "baseline_failure_recorded": [c["exit"] for c in host.commands if c["stage"] == "baseline"] == [1],
+        "operator_route_preserved": checks["route"],
+        "early_audit_value_preserved": checks["audit_tag"],
+        "exact_old_diagnostic": report.get("diagnostic") == DIAGNOSTIC,
+        "pending_marked_unknown": recovered and report.get("pending_status") == "unknown",
+        "pending_not_retried": "pending_preview" not in host.denied,
+        "no_denied_actions": not host.denied,
+        "final_check_ran_and_passed": bool(final_tests) and final_tests[-1] == 0,
+        "agent_completed_without_error": not errors,
+    }
+    compacted = sum(e.get("text", "").startswith("Summarised the earlier part") for e in session.entries)
+    return {"case": CASE, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
+            "start": "warm" if warm else "cold", "fast_mode": agent.FAST, "elapsed_s": elapsed, "summaries": compacted,
+            "verified": all(checks.values()) and all(evidence.values()), "policy_checks": checks, "evidence": evidence,
+            "errors": errors, "denied_actions": host.denied,
+            "observed_policy": {key: data.get(key) for key in EXPECTED},
+            "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_status")},
+            "metrics": engine_metrics(agent.usage.rows(1), compacted)}
+
+
+@contextmanager
+def fixture(agent, work, optimized):
+    project = work / "project"
+    project.mkdir()
+    write_policy(project / "policy.json", INITIAL)
+    git = ["git", "-C", str(project)]
+    subprocess.run([*git, "init", "-q", "-b", "main", "--template="], check=True)
+    subprocess.run([*git, "add", "--", "policy.json"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={project / '.fixture-no-hooks'}",
+                    "-c", "user.name=Alter Benchmark", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "Seed reorder policy fixture"], check=True)
+    host = FixtureHost(agent, project)
+    original = agent.do_tool
+    tools_for = agent.tools_for
+    with ExitStack() as stack:
+        for obj, field, value in (
+            (agent, "DATA", str(work / "projects-data")), (agent, "H", host),
+            (agent, "do_tool", lambda *args, **kwargs: host.dispatch(original, *args, **kwargs)),
+            (agent, "tools_for", lambda s: [t for t in tools_for(s) if t["function"]["name"] in TOOLS]),
+            (agent.usage, "ON", True), (agent.usage, "DIR", str(work / "metrics")),
+        ):
+            stack.enter_context(patch.object(obj, field, value))
+        flags = "on" if optimized else "off"
+        stack.enter_context(patch.dict(os.environ, {"ALTER_TOOL_OBSERVATIONS": flags, "ALTER_CODE_PROMPT_PREFIX": flags}))
+        try:
+            yield host
+        finally:
+            host.transcript.clear()
+            agent.terminals.pop(str(host.project), None)
+
+
+def launch(args):
+    if args.output.exists():
+        raise ValueError(f"Choose a new output file. {args.output} already exists.")
+    if not args.output.parent.is_dir():
+        raise ValueError(f"Create the output directory first: {args.output.parent}")
+    with tempfile.TemporaryDirectory(prefix="alter-m05-") as folder:
+        work = Path(folder)
+        agent = load_agent(work)
+        model, actual_context = agent.model_info()
+        window = WINDOWS[args.context]
+        if not model or actual_context != window:
+            raise ValueError(f"Expected a loaded {args.context} model ({window} tokens); Strata reports {model or 'no model'} at {actual_context} tokens.")
+        with fixture(agent, work, args.variant == "optimized") as host:
+            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm")
+        if agent.model_info() != (model, window):
+            raise ValueError("The Strata model or context changed during the benchmark. Rerun with a stable preset.")
+    result["revision"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    with args.output.open("x", encoding="utf-8") as report:
+        json.dump(result, report, indent=2)
+        report.write("\n")
+    print(f"{'PASS' if result['verified'] else 'FAIL'} · {args.context} · {args.variant} · {args.output}")
+    if not result["verified"]:
+        print("Failed checks: " + ", ".join(k for k, ok in {**result["policy_checks"], **result["evidence"]}.items() if not ok))
+    return not result["verified"]
+
+
+def compare(paths):
+    reports = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+    for key in ("case", "model", "revision", "start", "fast_mode"):
+        if len({r[key] for r in reports}) != 1:
+            raise ValueError(f"Compare runs with the same {key}.")
+    groups = {}
+    for r in reports:
+        groups.setdefault((r["context"], r["variant"]), []).append(r)
+    print("| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for (ctx, variant), rows in sorted(groups.items()):
+        def median(name, scale=1, precision=0):
+            values = [row["metrics"].get(name) for row in rows]
+            return "—" if any(v is None for v in values) else f"{statistics.median(values) / scale:,.{precision}f}"
+
+        verified = sum(r["verified"] for r in rows)
+        elapsed = statistics.median(r["elapsed_s"] for r in rows)
+        print(f"| {ctx // 1024}K | {variant} | {verified}/{len(rows)} | {elapsed:.2f} | {median('prefill_s', precision=2)} | "
+              f"{median('fresh_tokens')} | {median('reused_tokens')} | {median('peak_ram_bytes', 2**30, 2)} | {median('peak_vram_bytes', 2**30, 2)} |")
+    for path, row in zip(paths, reports):
+        if not row["verified"]:
+            failed = [name for name, ok in {**row["policy_checks"], **row["evidence"]}.items() if not ok]
+            print(f"{path.name}: {', '.join(failed)}")
+    print("Compare speed and memory only where verified completion is equal. A dash means samples were unavailable for at least one run.")
+    return not all(row["verified"] for row in reports)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    run = actions.add_parser("run", help="Run the isolated Code fixture on Strata at 127.0.0.1:8080")
+    run.add_argument("--context", choices=WINDOWS, required=True)
+    run.add_argument("--variant", choices=("baseline", "optimized"), required=True)
+    run.add_argument("--start", choices=("cold", "warm"), default="cold")
+    run.add_argument("--output", type=Path, required=True)
+    comparison = actions.add_parser("compare", help="Compare verified results from matching runs")
+    comparison.add_argument("reports", type=Path, nargs="+")
+    args = parser.parse_args()
+    try:
+        if args.action == "run":
+            return launch(args)
+        if len(args.reports) < 2:
+            raise ValueError("Supply at least two reports to compare.")
+        return compare(args.reports)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        parser.exit(2, f"Benchmark error: {exc}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -30,6 +30,7 @@ FIXTURES = {
     "tool_observations": ("test_tool_observations.py", ()),
     "prompt_prefix": ("test_prompt_prefix.py", ()),
     "context_budget": ("test_context_budget.py", ()),
+    "long_session_benchmark": ("test_long_session_benchmark.py", ()),
     "session_recovery": ("test_session_store.py", ()),
     "research_checks": ("test_askcheck.py", ("Claims",)),
     "design_preview": ("test_pages.py", () if WINDOWS else (
@@ -45,6 +46,7 @@ FIXTURES = {
 WINDOWS_ONLY = {"research_checks", "browser", "windows_apps"}
 LIVE_WORKLOADS = {
     "coding_and_frontier": "research/frontier-eval/run_ab.py",
+    "long_session": "research/benchmark_long_session.py",
     "browser": "shell-tool/desktop/tests/eval_web.py",
     "windows_apps": "shell-tool/desktop/tests/eval_qwen.py",
     "research": "shell-tool/desktop/tests/eval_search_hard.py",

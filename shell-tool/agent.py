@@ -1966,7 +1966,8 @@ def run_changes(s, start):
         old = ""
         if not c["created"] and c.get("backup"):
             try:
-                old = open(c["backup"], encoding="utf-8").read()
+                with open(c["backup"], encoding="utf-8") as backup:
+                    old = backup.read()
             except OSError:
                 old = ""
         out[c["full"]] = (c["path"], old, c["created"])
@@ -2223,7 +2224,10 @@ def run_facts(s, start_change, start_entry):
     changed_lines = code_lines = 0
     for full, (path, old, created) in files.items():
         try:
-            new = open(full, encoding="utf-8").read() if os.path.exists(full) else ""
+            new = ""
+            if os.path.exists(full):
+                with open(full, encoding="utf-8") as source:
+                    new = source.read()
         except OSError:
             new = ""
         n = sum(1 for l in T.diff_text(path, old, new).splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
