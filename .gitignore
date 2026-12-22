@@ -45,8 +45,9 @@ __pycache__/
 /integrations/installed.json
 /integrations/skills/
 /integrations/data/
-# research: only the frontier evaluation harness, tasks and reports
+# research: only the evaluation harnesses, tasks and reports
 /research/*
+!/research/evaluate_local.py
 !/research/frontier-eval/
 # the comparison of Alter and Claude Code: its code and its report, not the raw answers and not the key to the blind pages
 !/research/compare/

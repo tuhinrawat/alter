@@ -23,6 +23,8 @@ import threading
 import time
 import urllib.request
 
+import metrics
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STRATA = "http://127.0.0.1:8080"
 MAX_STEPS = 200          # model turns in one task
@@ -95,6 +97,10 @@ def chat(messages, tools=None, max_tokens=2000, effort="low"):
     if tools:
         body["tools"] = tools
     req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    if metrics.request_id.get() and any(isinstance(m.get("content"), list)
+                                        and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+                                        for m in messages):
+        metrics.visual_call()
     with urllib.request.urlopen(req, timeout=300) as r:
         return json.loads(r.read())["choices"][0]["message"]
 

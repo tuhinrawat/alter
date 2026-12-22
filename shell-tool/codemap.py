@@ -5,9 +5,15 @@ Python is read with Python's own parser (exact, with arguments); JavaScript/Type
 line patterns, which find definitions well enough for a map. Nothing is installed. Files are parsed again only when they change.
 """
 import ast
+import hashlib
+import json
 import os
 import re
+import sqlite3
+import stat
+import sys
 import threading
+from contextlib import contextmanager
 
 import agent_tools as T
 
@@ -16,7 +22,10 @@ LANG = {".py": "py", ".pyw": "py", ".js": "js", ".jsx": "js", ".mjs": "js", ".cj
         ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hh": "c", ".swift": "java", ".scala": "java"}
 MAX_FILE = 1_500_000            # bigger files are generated or bundled: listed, not parsed
 MAX_FILES = 6000
-cache, lock = {}, threading.Lock()                     # full path -> (mtime, size, symbols)
+INDEX_FILE = None                                     # set by the running host; outside the projects it reads
+PARSER_VERSION = f"{sys.version_info.major}.{sys.version_info.minor}:".encode("ascii")
+cache, lock = {}, threading.Lock()                     # (full path, language) -> (file signature, symbols)
+inventories = {}                                      # successfully reconciled (database, root) -> file names
 
 # (regex, kind, group of the name, nested?) per language: a line that defines something
 PAT = {
@@ -107,19 +116,101 @@ def _patterns(text, lang):
     return out
 
 
-def symbols(full):
+class SymbolIndex:
+    """Optional cache of parsed definitions, scoped to one checkout or worktree."""
+    def __init__(self, root, filename):
+        self.root = os.path.normcase(os.path.realpath(root))
+        self.filename = filename
+        self.db, self.pending, self.removed, self.inventory = None, [], [], None
+
+    def connect(self):
+        if self.db is None and self.filename:
+            try:
+                self.db = sqlite3.connect(self.filename, timeout=.05)
+                self.db.execute("CREATE TABLE IF NOT EXISTS symbols (root TEXT, path TEXT, digest TEXT, definitions TEXT, PRIMARY KEY(root, path))")
+            except (OSError, sqlite3.Error):
+                self.close()
+                self.filename = None
+        return self.db is not None
+
+    def reconcile(self, names):
+        """Remove deleted or renamed entries after a complete scan of this root."""
+        if not self.filename:
+            return
+        with lock:
+            if inventories.get((self.filename, self.root)) == names:
+                return
+        if not self.connect():
+            return
+        try:
+            rows = self.db.execute("SELECT path FROM symbols WHERE root=?", (self.root,))
+            self.removed = [(self.root, path) for (path,) in rows if path not in names]
+            self.inventory = names
+        except sqlite3.Error:
+            pass
+
+    def lookup(self, path, digest):
+        if not self.connect():
+            return None
+        try:
+            row = self.db.execute("SELECT definitions FROM symbols WHERE root=? AND path=? AND digest=?",
+                                  (self.root, path, digest)).fetchone()
+            if row is None:
+                return None
+            items = json.loads(row[0])
+            if isinstance(items, list) and all(isinstance(s, list) and len(s) == 5 and isinstance(s[0], int)
+                                              and isinstance(s[1], int) and all(isinstance(v, str) for v in s[2:])
+                                              and (s[2] != "lines" or re.fullmatch(r"[0-9]{1,8}", s[3])) for s in items):
+                return items
+        except (ValueError, sqlite3.Error):
+            pass
+        return None
+
+    def save(self, path, digest, definitions):
+        if self.db is not None:
+            self.pending.append((self.root, path, digest, json.dumps(definitions)))
+
+    def close(self):
+        if self.db is None:
+            return
+        try:
+            if self.pending or self.removed:
+                with self.db:
+                    if self.removed:
+                        self.db.executemany("DELETE FROM symbols WHERE root=? AND path=?", self.removed)
+                    if self.pending:
+                        self.db.executemany("INSERT OR REPLACE INTO symbols VALUES (?, ?, ?, ?)", self.pending)
+            if self.inventory is not None:
+                with lock:
+                    inventories[(self.filename, self.root)] = self.inventory
+                    if len(inventories) > 32:
+                        inventories.pop(next(iter(inventories)))
+        except sqlite3.Error:
+            pass
+        finally:
+            self.db.close()
+            self.db = None
+
+
+def file_signature(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def symbols(full, index=None, path=None, st=None):
     """The definitions in one file, from the cache while it is unchanged. -> [(line, depth, kind, name, sig)] or None (not code)."""
-    lang = LANG.get(os.path.splitext(full)[1].lower())
+    lang = LANG.get(os.path.splitext(path or full)[1].lower())
     if not lang:
         return None
     try:
-        st = os.stat(full)
+        st = st or os.stat(full)
     except OSError:
         return None
+    signature = file_signature(st)
+    key = full, lang
     with lock:
-        c = cache.get(full)
-        if c and c[0] == st.st_mtime and c[1] == st.st_size:
-            return c[2]
+        c = cache.get(key)
+        if c and c[0] == signature:
+            return c[1]
     if st.st_size > MAX_FILE:
         syms = []
     else:
@@ -127,21 +218,31 @@ def symbols(full):
             text, _ = T.read_text(full)
         except (T.ToolError, OSError):
             return None
-        syms = (_python(text) if lang == "py" else None)
+        syms = None
+        if index is not None and index.filename:
+            digest = hashlib.sha256(PARSER_VERSION + text.encode("utf-8")).hexdigest()
+            syms = index.lookup(path, digest)
         if syms is None:
-            syms = _patterns(text, "js" if lang == "py" else lang) if lang != "py" else []
-        syms.append((0, -1, "lines", str(text.count("\n") + 1), ""))
+            syms = (_python(text) or []) if lang == "py" else _patterns(text, lang)
+            syms.append((0, -1, "lines", str(text.count("\n") + 1), ""))
+            if index is not None and index.db is not None:
+                index.save(path, digest, syms)
     with lock:
-        cache[full] = (st.st_mtime, st.st_size, syms)
+        cache[key] = (signature, syms)
     return syms
 
 
-def files(root, path="."):
+def files(root, path=".", onerror=None):
     base = T.resolve(root, path)
     if os.path.isfile(base):
         return [base]
     out = []
-    for d, dirs, names in os.walk(base):
+    for d, dirs, names in os.walk(base, onerror=onerror):
+        try:
+            T.resolve(root, d)
+        except T.ToolError:
+            dirs.clear()
+            continue
         dirs[:] = sorted(x for x in dirs if x not in T.SKIP_DIRS and not x.startswith(".") and x not in ("dist", "build", "out", "vendor", "third_party", "pylib", "__pycache__", "venv", ".venv", "env"))
         for n in sorted(names):
             if os.path.splitext(n)[1].lower() in LANG and not n.endswith((".min.js", ".bundle.js", ".d.ts")):
@@ -151,17 +252,47 @@ def files(root, path="."):
     return out
 
 
+@contextmanager
+def indexed_files(root, path="."):
+    """Discover live paths, recheck project boundaries, and cache only parsed definitions."""
+    root = os.path.realpath(root)
+    index = SymbolIndex(root, INDEX_FILE)
+
+    def scan():
+        errors = []
+        found = files(root, path, onerror=errors.append)
+        if index.filename and not errors and len(found) < MAX_FILES and T.resolve(root, path) == root:
+            index.reconcile({os.path.relpath(full, root).replace("\\", "/") for full in found})
+        for full in found:
+            try:
+                st = os.lstat(full)
+                if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    safe = T.resolve(root, full)
+                    st = os.stat(safe)
+                else:
+                    safe = full
+            except (OSError, T.ToolError):
+                continue
+            if stat.S_ISREG(st.st_mode):
+                name = os.path.relpath(full, root).replace("\\", "/")
+                yield name, symbols(safe, index, name, st) or []
+
+    try:
+        yield scan()
+    finally:
+        index.close()
+
+
 def code_map(root, path=".", room=24000):
     """The map: per code file its classes, functions and methods with their line numbers. Too big for the room: methods are left out
     first, then the smallest files' contents; it says how to see the rest."""
-    fs = files(root, path)
-    if not fs:
-        return "(no code files here)"
     per = []
-    for f in fs:
-        syms = symbols(f) or []
-        lines = next((int(s[3]) for s in syms if s[2] == "lines"), 0)
-        per.append((T.rel(root, f), lines, [s for s in syms if s[2] != "lines"]))
+    with indexed_files(root, path) as fs:
+        for name, syms in fs:
+            lines = next((int(s[3]) for s in syms if s[2] == "lines"), 0)
+            per.append((name, lines, [s for s in syms if s[2] != "lines"]))
+    if not per:
+        return "(no code files here)"
 
     one = len(per) == 1                                  # constants only when a single file is asked for
 
@@ -194,22 +325,42 @@ def code_map(root, path=".", room=24000):
 
 
 def find_symbol(root, name, room=16000):
-    """Where a name is defined (from the map) and every line that uses it (a whole-word search)."""
+    """Definitions and uses, with exact qualified matches first when the map can identify them."""
     name = str(name or "").strip()
     if not re.fullmatch(r"[A-Za-z_$~][\w$:.~]*", name):
         raise T.ToolError("give a single name, such as a function, class or method name")
-    short = re.split(r"[.:]+", name)[-1]
-    defs = []
-    for f in files(root):
-        for ln, depth, kind, nm, sig in symbols(f) or []:
-            if nm == short and kind != "lines":
-                defs.append(f"{T.rel(root, f)}:{ln}  {kind} {nm}{sig}")
-    where = {d.split("  ", 1)[0] for d in defs}
+    parts = re.split(r"[.:]+", name)
+    short = parts[-1]
+    if not short:
+        raise T.ToolError("a qualified name must end with its symbol, such as Cart.total")
+    defs, where = [], set()
+    with indexed_files(root) as fs:
+        for path, syms in fs:
+            module = os.path.splitext(path)[0].split("/")
+            if module[-1] == "__init__":
+                module.pop()
+            owners = []
+            for ln, depth, kind, nm, sig in syms:
+                if kind == "lines":
+                    continue
+                while owners and owners[-1][0] >= depth:
+                    owners.pop()
+                if nm == short:
+                    qualified = [*module, *(owner for _, owner in owners), nm]
+                    location = f"{path}:{ln}"
+                    defs.append((qualified[-len(parts):] == parts, f"{location}  {kind} {nm}{sig}"))
+                    where.add(location)
+                if kind in ("class", "impl"):
+                    owners.append((depth, nm))
+    defs.sort(key=lambda d: not d[0])
     hits = T.search(root, rf"\b{re.escape(short)}\b", ".", None, max_hits=400)
     uses = [h for h in hits.splitlines() if h and not h.startswith("[") and ":".join(h.split(":", 2)[:2]) not in where] if hits != "(no matches)" else []
+    if len(parts) > 1:
+        exact_use = re.compile(r"(?<![\w$])" + r"\s*(?:\.|::)\s*".join(map(re.escape, parts)) + r"(?![\w$])")
+        uses.sort(key=lambda u: not exact_use.search(u.split(":", 2)[-1]))
     calls = [u for u in uses if re.search(rf"\b{re.escape(short)}\s*\(", u.split(":", 2)[-1])]
     files_using = sorted({u.split(":", 1)[0] for u in uses})
-    out = [f"DEFINED ({len(defs)}):"] + (defs or ["  (no definition found in the project's code files: it may come from a library)"])
+    out = [f"DEFINED ({len(defs)}):"] + ([d for _, d in defs] or ["  (no definition found in the project's code files: it may come from a library)"])
     out += [f"\nUSED in {len(files_using)} file(s), {len(uses)} line(s){f', {len(calls)} of them calls' if calls else ''}:"] + uses
     text = "\n".join(out)
     if len(text) > room:

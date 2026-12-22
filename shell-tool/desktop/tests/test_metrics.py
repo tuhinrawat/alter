@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHELL = os.path.dirname(os.path.dirname(HERE))
@@ -72,6 +73,44 @@ class Recording(Base):
         self.assertEqual(sum(r["e"] == "end" for r in self.records()), 0)
         M.end(a, "done")
 
+    def test_overlapping_windows_are_not_double_counted(self):
+        first = M.begin("chat")
+        self.assertEqual(M.sole("chat"), first)
+        second = M.begin("chat")
+        self.assertEqual(M.sole("chat"), "")
+        self.engine((1200, 1000, 200, 300, 400, 4000))
+        M.end(second, "done")
+        self.assertEqual(M.sole("chat"), first)
+        M.end(first, "done")
+        ends = [r for r in self.records() if r["e"] == "end"]
+        self.assertEqual([(r["engine_scope"], r["calls"], r["read_tokens"]) for r in ends], [("shared", 0, 0)] * 2)
+        self.assertEqual(M.summary(1)["engine_shared"], 2)
+
+    def test_engine_window_stops_at_the_measured_offset(self):
+        mark = M.mark()
+        self.engine((1200, 1000, 200, 300, 400, 4000))
+        stop = os.path.getsize(self.log)
+        self.engine((40, 0, 40, 20, 8, 10))
+        self.assertEqual(M.engine_since(mark, stop)["calls"], 1)
+        self.assertEqual(M.engine_since(mark, stop)["reused_tokens"], 1000)
+
+    def test_task_scope_and_numeric_phases(self):
+        rid = M.begin("computer")
+        with M.attributed(rid):
+            M.visual_call()
+            with M.attributed(""):
+                M.visual_call()
+            self.assertEqual(M.request_id.get(), rid)
+        self.assertEqual(M.request_id.get(), "")
+        M.event(rid, "queue", "apps", secs=1.22)
+        M.event(rid, "card", "desktop", secs=3.14)
+        M.event(rid, "check", "request", secs=2.25)
+        M.end(rid, "checked")
+        record = M.timeline(M.requests(self.records())[rid])
+        self.assertEqual(record["phases"], {"queue": 1.22, "card": 3.14, "check": 2.25})
+        self.assertEqual(record["model"]["visual_calls"], 1)
+        self.assertEqual(record["model"]["engine_scope"], "unavailable")
+
     def test_result_of(self):
         self.assertEqual([M.result_of(t) for t in ("error: no such file", "PRIVATE. SAID TO BE DONE, but the check could not confirm it: x", "PRIVATE. NOT DONE.", "The person declined to run this command.", "Saved as report.docx", None)],
                          ["error", "unconfirmed", "not_done", "declined", "done", "done"])
@@ -87,7 +126,9 @@ class Recording(Base):
 
     def test_nothing_is_written_outside_the_host(self):
         M.ON = False
-        M.end(M.begin("chat"), "done")
+        with patch.object(M, "mark", side_effect=AssertionError("disabled metrics read the log")):
+            self.assertEqual(M.begin("chat"), "")
+        self.assertFalse(M.active)
         self.assertFalse(os.path.exists(M.DIR))
 
     def test_a_record_that_cannot_be_written_holds_nothing_up(self):

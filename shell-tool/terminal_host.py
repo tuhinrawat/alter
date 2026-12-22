@@ -266,18 +266,19 @@ denied = {}
 by_call = {}        # the MCP request's call id -> approval id
 
 
-def card_event(extra, decision, secs, covered=False):
+def card_event(extra, decision, secs, covered=False, rid=""):
     e = extra or {}
-    via = "code" if e.get("session") else "chat"
-    metrics.event(metrics.current(via), "card", e.get("kind", "command"), secs=secs, decision=decision, covered=covered, app=e.get("app") or e.get("cwd") if e.get("kind") in ("desktop", "outbound") else "")
+    app = (e.get("app") or e.get("cwd")) if e.get("kind") in ("desktop", "outbound") else ""
+    metrics.event(rid, "card", e.get("kind", "command"), secs=secs, decision=decision, covered=covered, app=app)
 
 
 def ask(command, description, background, call_id, sess=None, extra=None, key=None):
     sess = sess or session
-    asked_at = time.time()
+    asked_at = time.perf_counter()
+    rid = metrics.request_id.get() or metrics.sole("code" if (extra or {}).get("session") else "chat")
     if jobplan.covers(command, background, extra, None if sess is session else sess):          # on the card of the job plan the person said yes to
         log(f"covered by the plan: {command[:300]}")
-        card_event(extra, "allow", 0, covered=True)
+        card_event(extra, "allow", 0, covered=True, rid=rid)
         return "allow", None if (extra or {}).get("kind") else transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd, description=description + " (in the plan you approved)", status="running")
     key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
     if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
@@ -287,7 +288,7 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
         return "allow", entry
     if autoapprove.on() and not ((extra or {}).get("stopped") and extra["stopped"].is_set()):      # the person's own switch: every card is a yes
         log(f"approved automatically: {command[:300]}")
-        card_event(extra, "allow", 0, covered="auto")
+        card_event(extra, "allow", 0, covered="auto", rid=rid)
         return "allow", None if (extra or {}).get("kind", "command") != "command" else transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
                                                                                                     description=description + " (approved automatically)", status="running")
     with lock:
@@ -317,7 +318,7 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
         decision = item["decision"] if answered else "timeout"
         if decision == "deny":
             denied[key] = time.time()
-    card_event(extra, decision, time.time() - asked_at)
+    card_event(extra, decision, time.perf_counter() - asked_at, rid=rid)
     if decision != "allow" and entry is not None:
         transcript.update(entry, status={"deny": "denied", "cancel": "cancelled", "timeout": "not answered"}[decision])
         log(f"{decision} {aid}")
@@ -669,18 +670,22 @@ class Handler(BaseHTTPRequestHandler):
         if not self._tool():
             return self._reply(403, {"error": "not allowed"})
         global last_used
-        last_used = began = time.time()
+        last_used = time.time()
+        began = time.perf_counter()
+        rid = metrics.sole("chat")
 
         def done(name, text, err):                                    # what the chat's tools did, for the Analytics panel
-            metrics.event(metrics.current("chat"), "tool", name, secs=time.time() - began, ok=not err, result=metrics.result_of(text))
+            metrics.event(rid, "tool", name, secs=time.perf_counter() - began, ok=not err, result=metrics.result_of(text))
         if u.path == "/run":
-            text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
+            with metrics.attributed(rid):
+                text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
             jobplan.saw("run_command", text, err)
             done("run_command", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/computer-tool":                   # the chat's use_browser, use_apps and computer_result
             heard = computer.said["text"] if time.time() - computer.said["at"] < 3600 else ""
-            text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
+            with metrics.attributed(rid):
+                text, err, _ = computer.tool(body.get("name"), body.get("arguments") or {}, "chat", f"chat {body.get('call_id')}", heard)
             jobplan.saw(body.get("name"), text, err)
             done(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})

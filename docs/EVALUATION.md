@@ -2,6 +2,19 @@
 
 # Hard eval, cost savings, learning loop, and efficient frontier messages
 
+## Run the local regression baseline
+
+From the repository root, use the same Python environment for the baseline and candidate.
+
+```powershell
+python research/evaluate_local.py --output "$env:TEMP\alter-baseline.json"
+python research/evaluate_local.py --only metrics --only project_search --output "$env:TEMP\alter-targeted.json"
+```
+
+The runner executes existing fixtures in fresh Python processes, reports their outcomes and returns a nonzero status for a failure or timeout. It marks Windows-dependent checks as unverified on other platforms. On macOS or Linux, pass a local output path such as `/tmp/alter-baseline.json`. Run the listed live evaluation entry points separately on the Windows Alter host with the target model and provider settings. Fixture runtimes measure the regression suite itself.
+
+The Code map and symbol lookup keep a disposable parsed-definition index under Alter's project data directory. They discover project paths live and validate the source before reusing an on-disk definition. `ALTER_CODE_INDEX=off` in the host environment bypasses the disk cache on the next host start. The existing file-search path remains available.
+
 19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
 frontier calls in `projects-data\frontier\` (ledger and sent log).
 

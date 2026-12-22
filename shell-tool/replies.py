@@ -208,12 +208,14 @@ def run(r):
             if not r.goal or not any(x.tools for x in rounds):           # a plain answer is not checked
                 how = "error" if got.error else "plain"
                 return
+            began = time.perf_counter()
             v = verdict(r, rounds)
-            metrics.event(rid, "check", "keep_going", ok=bool(v["met"]))
+            metrics.event(rid, "check", "keep_going", secs=time.perf_counter() - began, ok=bool(v["met"]))
             if v["met"] and not r.stop.is_set() and not r.looked:        # done, it seems: once more next to the person's exact words
                 r.looked = True
+                began = time.perf_counter()
                 wrong = exactly(r, rounds)
-                metrics.event(rid, "check", "request", found=len(wrong), kinds=kinds(wrong))
+                metrics.event(rid, "check", "request", secs=time.perf_counter() - began, found=len(wrong), kinds=kinds(wrong))
                 if wrong:
                     r.say("\n\n*Compared with your request, and putting this right: " + "; ".join(w for w, _ in wrong)[:500] + "*\n\n")
                     body = {**body, "messages": [*body["messages"], *got.messages(), {"role": "user", "content": askcheck.handoff(wrong, [])}]}

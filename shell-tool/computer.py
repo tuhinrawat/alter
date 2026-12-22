@@ -125,11 +125,23 @@ def new_task(goal, app, title, by, call, asked, tainted):
     t = {"lane": lane, "waiting": busy(lane), "background": False, "id": uuid.uuid4().hex[:8], "goal": goal, "app": app, "title": title, "running": True, "steps": [],
             "by": by, "done": None, "verified": None, "summary": "", "why": "", "parts": [], "secs": 0, "call": None, "started": time.time(),
             "stop": threading.Event(), "ended": threading.Event(), "tool_call": call, "asked": asked, "tainted": tainted, "private": False}
+    t["metrics_parent"] = metrics.request_id.get()
+    t["queued_at"] = time.perf_counter()
     active.append(t)
     return t
 
 
 def _run(t, hwnd, quiet=False, proof=None):
+    rid = metrics.begin("computer", parent=t["metrics_parent"] or None)
+    try:
+        with metrics.attributed(rid):
+            _run_task(t, hwnd, quiet, proof)
+    finally:
+        outcome = "checked" if t["done"] and t["verified"] else "done" if t["done"] else "stopped" if t["stop"].is_set() else "error"
+        metrics.end(rid, outcome)
+
+
+def _run_task(t, hwnd, quiet, proof):
     def confirm(app, steps, why):
         t["call"] = uuid.uuid4().hex
         place = f"{steps[0].get('window') or ''} {app}"
@@ -158,10 +170,13 @@ def _run(t, hwnd, quiet=False, proof=None):
             jobplan.mark(place, "doing")
         return decision == "allow"
     lane, mine, tips = lanes[t["lane"]], False, ""
+    began = time.perf_counter()
     try:
         while not t["stop"].is_set() and not (mine := lane.acquire(timeout=0.2)):
             pass
         t["waiting"], t["began"] = False, time.time()
+        began = time.perf_counter()
+        metrics.event(metrics.request_id.get(), "queue", t["lane"], secs=began - t["queued_at"])
         tips = H.learned.for_task(t["goal"], t["lane"], "task-" + t["id"]) if hasattr(H, "learned") else ""
         if t["stop"].is_set():
             r = {"done": False, "verified": False, "summary": "stopped by the person before it began", "why": ""}
@@ -191,7 +206,7 @@ def _run(t, hwnd, quiet=False, proof=None):
         r = {**r, "done": False, "verified": False, "summary": t["held"] + " Nothing was changed there."}
     elif t["by"] == "chat" and r["done"] and r["verified"] and (t.get("final") or jobplan.names_final(t["goal"])):
         jobplan.mark(t.get("final") or t["goal"], "done")
-    metrics.event(metrics.current(t["by"]) if t["by"] in ("chat", "code") else "", "task", t["lane"], secs=time.time() - t.get("began", time.time()), ok=bool(r["done"]), verified=bool(r["verified"]),
+    metrics.event(metrics.request_id.get(), "task", t["lane"], secs=time.perf_counter() - began, ok=bool(r["done"]), verified=bool(r["verified"]),
                   held=bool(t.get("held")), steps=len(t["steps"]), by=t["by"] or "panel")
     t.update(done=r["done"], verified=r["verified"], summary=r["summary"], why=r["why"], parts=r.get("parts", []), private=r.get("private", t["app"] != "Alter's browser"), secs=round(time.time() - t["began"], 1), ended_at=time.time(), running=False)
     with lock:
@@ -286,7 +301,7 @@ def busy(lane=None):
 
 
 def shown(t):
-    return {k: v for k, v in t.items() if k not in ("stop", "call", "ended", "tool_call", "asked", "tainted")}
+    return {k: v for k, v in t.items() if k not in ("stop", "call", "ended", "tool_call", "asked", "tainted", "metrics_parent", "queued_at")}
 
 
 def status():

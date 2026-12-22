@@ -26,6 +26,7 @@ import codemap                       # the project's map: code_map and find_symb
 import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
+from session_store import Checkpoint, recover_messages
 import critic
 import choose
 import skills_mcp as SK                # the global skills store (Integrations panel), so Code mode sees them too
@@ -48,6 +49,7 @@ def init(host):
     global H
     H = host
     os.makedirs(DATA, exist_ok=True)
+    codemap.INDEX_FILE = None if os.environ.get("ALTER_CODE_INDEX") == "off" else os.path.join(DATA, "code-symbols-v1.sqlite3")
 
 
 def pid(root):
@@ -117,25 +119,24 @@ class Session:
         self.phase = ""               # what it is doing now, for the sidebar: waiting for the GPU, answering, running a tool...
         self.finished = 0
         self.private = False          # has read the person's accounts or apps: stays on this PC from then on
+        self.checkpoint = Checkpoint()
 
     def path(self):
         return os.path.join(pdir(self.home), "sessions", self.id + ".json")
 
     def save(self):
         with lock:
-            data = {"id": self.id, "root": self.root, "title": self.title, "created": self.created,
+            revision, payload = self.checkpoint.snapshot({"id": self.id, "root": self.root, "title": self.title, "created": self.created,
                     "messages": self.messages, "entries": self.entries, "todos": self.todos, "mode": self.mode,
                     "changes": self.changes, "reads": self.reads, "notes": self.notes,
                     "parent": self.parent, "kind": self.kind, "owner": self.owner, "branch": self.branch, "home": self.home,
-                    "plan": self.plan, "plan_next": self.plan_next, "private": self.private}
-        tmp = self.path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        os.replace(tmp, self.path())
+                    "plan": self.plan, "plan_next": self.plan_next, "private": self.private})
+        self.checkpoint.write(self.path(), revision, payload)
 
     @classmethod
     def load(cls, root, sid):
-        d = json.load(open(os.path.join(pdir(root), "sessions", sid + ".json"), encoding="utf-8"))
+        with open(os.path.join(pdir(root), "sessions", sid + ".json"), encoding="utf-8") as f:
+            d = json.load(f)
         s = cls(d["root"], d["id"], d.get("title", "Session"))
         s.created, s.messages, s.entries, s.todos = d.get("created", 0), d.get("messages", []), d.get("entries", []), d.get("todos", [])
         s.rev = max([e.get("rev", 0) for e in s.entries] + [0])
@@ -144,9 +145,16 @@ class Session:
         s.home = d.get("home") or root
         s.plan, s.plan_next = d.get("plan"), bool(d.get("plan_next"))
         s.private = bool(d.get("private"))
+        repaired_messages = recover_messages(s.messages)
+        interrupted = len(repaired_messages) != len(s.messages)
+        s.messages = repaired_messages
         for e in s.entries:                          # a run cut off by a restart is not running any more
             if e.get("status") in ("running", "waiting", "streaming"):
                 e["status"] = "stopped"
+                interrupted = True
+        if interrupted:
+            s.reads.clear()
+            s.notes.append("The previous session stopped before every outcome was recorded. Re-read the current project and verify pending effects before retrying any action.")
         return s
 
     # display entries
@@ -748,7 +756,7 @@ def together(s, calls):
         return {}
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(6, len(mine))) as pool:
-        futs = {cid: pool.submit(do_tool, s, name, a, cid) for cid, name, a in mine}
+        futs = {cid: pool.submit(measured_tool, s, name, a, cid) for cid, name, a in mine}
     out = {}
     for cid, f in futs.items():
         try:
@@ -814,6 +822,18 @@ def undo(s, cid=None, force=False):
                 s.reads.pop(c["full"], None)
         s.save()
     return done, problems
+
+
+def measured_tool(s, name, args, call_id):
+    rid = getattr(s, "mrid", "")
+    if not rid:
+        return do_tool(s, name, args, call_id)
+    began = time.perf_counter()
+    with usage.attributed(rid):
+        result, ok = do_tool(s, name, args, call_id)
+    usage.event(rid, "tool", name, secs=time.perf_counter() - began,
+                ok=bool(ok), result=usage.result_of(result) if ok else "error")
+    return result, ok
 
 
 def do_tool(s, name, args, call_id):
@@ -1110,6 +1130,8 @@ def compact(s, model, ctx, task):
 
 
 def run(s, user_text, pics=None):
+    telemetry_start = len(s.entries)
+    rid = s.mrid = usage.begin("code") if not s.kind else ""
     try:
         if user_text and not s.messages and s.title == "New session":
             s.title = user_text[:60] + ("…" if len(user_text) > 60 else "")
@@ -1131,8 +1153,6 @@ def run(s, user_text, pics=None):
             s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
             return
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
-        if not s.kind and user_text:
-            s.mrid = usage.begin("code")
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
         check_round, previous, looked, began = 0, None, False, time.time()
@@ -1223,10 +1243,7 @@ def run(s, user_text, pics=None):
                     else:
                         te = s.add(kind="tool", name=name, args=args, status="running")
                         s.last_change = None
-                        began = time.time()
-                        result, ok = early[tc["id"]] if tc["id"] in early else do_tool(s, name, args, tc["id"])
-                        if not s.kind:
-                            usage.event(getattr(s, "mrid", ""), "tool", name, secs=time.time() - began, ok=bool(ok), result=usage.result_of(result) if ok else "error")
+                        result, ok = early[tc["id"]] if tc["id"] in early else measured_tool(s, name, args, tc["id"])
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
@@ -1350,6 +1367,7 @@ def run(s, user_text, pics=None):
         H.log(f"agent run failed: {e!r}")
         s.add(kind="error", text=f"Something went wrong: {e}")
     finally:
+        telemetry_details = {}
         try:
             if not s.kind:
                 se = locals().get("start_entry")
@@ -1368,10 +1386,17 @@ def run(s, user_text, pics=None):
                                               for e in fes],
                                    "errors": sum(1 for e in ents if e.get("kind") == "error"), "stopped": s.stop,
                                    "secs": round(time.time() - (ents[0].get("time", time.time()) if ents else time.time()), 1)})
-                    usage.end(getattr(s, "mrid", ""), "stopped" if s.stop else "limit" if any(e.get("kind") == "error" and str(e.get("text", "")).startswith("Stopped after") for e in ents) else "error" if any(e.get("kind") == "error" for e in ents) else "done",
-                                steps=sum(1 for e in ents if e.get("kind") == "tool"), files=facts["files"], tests_passed=facts["tests_passed"], cost=round(sum(c.get("cost", 0) for c in calls), 5))
+                    telemetry_details = {"files": facts["files"], "tests_passed": facts["tests_passed"],
+                                         "cost": round(sum(c.get("cost", 0) for c in calls), 5)}
         except Exception as e:      # noqa: BLE001
             H.log(f"run record failed: {e!r}")
+        finally:
+            if rid:
+                entries = s.entries[telemetry_start:]
+                errors = [str(e.get("text", "")) for e in entries if e.get("kind") == "error"]
+                outcome = "stopped" if s.stop else "limit" if any(e.startswith("Stopped after") for e in errors) else "error" if errors else "done"
+                usage.end(rid, outcome, steps=sum(e.get("kind") == "tool" for e in entries), **telemetry_details)
+            s.mrid = ""
         with lock:
             again = bool(s.inbox) and not s.stop       # sent just as it finished: go on with it
             s.running = again
@@ -2020,6 +2045,7 @@ def against_request(s, task, start_change, start_entry, began):
     tools = [e for e in s.entries[start_entry:] if e.get("kind") == "tool"]
     if len(task) < 40 or not (tools or s.changes[start_change:]):
         return False
+    started_check = time.perf_counter()
     try:
         paths = [c["full"] for c in s.changes[start_change:] if not c.get("undone")]
         with os.scandir(s.root) as d:                                 # what a command made, such as a workbook
@@ -2033,9 +2059,10 @@ def against_request(s, task, start_change, start_entry, began):
         H.log(f"check against the request: {e!r}")
         return False
     if s.stop or not (wrong or inputs):
-        usage.event(getattr(s, "mrid", ""), "check", "request", found=0, kinds=[])
+        usage.event(getattr(s, "mrid", ""), "check", "request", secs=time.perf_counter() - started_check, found=0, kinds=[])
         return False
-    usage.event(getattr(s, "mrid", ""), "check", "request", found=len(wrong), kinds=["stand_in" if w.startswith(askcheck.ALWAYS[0][1]) else "exact_value" if "cannot be read" in w else "requirement" for w, _ in wrong], inputs=len(inputs))
+    usage.event(getattr(s, "mrid", ""), "check", "request", secs=time.perf_counter() - started_check,
+                found=len(wrong), kinds=["stand_in" if w.startswith(askcheck.ALWAYS[0][1]) else "exact_value" if "cannot be read" in w else "requirement" for w, _ in wrong], inputs=len(inputs))
     s.add(kind="note", text="Compared with your request before handing it over: " + "; ".join([w for w, _ in wrong] + ([f"trying {len(inputs)} inputs that must be refused"] if inputs else []))[:600])
     s.messages.append({"role": "user", "content": askcheck.handoff(wrong, inputs)})
     return True

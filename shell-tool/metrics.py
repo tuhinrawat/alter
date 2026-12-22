@@ -7,6 +7,8 @@ a problem cannot be found; they stay on this PC like everything else here.
 Writing never holds a request up: a record that cannot be written is dropped.
 """
 import collections
+import contextlib
+import contextvars
 import glob
 import json
 import os
@@ -24,7 +26,8 @@ LINE = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read in (\d+) ms
 WORDS = re.compile(r"^[\w .:/@+-]{0,80}$")                            # what may be kept of a name: a tool, an app, a host
 ON = False                                                            # only the running host records; tests and comparisons never do
 lock = threading.Lock()
-active, pruned = {}, [""]                                             # rid -> {via, t0, mark}; the day old files were last removed
+active, pruned = {}, [""]                                             # running requests; the day old files were last removed
+request_id = contextvars.ContextVar("analytics_request_id", default="")
 
 
 # ------------------------------------------------------------------ writing
@@ -63,23 +66,26 @@ def engine_log():
 
 
 def mark():
-    p = engine_log()
     try:
+        p = engine_log()
         return (p, os.path.getsize(p)) if p else ("", 0)
     except OSError:
         return ("", 0)
 
 
-def engine_since(m):
-    """The engine's own numbers since a mark: what this request (and anything running at the same time) cost."""
+def engine_since(m, stop=None):
+    """The engine's numbers in a bounded log window."""
     p, at = m
     out = {"calls": 0, "read_tokens": 0, "reused_tokens": 0, "read_s": 0.0, "written_tokens": 0, "write_s": 0.0, "rereads": 0, "reread_s": 0.0}
     if not p or not os.path.exists(p):
         return out
     try:
         with open(p, "rb") as f:
-            f.seek(at if os.path.getsize(p) >= at else 0)              # a new engine start begins a new log
-            text = f.read(50_000_000).decode("utf-8", "replace")
+            size = os.fstat(f.fileno()).st_size
+            last = size if stop is None else min(size, stop)
+            first = at if last >= at else 0                           # a new engine start begins a new log
+            f.seek(first)
+            text = f.read(min(50_000_000, last - first)).decode("utf-8", "replace")
     except OSError:
         return out
     for total, reused, new, read_ms, written, write_ms in (tuple(map(int, x)) for x in LINE.findall(text)):
@@ -98,9 +104,14 @@ def engine_since(m):
 # ------------------------------------------------------------------ what happens
 def begin(via, **kw):
     """A request starts: Chat, Code, the phone, the morning brief. -> its id"""
+    if not ON:
+        return ""
     rid = uuid.uuid4().hex[:10]
     with lock:
-        active[rid] = {"via": via, "t0": time.time(), "mark": mark()}
+        for other in active.values():
+            other["shared_engine"] = True
+        active[rid] = {"via": via, "t0": time.perf_counter(), "mark": mark(),
+                       "shared_engine": bool(active), "visual_calls": 0}
     write({"e": "begin", "rid": rid, "via": via, **kw})
     return rid
 
@@ -109,9 +120,17 @@ def end(rid, outcome, **kw):
     """outcome: done, checked, needs_you, stopped, gave_up, limit, error, plain"""
     with lock:
         a = active.pop(rid, None)
-    if not a:
-        return
-    write({"e": "end", "rid": rid, "via": a["via"], "outcome": outcome, "secs": round(time.time() - a["t0"], 1), **engine_since(a["mark"]), **kw})
+        if not a:
+            return
+        try:
+            stop = os.path.getsize(a["mark"][0]) if a["mark"][0] and not a["shared_engine"] else 0
+        except OSError:
+            stop = 0
+    numbers = engine_since(a["mark"], stop)
+    scope = "shared" if a["shared_engine"] else "estimated" if numbers["calls"] else "unavailable"
+    write({"e": "end", "rid": rid, "via": a["via"], "outcome": outcome,
+           "secs": round(time.perf_counter() - a["t0"], 1), **numbers,
+           "engine_scope": scope, "visual_calls": a["visual_calls"], **kw})
 
 
 def current(via="chat"):
@@ -119,6 +138,29 @@ def current(via="chat"):
     with lock:
         mine = [(a["t0"], r) for r, a in active.items() if a["via"] == via]
     return max(mine)[1] if mine else ""
+
+
+def sole(via):
+    """Fallback for callers that lack a request ID, only when attribution is unambiguous."""
+    with lock:
+        matches = [rid for rid, a in active.items() if a["via"] == via]
+    return matches[0] if len(matches) == 1 else ""
+
+
+@contextlib.contextmanager
+def attributed(rid):
+    token = request_id.set(rid)
+    try:
+        yield
+    finally:
+        request_id.reset(token)
+
+
+def visual_call():
+    with lock:
+        a = active.get(request_id.get())
+        if a:
+            a["visual_calls"] += 1
 
 
 def event(rid, stage, name, secs=None, ok=None, **kw):
@@ -227,9 +269,15 @@ def problems(reqs):
 
 def timeline(x):
     b, e = x["begin"], x["end"] or {}
-    return {"rid": b["rid"], "via": b.get("via"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"), "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "written_tokens", "rereads", "reread_s")} if e else None,
+    stages = collections.defaultdict(float)
+    for v in x["events"]:
+        if v["e"] in ("tool", "card", "queue", "check") and v.get("secs") is not None:
+            stages[v["e"]] += v["secs"]
+    return {"rid": b["rid"], "via": b.get("via"), "parent": b.get("parent"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"),
+            "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "read_tokens", "reused_tokens", "written_tokens", "rereads", "reread_s", "engine_scope", "visual_calls")} if e else None,
+            "phases": {k: round(v, 2) for k, v in stages.items()},
             "cost": round(sum(v.get("cost") or 0 for v in x["events"]), 4),
-            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"]][:200]}
+            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified", "held")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"]][:200]}
 
 
 def summary(days=7):
@@ -244,6 +292,8 @@ def summary(days=7):
             tool_s[e["name"]] += e.get("secs") or 0
     card_s = sum(e.get("secs") or 0 for e in ev if e["e"] == "card")
     stages = {"Qwen reading": sum(e.get("read_s") or 0 for e in ends), "Qwen writing": sum(e.get("write_s") or 0 for e in ends), "Waiting for your approval": card_s}
+    for kind, name in (("queue", "Waiting for computer tools"), ("check", "Verification")):
+        stages[name] = sum(e.get("secs") or 0 for e in ev if e["e"] == kind)
     for name, s in sorted(tool_s.items(), key=lambda x: -x[1])[:8]:
         stages[f"Tool: {name}"] = s
     fails = collections.Counter()
@@ -255,6 +305,7 @@ def summary(days=7):
     outcomes = collections.Counter(e.get("outcome") for e in ends)
     return {"days": days, "requests": len(reqs), "finished": len(done), "by_via": dict(collections.Counter(x["begin"].get("via") for x in reqs.values())),
             "outcomes": dict(outcomes), "median_s": round(st.median([e["secs"] for e in ends]), 1) if ends else None, "total_s": round(total), "cost": round(sum(e.get("cost") or 0 for e in ev), 4),
+            "engine_shared": sum(e.get("engine_scope") == "shared" for e in ends),
             "cards": {"shown": sum(e["e"] == "card" and not e.get("covered") for e in ev), "covered_by_plan": sum(e["e"] == "card" and e.get("covered") is True for e in ev), "auto_approved": sum(e["e"] == "card" and e.get("covered") == "auto" for e in ev), "declined": sum(e.get("decision") == "deny" for e in ev), "timed_out": sum(e.get("decision") == "timeout" for e in ev)},
             "checks": {"final_check_found": sum(e["e"] == "check" and e.get("name") == "request" and (e.get("found") or 0) > 0 for e in ev), "final_checks": sum(e["e"] == "check" and e.get("name") == "request" for e in ev), "keep_going_rounds": sum(e["e"] == "check" and e.get("name") == "keep_going" and e.get("ok") is False for e in ev)},
             "stages": {k: round(v) for k, v in stages.items()}, "tools": [{"name": n, "uses": uses[n], "failed": fails[n], "secs": round(tool_s[n])} for n in sorted(uses, key=lambda n: -uses[n])],
