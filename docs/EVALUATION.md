@@ -356,6 +356,8 @@ Each format should show **12/12 verified** and **12/12 engine matched**. A valid
 
 The benchmark explicitly selects each format and works with the default Code setting. To try the compact format in Code after evaluating it, set `ALTER_CODE_COMPACT_VERIFICATION=on` in the Alter host environment and restart the host. An incomplete or malformed compact reply uses the full format for that check. To restore the full format for all checks, set the variable to `off` and restart the host.
 
+The [compact verification UI test](CODE_VERIFICATION_UI_TEST.md) uses six identical-in-pair projects for three interactive Code tasks and records the verification and request timings from Analytics.
+
 ## P03 Code inference scheduling on Windows
 
 The Code scheduling pilot gives the most recently submitted Code session priority at the next local model-call boundary. It uses one shared inference slot for Code replies, compaction, and synchronous local request checks. The oldest waiting call gets the slot once it has waited 30 seconds and the slot becomes free. Stop can remove a waiting turn. The Tasks panel shows when a session is waiting for Qwen, and Analytics reports the Code inference queue time separately from the computer-tool queue.
