@@ -61,6 +61,8 @@ Use the same model and context preset for the UI checks. A 32,768-token preset m
 
 1. In a fresh **Code** session, send `Reply only with M04_OK.` Click the context meter next to **Save** after the reply. Check that estimated input includes system instructions and tool definitions, and that the reply reserve and free space are displayed separately. At 32,768 context the reserve is 8,192.
 2. Create and attach the text fixture below in the same session, optionally with a PNG screenshot, then send the same prompt. **Conversation and text files** should increase and **Free after reserve** should fall. If a screenshot is included, **Images** should also be greater than zero. The meter shows the latest prepared request, so check it after sending.
+
+   If the tooltip says **History-only estimate**, check `sync.ps1 -Status` for **Full Code context meter: True**. Run `sync.ps1` to update and verify both checkouts, the host and the served browser assets, then hard-refresh the page.
 3. Keep using that session for more requests. In **Analytics**, open the Code request and compare **Latest prompt** estimated input with engine-reported input when present. The engine counters for new and reused tokens are separate request totals. RAM and VRAM peaks are sampled system readings during the request. Short spikes may fall between samples. Unsupported fields are unavailable and overlapping engine-log intervals stay marked shared.
 4. The automated over-budget case verifies that Code preserves the current prompt and attachments and does not dispatch a request that would consume its reply reserve. When earlier turns can be summarised, Code tries that first and checks the resulting budget again.
 

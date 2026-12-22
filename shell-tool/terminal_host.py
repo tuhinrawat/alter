@@ -518,7 +518,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/chats/"):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
-            return self._reply(200, {"ok": True, "pid": os.getpid()})
+            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True})
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         if u.path == "/pending":

@@ -1,85 +1,139 @@
-# sync.ps1 - bring the running copy up to date after a change, in one command.
-#
-#   F:\alter   the checkout to edit and commit in (11 MB of code)
-#   F:\Strata  the configured install: same repo, plus alter.json, 440 GB of models, chats and projects
-#
-# Git is the only channel between them - never copy files across. This script does the three things a pull cannot:
-#   1. fast-forward both checkouts
-#   2. re-apply the page add-ons (Strata's own update removes them; turbo also does this every 60 s)
-#   3. restart the processes, because a running program keeps the code it loaded at start
-#
-#   .\sync.ps1            pull, patch, restart the terminal host
-#   .\sync.ps1 -Full      also restart the model switcher (only after changing switcher\ or turbo\)
-#   .\sync.ps1 -Status    just report, change nothing
+# sync.ps1 - update both Alter checkouts, refresh the page and start a new terminal host.
+# .\sync.ps1          pull, patch, restart the terminal host
+# .\sync.ps1 -Full    also restart the model switcher
+# .\sync.ps1 -Status  report versions and host PID
 
 param([switch]$Full, [switch]$Status)
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$ALTER = $PSScriptRoot
+$STRATA = 'F:\Strata'
+$hostBase = 'http://127.0.0.1:8092'
+$stateFile = Join-Path $STRATA 'alter.json'
+$switcherPort = 8091
+if (Test-Path $stateFile) {
+    $config = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json
+    if ($config.switcher_port) { $switcherPort = [int]$config.switcher_port }
+}
+$switcherBase = "http://127.0.0.1:$switcherPort"
+$pageBase = 'http://127.0.0.1:8080'
 
-$ALTER = "F:\alter"
-$STRATA = "F:\Strata"
-$WEB = Join-Path $env:LOCALAPPDATA "Strata\components\control\0.1.84\serve\web"
-
-# git writes its progress to stderr, which PowerShell turns into a terminating error under $ErrorActionPreference = Stop.
-# Run it through cmd so stderr stays ordinary text.
-function G { param($repo, $rest) cmd /c "git -C `"$repo`" $rest 2>nul" }
-
-function Head($path) {
-    $h = (cmd /c "git -C `"$path`" rev-parse --short HEAD 2>nul")
-    $n = ((cmd /c "git -C `"$path`" status --porcelain 2>nul") | Measure-Object).Count
-    "{0,-8} {1}  {2} changed" -f (Split-Path $path -Leaf), $h, $n
+function Invoke-Git {
+    param([string]$Repo, [string]$Arguments)
+    # Keep Git's progress on stdout so Windows PowerShell does not treat it as a terminating error.
+    $output = cmd.exe /d /c ('git -C "{0}" {1} 2>&1' -f $Repo, $Arguments)
+    $code = $LASTEXITCODE
+    if ($code -ne 0) { throw ("Git {0} failed in {1} (exit {2}). {3}" -f $Arguments, $Repo, $code, ($output -join ' ')) }
+    $output
 }
 
-function Host-Up {
-    try { (Invoke-WebRequest "http://127.0.0.1:8092/health" -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200 } catch { $false }
+function Show-Checkout {
+    param([string]$Repo)
+    $head = Invoke-Git $Repo 'rev-parse --short HEAD'
+    $changed = @(Invoke-Git $Repo 'status --porcelain').Count
+    '{0,-8} {1}  {2} changed' -f (Split-Path $Repo -Leaf), $head, $changed
+}
+
+function Get-HostHealth {
+    try {
+        $health = Invoke-RestMethod "$hostBase/health" -TimeoutSec 3
+        if ($health.ok -and $health.pid -gt 0) { $health }
+    } catch { return $null }
+}
+
+function Stop-AlterProcess {
+    param([int]$ProcessId, [string]$ExpectedScript)
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId"
+    if (-not $process) { return }
+    if (-not $process.CommandLine -or $process.CommandLine -notmatch $ExpectedScript) {
+        throw "PID $ProcessId is not running $ExpectedScript. Check which process owns the Alter port."
+    }
+    $output = cmd.exe /d /c "taskkill /PID $ProcessId /T /F 2>&1"
+    if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
+        throw ($output -join ' ')
+    }
+}
+
+function Assert-ServedAddons {
+    param([string]$Page)
+    foreach ($name in 'richtext-code.js', 'richtext-context.js', 'richtext-analytics.js') {
+        $tag = '<script\b[^>]*\bsrc=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
+        $count = [regex]::Matches($Page, $tag, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
+        if ($count -ne 1) { throw "The Strata page uses $name $count times. Expected one script tag." }
+        $source = Join-Path $STRATA "ui-patch\$name"
+        $download = [IO.Path]::GetTempFileName()
+        try {
+            Invoke-WebRequest "$pageBase/web/$name" -Headers @{'Cache-Control' = 'no-cache'} -UseBasicParsing -OutFile $download -TimeoutSec 8
+            if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $download).Hash) {
+                throw "Strata served an old or different $name. Reapply the page patch for the active Strata installation."
+            }
+        } finally { Remove-Item -LiteralPath $download -Force }
+    }
 }
 
 if ($Status) {
-    Head $ALTER; Head $STRATA
-    "terminal host up:  $(Host-Up)"
-    "switcher on disk:  $((Get-Item "$STRATA\switcher\switcher.py").LastWriteTime)"
-    "switcher running:  $((Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*switcher.py*' } | Select-Object -First 1).CreationDate)"
+    Show-Checkout $ALTER
+    Show-Checkout $STRATA
+    $health = Get-HostHealth
+    "Terminal host PID: $($health.pid)"
+    "Full Code context meter: $($health.code_context_budget -eq $true)"
     return
 }
 
-# 1. code
-Write-Host "== pulling ==" -ForegroundColor Cyan
-G $ALTER "pull --ff-only origin main"
-G $STRATA "pull --ff-only origin main"
-Head $ALTER; Head $STRATA
-
-# 2. page add-ons: the script says "updated files" even when it copied nothing, so check the bytes
-Write-Host "== page add-ons ==" -ForegroundColor Cyan
-& python -I "$ALTER\ui-patch\apply_ui_patch.py"
-$tags = (Select-String -Path "$WEB\index.html" -Pattern 'richtext-([a-z-]+)\.js' -AllMatches).Matches.Groups |
-        Where-Object { $_.Name -eq 1 } | Group-Object Value | Where-Object Count -gt 1
-if ($tags) { Write-Warning "index.html has duplicated script tags: $($_.Count) - fix it by hand, apply() will not" }
-
-# 3. processes: a running program never sees a pull
-Write-Host "== restarting the terminal host ==" -ForegroundColor Cyan
-if (Host-Up) {
-    # the switcher owns the host and spawns a replacement the moment 8092 frees up, so ask it, don't taskkill
-    Invoke-WebRequest "http://127.0.0.1:8091/api/terminal" -Method POST `
-        -Headers @{"X-Strata-Switcher" = "1"; "Origin" = "http://127.0.0.1:8091"} -UseBasicParsing -TimeoutSec 60 | Out-Null
+Write-Host '== pulling ==' -ForegroundColor Cyan
+Invoke-Git $ALTER 'pull --ff-only origin main'
+Invoke-Git $STRATA 'pull --ff-only origin main'
+$sourceHead = Invoke-Git $ALTER 'rev-parse HEAD'
+$installedHead = Invoke-Git $STRATA 'rev-parse HEAD'
+Show-Checkout $ALTER
+Show-Checkout $STRATA
+if ($sourceHead -ne $installedHead) {
+    throw "The Alter and Strata checkouts are on different commits ($sourceHead and $installedHead). Resolve this before restarting."
 }
-$old = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*terminal_host.py*' } | Select-Object -First 1
-if ($old) { taskkill /PID $old.ProcessId /T /F 2>$null | Out-Null }
-Start-Sleep -Seconds 2
-$ok = $false
-for ($i = 0; $i -lt 60; $i++) { Start-Sleep -Milliseconds 500; if (Host-Up) { $ok = $true; break } }
-if (-not $ok) { Write-Error "the terminal host did not come back; see $STRATA\shell-tool\shell-tool.log" }
 
+Write-Host '== page add-ons ==' -ForegroundColor Cyan
+& python -I "$STRATA\ui-patch\apply_ui_patch.py"
+if ($LASTEXITCODE -ne 0) { throw 'The Strata page patch failed.' }
+
+$oldHostPid = [int]((Get-HostHealth).pid)
 if ($Full) {
-    Write-Host "== restarting the model switcher ==" -ForegroundColor Cyan
-    $sw = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*switcher.py*' } | Select-Object -First 1
-    if ($sw) { taskkill /PID $sw.ProcessId /T /F 2>$null | Out-Null }
-    Start-Sleep -Seconds 2
-    Start-Process -FilePath "$STRATA\terminal\current\python\pythonw.exe" -ArgumentList "`"$STRATA\switcher\switcher.py`"" `
-        -WorkingDirectory "$STRATA\switcher" -WindowStyle Hidden
+    Write-Host '== restarting the model switcher ==' -ForegroundColor Cyan
+    $switcherPid = Get-NetTCPConnection -LocalPort $switcherPort -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty OwningProcess
+    if ($switcherPid) { Stop-AlterProcess $switcherPid 'switcher\.py(?:["\s]|$)' }
+}
+Write-Host '== restarting the terminal host ==' -ForegroundColor Cyan
+if ($oldHostPid) { Stop-AlterProcess $oldHostPid 'terminal_host\.py(?:["\s]|$)' }
+if ($Full) {
+    & (Join-Path $STRATA 'switcher\open.ps1') -NoModel -NoOpen
+    if (-not $?) { throw 'The model switcher failed to start.' }
+}
+$start = Invoke-RestMethod "$switcherBase/api/terminal" -Method Post -Headers @{
+    'X-Strata-Switcher' = '1'
+    'Origin' = $switcherBase
+} -TimeoutSec 45
+if (-not $start.ok) { throw "The switcher could not start the terminal host. $($start.error)" }
+$health = Get-HostHealth
+$newHostPid = [int]$health.pid
+if (-not $newHostPid -or $newHostPid -eq $oldHostPid) {
+    throw "The terminal host did not restart. Previous PID $oldHostPid, current PID $newHostPid."
+}
+if (-not $health.code_context_budget) {
+    throw "Terminal host PID $newHostPid does not support the full Code context meter."
+}
+$hostProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$newHostPid"
+$expectedHost = [regex]::Escape((Join-Path $STRATA 'shell-tool\terminal_host.py'))
+if (-not $hostProcess.CommandLine -or $hostProcess.CommandLine -notmatch $expectedHost) {
+    throw "Terminal host PID $newHostPid is not running from $STRATA. Restart the configured switcher with .\sync.ps1 -Full."
 }
 
-Write-Host "== verify ==" -ForegroundColor Cyan
-"terminal host:  $(Host-Up)"
-$page = try { (Invoke-WebRequest "http://127.0.0.1:8080/" -UseBasicParsing -TimeoutSec 8).StatusCode } catch { "down" }
-"strata page:    $page"
-Head $ALTER; Head $STRATA
+Write-Host '== verify ==' -ForegroundColor Cyan
+"Terminal host PID: $newHostPid (previous: $oldHostPid)"
+"Full Code context meter: $($health.code_context_budget -eq $true)"
+$page = try { (Invoke-WebRequest "$pageBase/" -UseBasicParsing -TimeoutSec 8).Content } catch { $null }
+if ($null -ne $page) {
+    Assert-ServedAddons $page
+    'Strata is serving the updated Code, context and Analytics files.'
+} else {
+    'Strata page is down. Start the model, then refresh Alter.'
+}

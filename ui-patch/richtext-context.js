@@ -150,7 +150,7 @@
     el.style.setProperty("--p", String(p));
     el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">${summarising ? "Summarising…" : `${fmtK(used)} / ${fmtK(limit())}`}</span>`;
     const sum = code ? null : summaryFor();
-    const t = code ? `This Code session uses about ${used.toLocaleString()} tokens (${pct}% of ${fmtK(limit())}). At ${fmtK(limit())} Code mode summarises the earlier part and goes on; the model's window is ${fmtK(ctxSize)}, but Qwen is reliable up to 256K.` : `This chat uses about ${used.toLocaleString()} tokens of context (${pct}% of ${fmtK(limit())}).` +
+    const t = code ? `History-only estimate: ${used.toLocaleString()} tokens. Full Code context is unavailable from the running host. Sync Alter and refresh the page.` : `This chat uses about ${used.toLocaleString()} tokens of context (${pct}% of ${fmtK(limit())}).` +
       (sum ? " The older part is summarised for Qwen; you still see all of it." : ` At ${fmtK(limit())} the older part is summarised so the chat stays in the range where Qwen is reliable (the window is ${fmtK(ctxSize)}).`);
     el.title = t; el.setAttribute("aria-label", t);
   }
