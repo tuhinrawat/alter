@@ -144,8 +144,12 @@ def start_terminal():
             return {"ok": True, "started": False}
         exe = Path(sys.executable)
         w = exe.with_name("pythonw.exe")
+        # The host reads its switches from the environment once, at start (tool_observations.enabled() and the rest),
+        # so pass this shell's on: a variable set in the registry after the switcher began would never reach it.
+        env = dict(os.environ)
+        env.setdefault("ALTER_TOOL_OBSERVATIONS", "on")
         subprocess.Popen([str(w if w.exists() else exe), "-I", str(TERMINAL_HOST)], cwd=str(TERMINAL_HOST.parent),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=0x00000200 | 0x08000000)   # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         for _ in range(60):
             time.sleep(0.25)
