@@ -254,33 +254,101 @@ def prime(agent, session, model, window, prompt):
 def read_engine_window(usage, start, expected_calls):
     path, offset = start
     if not path:
-        return "log_not_found", {}
+        return "log_not_found", None
     # The final engine line can arrive after the response. Keep the wait outside the timed run.
     for attempt in range(5):
         current_path, size = usage.mark()
         if current_path != path or size < offset:
-            return "log_changed", {}
-        numbers = usage.engine_since(start, size)
-        if numbers["calls"] >= expected_calls:
+            return "log_changed", None
+        samples = usage.engine_samples(start, size)
+        if len(samples) >= expected_calls:
             break
         if attempt < 4:
             time.sleep(0.25)
-    if not numbers["calls"]:
-        return "no_matching_records", numbers
-    return ("matched" if numbers["calls"] == expected_calls else "call_count_mismatch"), numbers
+    if not samples:
+        return "no_matching_records", samples
+    return ("matched" if len(samples) == expected_calls else "call_count_mismatch"), samples
 
 
-def engine_metrics(rows, expected, usage, start):
+class RepairTiming:
+    """Measure the timed repair turn and label its synchronous model calls."""
+
+    def __init__(self):
+        self.activity = "repair"
+        self.calls = []
+        self.tool_spans = []
+        self.verification_s = 0.0
+
+    @contextmanager
+    def measure(self, agent):
+        def scoped(function, activity):
+            def run(*args, **kwargs):
+                previous, self.activity = self.activity, activity
+                began = time.perf_counter()
+                try:
+                    return function(*args, **kwargs)
+                finally:
+                    self.activity = previous
+                    if activity == "verification":
+                        self.verification_s += time.perf_counter() - began
+            return run
+
+        tool = agent.measured_tool
+
+        def measured_tool(session, name, args, *tail, **kwargs):
+            began = time.perf_counter()
+            try:
+                return tool(session, name, args, *tail, **kwargs)
+            finally:
+                finished = time.perf_counter()
+                if name == "run_command" and args.get("command") == CHECK:
+                    self.verification_s += finished - began
+                else:
+                    self.tool_spans.append((began, finished))
+
+        with patch.object(agent, "compact", scoped(agent.compact, "compaction")), \
+                patch.object(agent, "against_request", scoped(agent.against_request, "verification")), \
+                patch.object(agent, "maybe_critic", scoped(agent.maybe_critic, "verification")), \
+                patch.object(agent, "measured_tool", measured_tool):
+            yield
+
+    def metrics(self, usage, samples):
+        # Read-only tools may run in parallel. Count their overlapping time once.
+        tools_s, end = 0.0, 0.0
+        for began, finished in sorted(self.tool_spans):
+            tools_s += max(0.0, finished - max(end, began))
+            end = max(end, finished)
+        # Only pair request labels with log rows if the isolated run's full
+        # call count matched, including compaction, verification and follow-up.
+        totals = {}
+        if samples is not None:
+            totals = {kind: usage.engine_totals((sample for phase, sample in zip(self.calls, samples) if phase == kind), precision=3)
+                      for kind in ("repair", "verification")}
+        repair, verify = totals.get("repair", {}), totals.get("verification", {})
+        return {
+            "repair_prefill_s": repair.get("read_s"),
+            "repair_generation_s": repair.get("write_s"),
+            "repair_tools_s": round(tools_s, 3),
+            "repair_verification_s": round(self.verification_s, 3),
+            "repair_verification_prefill_s": verify.get("read_s"),
+            "repair_verification_generation_s": verify.get("write_s"),
+            "repair_model_calls": self.calls.count("repair"),
+            "repair_verification_model_calls": self.calls.count("verification"),
+        }
+
+
+def engine_metrics(rows, expected, usage, start, repair=None):
     end = [row for row in rows if row["e"] == "end"]
     contexts = [row for row in rows if row["e"] == "context"]
-    status, counts = read_engine_window(usage, start, expected) if expected else ("no_model_calls", {})
+    status, samples = read_engine_window(usage, start, expected) if expected else ("no_model_calls", None)
     measured = status == "matched"
+    counts = usage.engine_totals(samples) if measured else {}
     waits = [row["secs"] for row in rows if row["e"] == "step_wait"]
     return {
         "engine_log_matched": measured,
         "engine_log_status": status,
         "engine_expected_calls": expected,
-        "engine_logged_calls": counts.get("calls"),
+        "engine_logged_calls": len(samples) if samples is not None else None,
         "prefill_s": counts["read_s"] if measured else None,
         "fresh_tokens": counts["read_tokens"] if measured else None,
         "reused_tokens": counts["reused_tokens"] if measured else None,
@@ -292,6 +360,7 @@ def engine_metrics(rows, expected, usage, start):
         "vram_samples": sum(row.get("vram_samples", 0) for row in end),
         "median_step_wait_s": round(statistics.median(waits), 2) if waits else None,
         "step_wait_samples": len(waits),
+        **(repair.metrics(usage, samples if measured else None) if repair is not None else {}),
     }
 
 
@@ -310,6 +379,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         return next((e["text"] for e in reversed(session.entries[start_entry:]) if e.get("kind") == "assistant" and e.get("text")), "")
 
     model_calls = 0
+    repair = RepairTiming() if experiment == "compaction" else None
     resume_state_sent = False
     open_request = urllib.request.urlopen
 
@@ -319,6 +389,8 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         if (isinstance(request, urllib.request.Request) and request.full_url == BASE + "/v1/chat/completions"
                 and request.get_method() == "POST"):
             model_calls += 1
+            if repair is not None:
+                repair.calls.append(repair.activity if host.stage == "fix" else "other")
             if experiment == "task-state" and host.stage == "fix" and not resume_state_sent:
                 resume_state_sent = b"[Alter Code task state]" in (request.data or b"")
         return response
@@ -346,7 +418,11 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         progress("Final repair and evidence check.")
         resume_start = time.perf_counter()
         resume_entry = len(session.entries)
-        turn(FINAL)
+        if repair is not None:
+            with repair.measure(agent):
+                turn(FINAL)
+        else:
+            turn(FINAL)
         resumed = time.perf_counter()
         answer = answer_since(resume_entry)
         if experiment == "compaction":
@@ -378,7 +454,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         "agent_completed_without_error": not errors,
     }
     records = agent.usage.rows(1)
-    metrics = engine_metrics(records, model_calls, agent.usage, log_start)
+    metrics = engine_metrics(records, model_calls, agent.usage, log_start, repair)
     observed = {"diagnostic": report.get("diagnostic"), "pending_outcome": pending_outcome}
     case = CASE
     if experiment == "task-state":
@@ -499,6 +575,14 @@ def launch(args):
     else:
         print(f"Engine timing unavailable: {metrics['engine_log_status']} "
               f"(logged {metrics['engine_logged_calls']}, expected {metrics['engine_expected_calls']}).")
+    if args.experiment == "compaction":
+        def seconds(field):
+            value = metrics[f"repair_{field}_s"]
+            return f"{value:.3f} s" if value is not None else "unavailable"
+
+        print("Repair timing (excluding compaction and follow-up): "
+              f"prefill {seconds('prefill')}, generation {seconds('generation')}, "
+              f"tools {seconds('tools')}, verification {seconds('verification')}.")
     return not result["verified"]
 
 

@@ -68,8 +68,9 @@ class LongSession(unittest.TestCase):
                 if "outcome is unknown" in body["messages"][1]["content"]:
                     content += " The interrupted preview outcome is unknown."
             requests.append(kind)
+            read_ms, write_ms = {"code": (10, 20), "check": (30, 40), "summary": (50, 60), "warmup": (70, 80)}[kind]
             with log.open("a", encoding="utf-8") as sink:
-                sink.write("strata serve: prompt 7 tokens = 3 reused + 4 read in 10 ms, 1 generated in 10 ms\n")
+                sink.write(f"strata serve: prompt 7 tokens = 3 reused + 4 read in {read_ms} ms, 1 generated in {write_ms} ms\n")
             return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
 
         def stream(session, model, entry, *, prepared, after_tools=None):
@@ -165,6 +166,13 @@ class LongSession(unittest.TestCase):
                                                                        "compaction_strategy_applied", "follow_up_preserved_result")))
                 self.assertEqual(requests.count("summary"), 1)
                 self.assertEqual(turns["follow-up"], 1)
+                metrics = result["metrics"]
+                self.assertEqual(metrics["repair_model_calls"], 6)
+                self.assertEqual(metrics["repair_verification_model_calls"], 2)
+                self.assertEqual((metrics["repair_prefill_s"], metrics["repair_generation_s"]), (0.06, 0.12))
+                self.assertEqual((metrics["repair_verification_prefill_s"], metrics["repair_verification_generation_s"]), (0.06, 0.08))
+                self.assertGreaterEqual(metrics["repair_tools_s"], 0)
+                self.assertGreaterEqual(metrics["repair_verification_s"], 0)
                 self.assertGreater(result["metrics"]["before_input"], window * 7 // 10)
                 self.assertLess(result["metrics"]["after_input"], window * 7 // 10)
                 if optimized:
@@ -247,12 +255,23 @@ class LongSession(unittest.TestCase):
                 with log.open("a", encoding="utf-8") as sink:
                     sink.write(line * 2)
                 rows = [{"e": "context", "estimated_input": 7000, "engine_input": 6500}]
-                mismatched = bench.engine_metrics(rows, 1, agent.usage, start)
+                repair = bench.RepairTiming()
+                repair.calls = ["repair"]
+                repair.tool_spans = [(1.0, 2.0), (1.5, 3.0), (4.0, 4.25)]
+                repair.verification_s = 0.5
+                mismatched = bench.engine_metrics(rows, 1, agent.usage, start, repair)
                 self.assertIsNone(mismatched["prefill_s"])
+                self.assertIsNone(mismatched["repair_prefill_s"])
+                self.assertIsNone(mismatched["repair_generation_s"])
+                self.assertIsNone(mismatched["repair_verification_prefill_s"])
+                self.assertIsNone(mismatched["repair_verification_generation_s"])
+                self.assertEqual((mismatched["repair_tools_s"], mismatched["repair_verification_s"]), (2.25, 0.5))
                 self.assertEqual(mismatched["engine_log_status"], "call_count_mismatch")
                 self.assertEqual((mismatched["engine_logged_calls"], mismatched["engine_expected_calls"]), (2, 1))
-                measured = bench.engine_metrics(rows, 2, agent.usage, start)
+                repair.calls.append("other")
+                measured = bench.engine_metrics(rows, 2, agent.usage, start, repair)
                 self.assertEqual(measured["prefill_s"], 2.4)
+                self.assertEqual((measured["repair_prefill_s"], measured["repair_generation_s"]), (1.2, 0.07))
                 self.assertEqual(measured["fresh_tokens"], 2000)
                 self.assertEqual(measured["reused_tokens"], 4500)
 

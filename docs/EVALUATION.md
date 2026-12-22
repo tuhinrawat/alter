@@ -319,6 +319,24 @@ Check **Verified** first. Passing requires an actual compaction above the thresh
 
 M03 is on by default when recorded task state is available. Code shows a note when it summarizes older turns using that record. To use the earlier compaction in the running app, start the Alter host with `ALTER_CODE_COMPACTION=off`.
 
+## P06 repair timings at 256K on Windows
+
+In Switcher, load the same Strata model at **256K** and let other requests finish before starting the benchmark. Overlapping inference can add extra records to the shared engine log.
+
+```powershell
+Set-Location F:\alter
+git pull --ff-only origin main
+python -I -B .\research\evaluate_local.py --only long_session_benchmark --only metrics
+$p06 = Join-Path $env:TEMP ("alter-p06-repair-" + [guid]::NewGuid().ToString("N") + ".json")
+python -I -B .\research\benchmark_long_session.py run --experiment compaction --context 256k --variant optimized --start warm --output $p06
+$run = Get-Content -Encoding UTF8 -Raw -LiteralPath $p06 | ConvertFrom-Json
+$run.metrics | Select-Object resume_s, compaction_s, engine_log_status, repair_prefill_s, repair_generation_s, repair_tools_s, repair_verification_s, repair_verification_prefill_s, repair_verification_generation_s, repair_model_calls, repair_verification_model_calls | Format-List
+```
+
+Look for `PASS`, `Engine timing matched`, and the `Repair timing` line. The repair breakdown excludes compaction and the follow-up turn. Prefill and generation measure the repair model calls. Tools measure wall time for reads, edits, and other non-test tool calls, with overlapping reads counted once. Verification measures wall time for the fixture test command and Alter's local review. The verification prefill and generation fields show the engine portion of that verification time.
+
+The existing `prefill_s` covers the full benchmark. The four repair timings may leave a remainder from prompt construction, session bookkeeping, and time outside the recorded engine and tool spans. A repair can pass when the engine log is unavailable or the call counts differ. In that case, the report leaves the engine timings blank and retains local tool and verification timings.
+
 ## P03 Code inference scheduling on Windows
 
 The Code scheduling pilot gives the most recently submitted Code session priority at the next local model-call boundary. It uses one shared inference slot for Code replies, compaction, and synchronous local request checks. The oldest waiting call gets the slot once it has waited 30 seconds and the slot becomes free. Stop can remove a waiting turn. The Tasks panel shows when a session is waiting for Qwen, and Analytics reports the Code inference queue time separately from the computer-tool queue.

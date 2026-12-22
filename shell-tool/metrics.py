@@ -75,12 +75,11 @@ def mark():
         return ("", 0)
 
 
-def engine_since(m, stop=None):
-    """The engine's numbers in a bounded log window."""
+def engine_samples(m, stop=None):
+    """Read engine timing records in log order from a bounded window."""
     p, at = m
-    out = {"calls": 0, "read_tokens": 0, "reused_tokens": 0, "read_s": 0.0, "written_tokens": 0, "write_s": 0.0, "rereads": 0, "reread_s": 0.0}
     if not p or not os.path.exists(p):
-        return out
+        return []
     try:
         with open(p, "rb") as f:
             size = os.fstat(f.fileno()).st_size
@@ -89,8 +88,13 @@ def engine_since(m, stop=None):
             f.seek(first)
             text = f.read(min(50_000_000, last - first)).decode("utf-8", "replace")
     except OSError:
-        return out
-    for total, reused, new, read_ms, written, write_ms in (tuple(map(int, x)) for x in LINE.findall(text)):
+        return []
+    return [tuple(map(int, match.groups())) for match in LINE.finditer(text)]
+
+
+def engine_totals(samples, *, precision=2):
+    out = {"calls": 0, "read_tokens": 0, "reused_tokens": 0, "read_s": 0.0, "written_tokens": 0, "write_s": 0.0, "rereads": 0, "reread_s": 0.0}
+    for total, reused, new, read_ms, written, write_ms in samples:
         out["calls"] += 1
         out["read_tokens"] += new
         out["reused_tokens"] += reused
@@ -100,7 +104,12 @@ def engine_since(m, stop=None):
         if total > 8000 and reused < total * .3:                      # a long conversation read again from the start
             out["rereads"] += 1
             out["reread_s"] += read_ms / 1000
-    return {k: round(v, 2) if isinstance(v, float) else v for k, v in out.items()}
+    return {k: round(v, precision) if isinstance(v, float) else v for k, v in out.items()}
+
+
+def engine_since(m, stop=None):
+    """The engine's numbers in a bounded log window."""
+    return engine_totals(engine_samples(m, stop))
 
 
 # ------------------------------------------------------------------ what happens
