@@ -5,6 +5,7 @@
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const secs = (s) => s == null ? "–" : s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${(s / 3600).toFixed(1)} h`;
   const preciseSecs = (s) => s == null ? "–" : `${s.toFixed(2)} s`;
+  const gib = (bytes) => `${(bytes / 1073741824).toFixed(2)} GiB`;
   const when = (t) => new Date(t * 1000).toLocaleString(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
   const OUT = {checked: ["ok", "✓ Done and checked"], done: ["ok", "✓ Done"], plain: ["dim", "Answered"], needs_you: ["warn", "! Needs you"], stopped: ["dim", "Stopped"], gave_up: ["warn", "! Gave up"], limit: ["bad", "✗ Step limit"], error: ["bad", "✗ Error"], running: ["wait", "… Running"]};
   const pill = (o) => { const p = OUT[o] || ["dim", o]; return `<span class="rt-int__pill rt-int__pill--${p[0]}">${E(p[1])}</span>`; };
@@ -59,13 +60,18 @@
     const m = r.model;
     const code = r.code;
     const wait = code?.step_wait;
+    const budget = code?.context;
+    const memory = code?.memory;
     const codeDetails = code ? `P02 ${code.stable_prefix ? "on" : "off"} · M01 ${code.bounded_observations ? "on" : "off"}${code.active_s != null ? ` · ${preciseSecs(code.active_s)} excluding approval wait` : ""}${code.tests_passed ? " · tests passed" : ""}` : "";
     const waits = wait ? `Between Code steps · median ${preciseSecs(wait.median_s)} · p90 ${preciseSecs(wait.p90_s)} · ${wait.count} measured` : "";
+    const context = budget ? `Latest prompt · ${budget.estimated_input.toLocaleString()} estimated input · ${budget.engine_input == null ? "engine input unavailable for this turn" : `${budget.engine_input.toLocaleString()} engine-reported input`} · ${budget.reply_reserve.toLocaleString()} reserved for reply · ${budget.peak_estimated_input.toLocaleString()} peak estimated input` : "";
+    const peaks = memory ? [memory.ram_samples ? `RAM ${gib(memory.peak_ram_bytes)} (${memory.ram_samples} samples)` : "RAM unavailable",
+      memory.vram_samples ? `VRAM ${gib(memory.peak_vram_bytes)} (${memory.vram_samples} samples)` : "VRAM unavailable"].join(" · ") : "";
     const phase = Object.entries(r.phases || {}).map(([k, v]) => `${PHASE[k] || k} ${secs(v)}`).join(" · ");
     const engine = m?.engine_scope === "shared" ? "Engine totals omitted because Alter requests overlapped."
       : m?.engine_scope === "unavailable" ? "Engine counters were unavailable."
       : m?.calls ? `Engine estimates: ${m.calls} calls · ${m.read_tokens ?? "–"} new and ${m.reused_tokens ?? "–"} reused input tokens · reading ${secs(m.read_s)} · writing ${secs(m.write_s)} (${m.written_tokens} tokens)${m.rereads ? ` · read again from the start ${m.rereads}× (${secs(m.reread_s)})` : ""}.` : "";
-    return `<div class="rt-an__detail">${codeDetails ? `<div class="rt-f__note">${E(codeDetails)}</div>` : ""}${waits ? `<div class="rt-f__note">${E(waits)}</div>` : ""}${engine ? `<div class="rt-f__note">${E(engine)}</div>` : ""}${m?.visual_calls ? `<div class="rt-f__note">Computer vision calls: ${E(m.visual_calls)}</div>` : ""}${phase ? `<div class="rt-f__note">${E(phase)}</div>` : ""}
+    return `<div class="rt-an__detail">${codeDetails ? `<div class="rt-f__note">${E(codeDetails)}</div>` : ""}${waits ? `<div class="rt-f__note">${E(waits)}</div>` : ""}${context ? `<div class="rt-f__note">${E(context)}</div>` : ""}${peaks ? `<div class="rt-f__note">Sampled system peaks during request · ${E(peaks)}</div>` : ""}${engine ? `<div class="rt-f__note">${E(engine)}</div>` : ""}${m?.visual_calls ? `<div class="rt-f__note">Computer vision calls: ${E(m.visual_calls)}</div>` : ""}${phase ? `<div class="rt-f__note">${E(phase)}</div>` : ""}
       <ol class="rt-an__steps">${r.steps.map((s) => { const bad = s.result && !["done"].includes(s.result) || s.ok === false || ["deny", "timeout"].includes(s.decision) || (s.found || 0) > 0;
         const what = s.e === "card" ? `${s.covered === "auto" ? "approved automatically" : s.covered ? "covered by the plan" : s.decision}${s.app ? " · " + s.app : ""}` : s.e === "check" ? `${s.name.replace("_", " ")}: ${s.found ? `found ${s.found} (${(s.kinds || []).join(", ").replace(/_/g, " ")})` : s.ok === false ? "not finished yet" : "nothing to correct"}`
           : s.e === "task" ? `${s.name} · ${s.ok ? (s.verified ? "done, checked" : "done, not confirmed") : s.held ? "held back by the plan" : "not done"}` : s.e === "queue" ? s.name : s.e === "step_wait" ? "From tool completion to first model output" : `${s.result || (s.ok ? "ok" : "not ok")}`;

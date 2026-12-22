@@ -48,6 +48,28 @@ python -I .\ui-patch\apply_ui_patch.py
 
 The pilot target is at least 20% lower median between-step wait on matched tasks, with no p90 increase and the same verified completion. The fixtures verify request construction and timing bookkeeping. The performance target requires live Windows runs. Return to the prior prompt path by setting P02 to `off` and starting a new Windows sign-in session. M01 can stay on.
 
+### Verify the Code context meter on Windows
+
+From the updated checkout, run the context fixtures and compare with the previous history-only meter. The comparison reads the original Code build at `34af6e2` from Git and leaves the checkout intact.
+
+```powershell
+python .\research\evaluate_local.py --only context_budget --only prompt_prefix --only metrics
+python -I -B .\shell-tool\desktop\tests\test_context_budget.py --compare
+```
+
+Use the same model and context preset for the UI checks. A 32,768-token preset makes the reply reservation easy to see. Alter reserves a quarter of the window for the reply, up to 16,384 tokens. If the model window is unavailable, the meter labels the 32,768-token fallback as assumed.
+
+1. In a fresh **Code** session, send `Reply only with M04_OK.` Click the context meter next to **Save** after the reply. Check that estimated input includes system instructions and tool definitions, and that the reply reserve and free space are displayed separately. At 32,768 context the reserve is 8,192.
+2. Create and attach the text fixture below in the same session, optionally with a PNG screenshot, then send the same prompt. **Conversation and text files** should increase and **Free after reserve** should fall. If a screenshot is included, **Images** should also be greater than zero. The meter shows the latest prepared request, so check it after sending.
+3. Keep using that session for more requests. In **Analytics**, open the Code request and compare **Latest prompt** estimated input with engine-reported input when present. The engine counters for new and reused tokens are separate request totals. RAM and VRAM peaks are sampled system readings during the request. Short spikes may fall between samples. Unsupported fields are unavailable and overlapping engine-log intervals stay marked shared.
+4. The automated over-budget case verifies that Code preserves the current prompt and attachments and does not dispatch a request that would consume its reply reserve. When earlier turns can be summarised, Code tries that first and checks the resulting budget again.
+
+```powershell
+$fixture = Join-Path $env:TEMP 'alter-m04-context.txt'
+Set-Content -Path $fixture -Encoding Ascii -Value (('M04 context fixture: one row of harmless sample text.' + "`n") * 500)
+$fixture
+```
+
 19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
 frontier calls in `projects-data\frontier\` (ledger and sent log).
 

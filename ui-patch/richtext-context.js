@@ -85,9 +85,24 @@
   }
 
   // ------------------------------------------------------------------ the meter
-  const el = document.createElement("span"); el.className = "rt-ctx"; el.setAttribute("role", "img"); el.hidden = true;
+  const el = document.createElement("button"); el.type = "button"; el.className = "rt-ctx"; el.hidden = true;
+  const detail = document.createElement("div"); detail.className = "rt-ctx__detail"; detail.id = "alter-code-context"; detail.hidden = true;
+  const inCode = () => W.StrataCode?.mode() === "code";
   const fmtK = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "") + "M" : n >= 1000 ? Math.round(n / 1000) + "K" : String(n);
   let used = 0;
+  function closeDetail() { detail.hidden = true; el.setAttribute("aria-expanded", "false"); }
+  el.addEventListener("click", () => {
+    if (!inCode() || !W.StrataCode.budget?.()) return;
+    detail.hidden = !detail.hidden;
+    el.setAttribute("aria-expanded", String(!detail.hidden));
+    if (!detail.hidden) draw();
+  });
+  document.addEventListener("click", (event) => {
+    if (!el.contains(event.target) && !detail.contains(event.target)) closeDetail();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !detail.hidden) { closeDetail(); el.focus(); }
+  });
   function sizeNow() {
     let chars = 0;
     try { chars = JSON.stringify(W.apiMessages()).length; } catch (e) { return 0; }
@@ -95,7 +110,37 @@
     return Math.round(chars / (cal && cal.ratio > 1 && cal.ratio < 8 ? cal.ratio : 3.2));
   }
   function draw() {
-    const code = W.StrataCode && W.StrataCode.mode && W.StrataCode.mode() === "code";          // Code mode: its session's own history (it summarises at 70% itself)
+    const code = inCode();
+    const budget = code ? W.StrataCode.budget?.() : null;
+    if (budget) {
+      used = budget.input;
+      const fraction = Math.min(1, (budget.input + budget.reply_reserve) / budget.window);
+      el.hidden = false;
+      el.removeAttribute("role");
+      el.tabIndex = 0;
+      el.setAttribute("aria-controls", detail.id);
+      el.setAttribute("aria-expanded", String(!detail.hidden));
+      el.dataset.tone = budget.over_limit ? "red" : budget.input >= budget.summary_at ? "amber" : "";
+      el.style.setProperty("--p", String(fraction));
+      el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">~${fmtK(budget.input)} / ${fmtK(budget.window)}</span>`;
+      const title = `${budget.over_limit ? "Code request over budget" : budget.preview ? "Code request preview" : "Latest Code request"} · estimated input ${budget.input.toLocaleString()} tokens · ${budget.reply_reserve.toLocaleString()} reserved for reply · ${budget.remaining.toLocaleString()} left`;
+      el.title = title;
+      el.setAttribute("aria-label", title + ". Show context breakdown.");
+      if (!detail.hidden) {
+        const rows = [["Estimated input", budget.input], ["System and project instructions", budget.system], ["Tool definitions", budget.tools],
+          ["Conversation and text files", budget.history], ["Images", budget.images], ["Reply reserve", budget.reply_reserve],
+          ["Free after reserve", budget.remaining], [budget.window_reported ? "Model window" : "Assumed window", budget.window]];
+        if (budget.engine_input != null) rows.push(["Engine-reported input", budget.engine_input]);
+        detail.innerHTML = `<dl>${rows.map(([label, value]) => `<dt>${label}</dt><dd>${value.toLocaleString()}</dd>`).join("")}</dl>` +
+          (budget.over_limit ? `<p>Estimated input exceeds the reply budget.</p>` : "");
+      }
+      return;
+    }
+    closeDetail();
+    el.removeAttribute("aria-controls");
+    el.removeAttribute("aria-expanded");
+    el.setAttribute("role", "img");
+    el.tabIndex = -1;
     if (!ctxSize) { el.hidden = true; return; }
     if (code) used = (W.StrataCode.used && W.StrataCode.used()) || 0;
     else if (!msgs().length) used = 0;
@@ -123,7 +168,7 @@
       }
     } catch (e) { /* the server is restarting */ }
     measure();
-    if (ctxSize && used >= limit() && !summarising && !isBusy()) summarise();
+    if (!inCode() && ctxSize && used >= limit() && !summarising && !isBusy()) summarise();
   }
 
   // ------------------------------------------------------------------ the line where the summary begins
@@ -140,6 +185,7 @@
   function place() {
     const save = document.getElementById("export-btn");                               // next to the save button, in the box
     if (save && save.nextElementSibling !== el) save.after(el);
+    if (el.isConnected && el.nextElementSibling !== detail) el.after(detail);
   }
   let was = false, lastChat = "", lastLen = -1, lastMode = "";
   setInterval(() => {

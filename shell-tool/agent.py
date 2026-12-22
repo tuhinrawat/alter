@@ -23,6 +23,7 @@ import uuid
 
 import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
+import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
@@ -99,6 +100,7 @@ class Session:
         self.root, self.title, self.created = root, title, time.time()
         self.home = root              # where the session is stored: the project (a worker's root is its worktree)
         self.messages = []            # what the model sees (OpenAI format, without the system prompt)
+        self.context_budget = None     # numeric estimate for the latest prepared request
         self.entries = []             # what the page shows
         self.todos = []
         self.rev = 0
@@ -129,6 +131,7 @@ class Session:
         with lock:
             revision, payload = self.checkpoint.snapshot({"id": self.id, "root": self.root, "title": self.title, "created": self.created,
                     "messages": self.messages, "entries": self.entries, "todos": self.todos, "mode": self.mode,
+                    "context_budget": self.context_budget,
                     "changes": self.changes, "reads": self.reads, "notes": self.notes,
                     "parent": self.parent, "kind": self.kind, "owner": self.owner, "branch": self.branch, "home": self.home,
                     "plan": self.plan, "plan_next": self.plan_next, "private": self.private})
@@ -140,6 +143,7 @@ class Session:
             d = json.load(f)
         s = cls(d["root"], d["id"], d.get("title", "Session"))
         s.created, s.messages, s.entries, s.todos = d.get("created", 0), d.get("messages", []), d.get("entries", []), d.get("todos", [])
+        s.context_budget = d.get("context_budget")
         s.rev = max([e.get("rev", 0) for e in s.entries] + [0])
         s.mode, s.changes, s.reads, s.notes = d.get("mode", "ask"), d.get("changes", []), d.get("reads", {}), d.get("notes", [])
         s.parent, s.kind, s.owner, s.branch = d.get("parent"), d.get("kind"), d.get("owner"), d.get("branch")
@@ -286,10 +290,16 @@ def handle(method, path, q, body):
         if not s:
             return 404, {"error": "no such session"}
         since = int(one("since") or 0)
+        if s.context_budget is None and not s.running:
+            model, ctx = model_info()
+            _, preview = prepare_code_request(s, model, ctx, stable_prefix_enabled(), preview=True)
+            if s.context_budget is None:
+                s.context_budget = preview
         with lock:
             changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
             return 200, {"id": s.id, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
-                         "entries": changed, "todos": s.todos, "mode": s.mode, "plan": s.plan, "plan_next": s.plan_next,
+                         "context_budget": s.context_budget, "entries": changed, "todos": s.todos, "mode": s.mode,
+                         "plan": s.plan, "plan_next": s.plan_next,
                          "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
     if path == "/agent/send" and method == "POST":
         s = get_session(str(body.get("session") or ""))
@@ -751,27 +761,31 @@ def system_prompt(s, *, stable_prefix=False, state=None):
     return p
 
 
-def code_messages(s, stable_prefix):
+def code_messages(s, stable_prefix, *, preview=False):
     """Attach updated project state to the next user message or completed tool group."""
     state = project_state(s)
     with lock:
         use_prefix = bool(stable_prefix and s.messages and s.messages[-1]["role"] in ("user", "tool"))
+        history = s.messages[:]
         if use_prefix:
             latest = next((m["alter_project_state"] for m in reversed(s.messages) if "alter_project_state" in m), None)
             if latest != state:
                 if "alter_project_state" in s.messages[-1]:
                     use_prefix = False   # no new boundary for the update; send current state in the system prompt
                 else:
-                    s.messages[-1] = {**s.messages[-1], "alter_project_state": state}
-        history = s.messages[:]
+                    history[-1] = {**history[-1], "alter_project_state": state}
+                    if not preview:
+                        s.messages[-1] = history[-1]
     messages = [{"role": "system", "content": system_prompt(s, stable_prefix=use_prefix, state=state)}]
     for m in history:
-        if "alter_project_state" not in m:
+        if "alter_project_state" not in m and "alter_summary" not in m and "alter_request" not in m:
             messages.append(m)
             continue
         wire = dict(m)
-        event = wire.pop("alter_project_state")
-        if use_prefix:
+        wire.pop("alter_summary", None)
+        wire.pop("alter_request", None)
+        event = wire.pop("alter_project_state", None)
+        if use_prefix and event is not None:
             note = f"[Alter project state]\n{event}"
             content = wire.get("content")
             wire["content"] = ([*content, {"type": "text", "text": note}] if isinstance(content, list)
@@ -1078,9 +1092,13 @@ def model_info():
     try:
         with urllib.request.urlopen(STRATA + "/health", timeout=5) as r:
             h = json.loads(r.read())
-        return h.get("model"), int(h.get("max_context") or 131072)
+        try:
+            window = int(h["max_context"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            window = None
+        return h.get("model"), window
     except (OSError, ValueError):
-        return None, 131072
+        return None, None
 
 
 FAST = os.environ.get("ALTER_FAST", "0") == "1"                       # fewer steps and short thinking on routine ones; on once measured
@@ -1099,10 +1117,20 @@ def step_effort(msgs):
     return "low" if tail and not any(ROUGH.search(t) for t in tail) else "medium"
 
 
-def stream(s, model, entry, *, stable_prefix=False, after_tools=None):
+def prepare_code_request(s, model, ctx, stable_prefix, *, preview=False):
+    messages, tools = code_messages(s, stable_prefix, preview=preview), tools_for(s)
+    budget = context_budget.estimate(messages, tools, ctx)
+    body = {"model": model, "messages": messages, "tools": tools, "stream": True,
+            "max_tokens": budget["reply_reserve"], "reasoning_effort": step_effort(s.messages)}
+    return body, {**budget, "preview": preview, "engine_input": None}
+
+
+def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=None):
     """One model turn, streamed into `entry`. Returns (text, tool_calls, finish)."""
-    body = {"model": model, "messages": code_messages(s, stable_prefix), "tools": tools_for(s), "stream": True,
-            "max_tokens": 16384, "reasoning_effort": step_effort(s.messages)}
+    body, budget = prepared or prepare_code_request(s, model, None, stable_prefix)
+    s.context_budget = budget
+    if budget["over_limit"]:
+        raise ValueError("The estimated input leaves too little room for a reply.")
     req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
@@ -1110,6 +1138,7 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None):
     s.phase = "waiting for the GPU"
     s.response = urllib.request.urlopen(req, timeout=900)
     first = True
+    engine_input = None
     try:
         for raw in s.response:
             if first:
@@ -1123,6 +1152,9 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None):
                 d = json.loads(line[5:])
             except ValueError:
                 continue
+            tokens = (d.get("usage") or {}).get("prompt_tokens")
+            if type(tokens) is int and tokens > 0:
+                engine_input = tokens
             ch = (d.get("choices") or [{}])[0]
             dl = ch.get("delta") or {}
             answer = dl.get("content") or ""
@@ -1149,19 +1181,15 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None):
         except Exception:      # noqa: BLE001
             pass
         s.response = None
+        s.context_budget = {**budget, "engine_input": engine_input}
+        if getattr(s, "mrid", ""):
+            usage.event(s.mrid, "context", "prompt", estimated_input=budget["input"], engine_input=engine_input,
+                        reply_reserve=budget["reply_reserve"], window=budget["window"], window_reported=budget["window_reported"])
     s.upd(entry, text=text, reasoning=reasoning)
     return text, [calls[k] for k in sorted(calls)], finish
 
 
 MAX_PICS = 6
-SUMMARY_AT = 256_000          # tokens: the length Qwen was trained on; past it Strata stretches the context and answers get less reliable
-
-
-def summary_point(ctx):
-    """When a session's history is summarised: at 256K, or at 70% of a smaller window."""
-    return min(SUMMARY_AT, ctx * 0.7)
-
-
 PIC_CHARS = 6000                                       # about what one picture costs the model to read (~1,800 tokens), counted in characters
 
 
@@ -1197,10 +1225,18 @@ def weight(messages):
     return n
 
 
-def compact(s, model, ctx, task):
-    """Replace the history with a summary so the session can go on (a model call without tools)."""
+def compact(s, model, ctx):
+    """Summarise earlier turns, keeping the latest user message and its tool results intact."""
+    indices = range(len(s.messages) - 1, -1, -1)
+    latest = next((i for i in indices if s.messages[i].get("alter_request")), None)
+    if latest is None:
+        latest = next((i for i in indices if s.messages[i]["role"] == "user"), 0)
+    earlier, current = s.messages[:latest], s.messages[latest:]
+    if not earlier or (len(earlier) == 1 and earlier[0].get("alter_summary")):
+        return False
+    s.add(kind="note", text="This session is getting long: summarising the earlier part…")
     parts, budget = [], int(ctx * 3.2 * 0.55)
-    for m in s.messages:
+    for m in earlier:
         c = m.get("content") or ""
         if isinstance(c, list):
             c = " ".join(p.get("text", "") if p.get("type") == "text" else "[a picture]" for p in c if isinstance(p, dict))
@@ -1208,24 +1244,29 @@ def compact(s, model, ctx, task):
             c = c[:1500] + (" ..." if len(c) > 1500 else "")
         calls = "; ".join(f"{t['function']['name']}({t['function']['arguments'][:300]})" for t in m.get("tool_calls") or [])
         parts.append(f"[{m['role']}] {c}" + (f"\n  calls: {calls}" if calls else ""))
-    text = "\n".join(parts)
+    text = "\n".join(parts).encode("utf-8")
     if len(text) > budget:
-        text = text[:budget // 3] + "\n... [middle left out] ...\n" + text[-budget * 2 // 3:]
-    body = {"model": model, "stream": False, "max_tokens": 3000, "reasoning_effort": "low", "messages": [
+        text = text[:budget // 3] + b"\n... [middle left out] ...\n" + text[-budget * 2 // 3:]
+    body = {"model": model, "stream": False, "reasoning_effort": "low", "messages": [
         {"role": "system", "content": "You write handover notes for a coding agent that will continue this work with no other memory."},
         {"role": "user", "content": "Summarise this coding session so the work can continue. Include: the user's goal and "
          "requests, files read and what matters in them, every change made (file and what), commands run and their results, "
-         "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text}]}
+         "decisions, open problems, and the next steps. Be specific (paths, names, errors). Session:\n\n" + text.decode("utf-8", "ignore")}]}
+    summary_budget = context_budget.estimate(body["messages"], [], ctx, max_reply=3000)
+    if summary_budget["over_limit"]:
+        return False
+    body["max_tokens"] = summary_budget["reply_reserve"]
     req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=900) as r:
         summary = json.loads(r.read())["choices"][0]["message"].get("content") or ""
     if not summary.strip():
         raise RuntimeError("the summary came back empty")
-    s.messages = [{"role": "user", "content": "[Summary of this session so far; earlier messages were summarised to free "
-                   f"context]\n{summary}\n\n[The latest request, still in progress]\n{task}"}]
+    s.messages = [{"role": "user", "content": "[Summary of earlier Code turns]\n" + summary,
+                   "alter_summary": True}] + current
     s.reads = {}                                  # read files again before editing them
     s.add(kind="note", text="Summarised the earlier part of this session to free context; continuing.")
     s.save()
+    return True
 
 
 def run(s, user_text, pics=None):
@@ -1246,13 +1287,14 @@ def run(s, user_text, pics=None):
             content = user_text + note
             if pics:                                    # pictures go to the model as image parts (Strata reads them)
                 content = [{"type": "text", "text": content}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics]
-            s.messages.append({"role": "user", "content": content})
+            s.messages.append({"role": "user", "content": content, "alter_request": True})
             s.add(kind="user", text=user_text + (f"\n\n📎 {len(pics)} picture{'s' if len(pics) > 1 else ''} attached" if pics else ""))
         task = user_text
         model, ctx = model_info()
         if not model:
             s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
             return
+        usage.watch_memory(rid, STRATA + "/metrics")
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
@@ -1286,26 +1328,29 @@ def run(s, user_text, pics=None):
                 with lock:                                  # messages sent while it works: read them before the next step
                     queued, s.inbox = s.inbox, []
                 for qid, qtext in queued:
-                    s.messages.append({"role": "user", "content": qtext})
+                    s.messages.append({"role": "user", "content": qtext, "alter_request": True})
                     task = qtext
                     for e in s.entries:
                         if e.get("id") == qid:
                             s.upd(e, queued=False)
-                size = weight(s.messages) / 3.2
-                if size > summary_point(ctx):
-                    s.add(kind="note", text="This session is getting long: summarising the earlier part…")
+                prepared = prepare_code_request(s, model, ctx, stable_prefix)
+                budget = prepared[1]
+                if budget["input"] > budget["summary_at"]:
                     try:
-                        compact(s, model, ctx, task)
+                        if compact(s, model, budget["window"]):
+                            prepared = prepare_code_request(s, model, ctx, stable_prefix)
+                            budget = prepared[1]
                     except Exception as e:      # noqa: BLE001
                         s.add(kind="error", text=f"Could not summarise ({e}). Start a new session to go on.")
                         break
-                    if weight(s.messages) / 3.2 > ctx * 0.8:
-                        s.add(kind="error", text="Still too long after summarising. Start a new session.")
-                        break
+                s.context_budget = budget
+                if budget["over_limit"]:
+                    s.add(kind="error", text="The estimated input leaves too little room for a reply. Start a new Code session with a smaller message or fewer attachments.")
+                    s.save()
+                    break
                 entry = s.add(kind="assistant", text="", reasoning="", status="streaming")
                 try:
-                    text, calls, finish = stream(s, model, entry, stable_prefix=stable_prefix,
-                                                after_tools=after_tools if rid else None)
+                    text, calls, finish = stream(s, model, entry, after_tools=after_tools if rid else None, prepared=prepared)
                 except urllib.error.HTTPError as e:
                     s.upd(entry, status="done")
                     s.add(kind="error", text=f"Strata answered HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
@@ -1660,10 +1705,11 @@ def run_child(child, parent, task):
         for step in range(CHILD_STEPS):
             if child.stop or parent.stop:
                 return "error: stopped by the user."
-            if weight(child.messages) / 3.2 > ctx * 0.7:
+            prepared = prepare_code_request(child, model, ctx, stable_prefix)
+            if prepared[1]["input"] > prepared[1]["summary_at"]:
                 return final or "error: the helper ran out of context before finishing."
             entry = child.add(kind="assistant", text="", reasoning="", status="streaming")
-            text, calls, finish = stream(child, model, entry, stable_prefix=stable_prefix)
+            text, calls, finish = stream(child, model, entry, prepared=prepared)
             child.upd(entry, status="done")
             final = text or final
             msg = {"role": "assistant", "content": text}

@@ -86,7 +86,7 @@
   if (chatList && chatList.parentNode) chatList.parentNode.insertBefore(railList, chatList.nextSibling);
   const todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
-  let used = null;            // how much of the context this Code session takes (the host counts it)
+  let used = null, contextBudget = null;
   let pmode = "ask", changes = [], lastDone = 0;
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
   const nodes = new Map();
@@ -173,6 +173,7 @@
   }
   function loadSession(id) {
     sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
+    used = contextBudget = null;
     markRail();                                    // the rail marks this session under its project
     poll();
   }
@@ -409,6 +410,7 @@
     if (!sid || mode !== "code") { timer = setTimeout(poll, 2000); return; }
     try {
       const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
+      if (d.id !== sid) return;
       if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; }
       rev = d.rev;
       d.entries.forEach(draw);
@@ -429,6 +431,7 @@
       }
       fold();
       used = typeof d.used === "number" ? d.used : used;
+      contextBudget = d.context_budget || null;
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
       if (wasRunning && !running && !gitEl.hidden) gitLoad();
       empty.hidden = log.children.length > 0;
@@ -712,6 +715,7 @@
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
     project: () => project, gitLoad: () => gitLoad(), running: () => running, used: () => (mode === "code" && sid ? used : null),
+    budget: () => (mode === "code" && sid ? contextBudget : null),
     state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),
     async openSession(root, id) {                     // from the sidebar's Tasks panel
       if (mode !== "code") setMode("code");

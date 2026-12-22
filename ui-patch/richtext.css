@@ -1145,8 +1145,12 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .st-msg--assistant .st-bubble :is(h1, h2, h3) code.inline, .rt-c__md :is(h1, h2, h3) code.inline { font-size: .82em; }
 
 /* ---- how full this chat is (richtext-context.js) */
-.rt-ctx { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+.rt-ctx { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; background: transparent; border: 0; font-family: inherit; color: var(--st-ink-muted); font-size: var(--st-fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+.rt-ctx[aria-controls] { cursor: pointer; }
 .rt-ctx[hidden] { display: none; }
+.rt-ctx__detail { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 12; width: min(290px, calc(100vw - 24px)); box-sizing: border-box; padding: 12px; border: 1px solid var(--st-line); border-radius: 8px; background: var(--st-surface); color: var(--st-ink); font-size: var(--st-fs-xs); }
+.rt-ctx__detail dl { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin: 0; }
+.rt-ctx__detail dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .rt-ctx__ring { width: 13px; height: 13px; flex: none; border-radius: 50%;
   background: conic-gradient(var(--rt-ctx-c, var(--st-ink-muted)) calc(var(--p, 0) * 360deg), var(--st-line) 0); -webkit-mask: radial-gradient(circle, transparent 3.5px, #000 4px); mask: radial-gradient(circle, transparent 3.5px, #000 4px); }
 .rt-ctx[data-tone=amber] { color: var(--st-warn-text); --rt-ctx-c: var(--st-warn); }

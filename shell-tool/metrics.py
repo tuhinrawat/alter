@@ -17,6 +17,7 @@ import re
 import statistics as st
 import threading
 import time
+import urllib.request
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -131,7 +132,44 @@ def end(rid, outcome, **kw):
     scope = "shared" if a["shared_engine"] else "estimated" if numbers["calls"] else "unavailable"
     write({"e": "end", "rid": rid, "via": a["via"], "outcome": outcome,
            "secs": round(time.perf_counter() - a["t0"], 1), **numbers,
-           "engine_scope": scope, "visual_calls": a["visual_calls"], **kw})
+           "engine_scope": scope, "visual_calls": a["visual_calls"],
+           **a.get("memory", {}), **kw})
+
+
+def record_memory(rid, hardware):
+    with lock:
+        run = active.get(rid)
+        if run is None:
+            return
+        samples = run.setdefault("memory", {})
+        for field, key in (("ram_used", "ram"), ("gpu_mem_used", "vram")):
+            value = hardware.get(field)
+            if type(value) in (int, float) and value >= 0 and math.isfinite(value):
+                peak, count = f"peak_{key}_bytes", f"{key}_samples"
+                samples[peak] = max(int(value), samples.get(peak, 0))
+                samples[count] = samples.get(count, 0) + 1
+
+
+def watch_memory(rid, url):
+    """Sample Strata hardware metrics off the Code request path."""
+    if not rid:
+        return
+
+    def sample():
+        while True:
+            with lock:
+                if rid not in active:
+                    return
+            try:
+                with urllib.request.urlopen(url, timeout=1) as response:
+                    hardware = json.loads(response.read(256_000)).get("hardware")
+                if isinstance(hardware, dict):
+                    record_memory(rid, hardware)
+            except (OSError, ValueError, AttributeError):
+                pass
+            time.sleep(2)
+
+    threading.Thread(target=sample, daemon=True).start()
 
 
 def current(via="chat"):
@@ -272,11 +310,14 @@ def timeline(x):
     b, e = x["begin"], x["end"] or {}
     stages = collections.defaultdict(float)
     waits = []
+    contexts = []
     for v in x["events"]:
         if v["e"] in ("tool", "card", "queue", "check") and v.get("secs") is not None:
             stages[v["e"]] += v["secs"]
         if v["e"] == "step_wait" and v.get("secs") is not None:
             waits.append(v["secs"])
+        if v["e"] == "context":
+            contexts.append(v)
     waits.sort()
     code = None
     if "stable_prefix" in b:
@@ -285,12 +326,18 @@ def timeline(x):
                 "active_s": round(max(0, e["secs"] - stages["card"]), 2) if e.get("secs") is not None else None,
                 "step_wait": {"count": len(waits), "median_s": round(st.median(waits), 2),
                               "p90_s": waits[math.ceil(0.9 * len(waits)) - 1]} if waits else None}
+        if contexts:
+            last = contexts[-1]
+            code["context"] = {k: last.get(k) for k in ("estimated_input", "engine_input", "reply_reserve", "window", "window_reported")}
+            code["context"]["peak_estimated_input"] = max(v["estimated_input"] for v in contexts)
+        if e.get("ram_samples") or e.get("vram_samples"):
+            code["memory"] = {k: e.get(k) for k in ("peak_ram_bytes", "peak_vram_bytes", "ram_samples", "vram_samples")}
     return {"rid": b["rid"], "via": b.get("via"), "parent": b.get("parent"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"),
             "code": code,
             "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "read_tokens", "reused_tokens", "written_tokens", "rereads", "reread_s", "engine_scope", "visual_calls")} if e else None,
             "phases": {k: round(v, 2) for k, v in stages.items()},
             "cost": round(sum(v.get("cost") or 0 for v in x["events"]), 4),
-            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified", "held")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"]][:200]}
+            "steps": [{k: v.get(k) for k in ("e", "name", "secs", "ok", "result", "decision", "covered", "found", "kinds", "app", "lane", "verified", "held")} | {"after": round(v["t"] - b["t"], 1)} for v in x["events"] if v["e"] != "context"][:200]}
 
 
 def summary(days=7):

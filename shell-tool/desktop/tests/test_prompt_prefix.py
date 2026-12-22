@@ -131,7 +131,10 @@ class Prefix(unittest.TestCase):
             message, calls, _ = agent.stream(self.session, "test-model", entry, stable_prefix=True, after_tools=5)
         self.assertEqual(message, "Done")
         self.assertEqual(calls, [])
-        event.assert_called_once_with("test", "step_wait", "next_model", secs=3.25)
+        waits = [item for item in event.call_args_list if item.args[1] == "step_wait"]
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(waits[0].args, ("test", "step_wait", "next_model"))
+        self.assertEqual(waits[0].kwargs, {"secs": 3.25})
 
     def test_analytics_keeps_variants_and_calculates_waits_for_both(self):
         for enabled in (False, True):
