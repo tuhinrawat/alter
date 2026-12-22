@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, compaction, Code inference scheduling, memory backpressure, and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report records Windows verification through the P06 repair timings at `252359e`, including the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -19,6 +19,7 @@ This report covers Windows verification of project navigation, recovery, termina
 | P03 · Code inference scheduling pilot | Gives the foreground Code session priority at the next local model-call boundary, with age-based promotion and cancellation. | All four 256K runs verified. Median time to first foreground output fell from 4.879 s to 0.505 s. | [`52d0d56`](https://github.com/tuhinrawat/alter/commit/52d0d56) |
 | P04 · Code memory guard pilot | Holds queued background Code turns during RAM or VRAM pressure and releases them when memory recovers. | All four 256K runs verified under simulated pressure. With the guard enabled, foreground first output fell from 5.133 s to 0.507 s and the background turn resumed. | [`6d105af`](https://github.com/tuhinrawat/alter/commit/6d105af) |
 | P05 · Release benchmark | Runs regression fixtures and optional live Code workloads, saves evidence, and compares matched passing runs across revisions. | All 18 fixture groups and all three live Code workloads passed on Windows at 256K. | [`e5bfca9`](https://github.com/tuhinrawat/alter/commit/e5bfca9) |
+| P06 · Repair timings | Measures prefill, generation, tool execution, and local verification inside the repair turn. | The warm 256K repair passed and matched all 13 engine calls. Generation accounted for 82% of the non-compaction resume time. | [`252359e`](https://github.com/tuhinrawat/alter/commit/252359e) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -176,6 +177,24 @@ Suite `alter-release-v1` ran on Windows 11 with Python 3.14.0 at revision `e5bfc
 | Memory guard | Passed | Foreground first output | 0.505 s | 46.406 GiB | 10.993 GiB |
 
 Memory guard ran with simulated pressure and live memory sampling. The Code priority case did not sample memory. Live project and PC file search, browser, Windows apps, research, design, and frontier-assisted workflows remain unverified. Use the saved `release.json` to compare a later revision on the same setup. [P05 Windows benchmark instructions](EVALUATION.md#p05-windows-release-benchmark)
+
+## P06 repair timings at 256K on Windows
+
+One warm optimized compaction run passed at 262,144 tokens. The task-state summary was used and all 13 engine requests matched. The repair issued five model calls and local verification issued two.
+
+| Measure | Time |
+| --- | ---: |
+| Full resume | 39.420 s |
+| Compaction | 8.000 s |
+| Resume outside compaction | 31.420 s |
+| Repair prefill | 3.197 s |
+| Repair generation | 14.939 s |
+| Repair tools | 0.033 s |
+| Local verification, including the fixture check | 12.887 s |
+| Verification prefill, included above | 1.974 s |
+| Verification generation, included above | 10.837 s |
+
+The model spent 25.776 s generating across the repair and verification calls, or 82% of the resume outside compaction. The four top-level repair measures account for 31.056 s of the 31.420 s outside compaction. This run identifies generation as the largest measured cost for this fixture. A speedup requires a paired experiment that preserves repair and verification quality. [P06 Windows benchmark instructions](EVALUATION.md#p06-repair-timings-at-256k-on-windows)
 
 ## Reproduce the checks
 
