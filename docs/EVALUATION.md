@@ -213,7 +213,7 @@ Full tables: `research/frontier-eval/compare-hard.md`.
 
 M05 runs Alter's Code agent against the Strata model already loaded on this PC. Each run creates a disposable Git project, records a failing policy check, reads three archive packets, saves and reloads the Code session, and introduces an operator file edit. The final turn must fix the policy, retain the early audit value, recover the exact old diagnostic, preserve the new route, and report the outcome of the interrupted preview as unknown. The fixture restricts edits to its temporary JSON policy. It reloads a session from disk while keeping the model server up. The fixture handles the fixed policy check and a root directory listing internally, with no shell execution.
 
-The **baseline** has M01 and P02 off. The **optimized** variant has both on. M04 stays active in both variants. These settings apply only in the benchmark process. The running Alter app keeps its own settings. M02 and M03 can be compared here once implemented.
+The default experiment compares M01 and P02 together. The **baseline** has both off, and the **optimized** variant has both on. M04 stays active and M02 is off in this experiment to match the original conditions. These settings apply only in the benchmark process.
 
 ### Run the 32K and 64K comparisons
 
@@ -255,4 +255,17 @@ Run the series more than once, alternating which variant runs first, before draw
 
 For a failed check, inspect `denied_details` in the JSON to see the stage, attempted tool, and command or path when applicable. The fixture still blocks actions outside its allow-list. `pending_checkpoint_recovered` checks the restored session, and `pending_outcome_reported_unknown` checks the model's final `pending_outcome` case-insensitively. The diagnostic must match exactly. The command exits with status 1 for a fixture or evidence failure and status 2 for a setup error.
 
-A dash means that one or more readings were unavailable. For prefill and token counts, the runner matches the engine log to successful completion requests during the timed run, including Code turns, summaries, and Alter's local verification calls. The warm-up and health checks are outside that count. The report includes `engine_log_status` and the expected and logged call counts. The default search uses the `launch` folder under Alter's configured `strata_home`. For a server with its own active engine log, add `--engine-log "<path-to-active-engine-log>"` to the `run` command.
+Performance medians use verified runs only. A dash indicates an empty set of verified runs or missing samples. For prefill and token counts, the runner matches the engine log to successful completion requests during the timed run, including Code turns, summaries, and Alter's local verification calls. The warm-up and health checks are outside that count. The report includes `engine_log_status` and the expected and logged call counts. The default search uses the `launch` folder under Alter's configured `strata_home`. For a server with its own active engine log, add `--engine-log "<path-to-active-engine-log>"` to the `run` command.
+
+## M02 task state benchmark on Windows
+
+Run the same Windows procedure in a fresh results folder. Add `--experiment task-state` to each of the four `run` commands. In this experiment **baseline** disables M02 and **optimized** enables it. Both variants use M01, P02, and M04. Use the same Qwen build, start condition, and benchmark revision across the four reports.
+
+```powershell
+python -I -B .\research\benchmark_long_session.py run --experiment task-state --context 32k --variant baseline --start warm --output "$results\32k-baseline.json"
+python -I -B .\research\benchmark_long_session.py run --experiment task-state --context 32k --variant optimized --start warm --output "$results\32k-optimized.json"
+```
+
+At 64K, replace `32k` with `64k` in the context argument and both filenames. Use the same `compare` command. **Verified** still requires exact evidence and correct policy contents. **Resume s** measures the time from submitting the final request after reload to the completion of that request, including its verification. **Resume tool steps** counts tools called during that request. Compare those first, then compare whole-run tokens and prefill. Each result also records whether the expected M02 variant was applied on resume.
+
+In the running app, reopen an existing Code session after restarting the Alter host, then send a follow-up. The note about reopening the session with its recorded task state appears near the follow-up. M02 is on by default. To disable it for normal Code requests, start the host with `ALTER_CODE_TASK_STATE=off`.

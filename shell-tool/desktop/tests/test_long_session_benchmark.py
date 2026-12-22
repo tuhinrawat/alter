@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
@@ -20,9 +22,11 @@ class LongSession(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             agent = bench.load_agent(work)
-            for window, optimized in ((32768, False), (32768, True), (65536, False), (65536, True)):
-                with self.subTest(window=window, optimized=optimized):
-                    self.scripted_case(agent, work / f"{window}-{optimized}", window, optimized)
+            for experiment in ("prompt-efficiency", "task-state"):
+                for window, optimized in ((32768, False), (32768, True), (65536, False), (65536, True)):
+                    with self.subTest(experiment=experiment, window=window, optimized=optimized):
+                        self.scripted_case(agent, work / f"{experiment}-{window}-{optimized}", window, optimized,
+                                           experiment=experiment)
 
     def test_interrupted_report_is_distinct_from_unknown_outcome(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -30,7 +34,7 @@ class LongSession(unittest.TestCase):
             agent = bench.load_agent(work)
             self.scripted_case(agent, work / "interrupted", 65536, False, pending_outcome="interrupted")
 
-    def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN"):
+    def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN", *, experiment="prompt-efficiency"):
         work.mkdir()
         turns = {}
         requests = []
@@ -72,6 +76,17 @@ class LongSession(unittest.TestCase):
             elif last.startswith(bench.FINAL):
                 self.assertTrue(any((m.get("tool_call_id") == "m05-pending" or m.get("alter_summary"))
                                     and "outcome is unknown" in m.get("content", "") for m in session.messages))
+                wire = prepared[0]["messages"]
+                state_on = experiment == "task-state" and optimized
+                state_messages = [agent.text_of(message) for message in wire if "[Alter Code task state]" in agent.text_of(message)]
+                self.assertEqual(bool(state_messages), state_on)
+                self.assertTrue(all("alter_task_state" not in m and "alter_request_id" not in m for m in wire))
+                if state_on:
+                    resumed = state_messages[-1].split("[Alter Code task state]\n", 1)[1]
+                    saved = json.loads(resumed.split("\n", 1)[1])
+                    self.assertEqual(saved["first_session_request"], bench.EARLY)
+                    self.assertIn({"tool": "run_command", "action": bench.PENDING, "outcome": "unknown"}, saved["interrupted_actions"])
+                    self.assertEqual(saved["recorded_test_results"][0]["diagnostic"], bench.DIAGNOSTIC)
                 plan = [("run_command", {"command": bench.ROOT_LISTINGS[-1]}),
                         ("read_file", {"path": "failure.log", "offset": 401, "limit": 1}),
                         ("read_file", {"path": "policy.json"}),
@@ -93,13 +108,14 @@ class LongSession(unittest.TestCase):
             session.upd(entry, text=answer)
             return answer, [], "stop"
 
-        with bench.fixture(agent, work, optimized, log) as host, \
+        with bench.fixture(agent, work, optimized, log, experiment=experiment) as host, \
                 patch.object(agent, "model_info", return_value=("fixture-model", window)), \
                 patch.object(agent, "stream", side_effect=stream), \
                 patch.object(agent.usage, "watch_memory"), \
                 patch.object(agent.critic, "EVERY", 0), \
                 patch.object(agent.urllib.request, "urlopen", side_effect=send):
-            result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None)
+            result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None,
+                                    experiment=experiment)
             failed = [key for key, passed in result["evidence"].items() if not passed]
             if pending_outcome == "interrupted":
                 self.assertFalse(result["verified"], result)
@@ -116,6 +132,13 @@ class LongSession(unittest.TestCase):
             self.assertEqual(result["metrics"]["engine_logged_calls"], len(requests) - 1)
             self.assertEqual(result["metrics"]["engine_log_status"], "matched")
             self.assertEqual(result["metrics"]["fresh_tokens"], (len(requests) - 1) * 4)
+            if experiment == "task-state":
+                self.assertEqual(result["case"], bench.TASK_STATE_CASE)
+                self.assertTrue(result["evidence"]["task_state_variant_applied"])
+                self.assertEqual(os.environ["ALTER_TOOL_OBSERVATIONS"], "on")
+                self.assertEqual(os.environ["ALTER_CODE_PROMPT_PREFIX"], "on")
+                self.assertEqual(result["metrics"]["resume_tool_steps"], 5)
+                self.assertLessEqual(result["metrics"]["resume_s"], result["elapsed_s"])
             self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.EXPECTED)
             self.assertEqual(host.commands, [{"stage": "baseline", "exit": 1}, {"stage": "fix", "exit": 0}])
             self.assertEqual(result["summaries"] > 0, window == 32768)
@@ -202,6 +225,27 @@ class LongSession(unittest.TestCase):
 
                 log.write_text("", encoding="utf-8")
                 self.assertEqual(bench.engine_metrics(rows, 2, agent.usage, start)["engine_log_status"], "log_changed")
+
+    def test_task_state_comparison_excludes_failed_run_timings(self):
+        shared = {"case": bench.TASK_STATE_CASE, "context": 32768, "model": "fixture-model", "revision": "fixture",
+                  "start": "warm", "fast_mode": False, "policy_checks": {}}
+        reports = (
+            {**shared, "variant": "baseline", "verified": False, "elapsed_s": 88,
+             "evidence": {"pending_checkpoint_recovered": False}, "metrics": {"resume_s": 55}},
+            {**shared, "variant": "optimized", "verified": False, "elapsed_s": 90,
+             "evidence": {"pending_checkpoint_recovered": False}, "metrics": {"resume_s": 56}},
+            {**shared, "variant": "optimized", "verified": True, "elapsed_s": 12,
+             "evidence": {"pending_checkpoint_recovered": True}, "metrics": {"resume_s": 4, "resume_tool_steps": 2}},
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [Path(folder) / f"report-{i}.json" for i in range(len(reports))]
+            for path, report in zip(paths, reports):
+                path.write_text(json.dumps(report), encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertTrue(bench.compare(paths))
+        self.assertIn("| 32K | baseline | 0/1 | — |", output.getvalue())
+        self.assertIn("| 32K | optimized | 1/2 | 12.00 | — | — | — | — | — | 4.00 | 2.0 |", output.getvalue())
 
 
 if __name__ == "__main__":

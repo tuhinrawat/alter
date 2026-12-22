@@ -102,6 +102,22 @@ class ContextBudget(unittest.TestCase):
                 agent.stream(self.session, "model", {}, prepared=prepared)
             send.assert_not_called()
 
+    def test_optional_task_state_yields_to_the_user_prompt_when_space_is_tight(self):
+        agent = self.agent
+        message = user("Read the current file before resuming.")
+        self.session.messages = [message]
+        original, budget = agent.prepare_code_request(self.session, "model", 32768, False, preview=True)
+        window = (4 * budget["input"] + 2) // 3
+        message["alter_task_state"] = {"first_session_request": "Earlier request."}
+        with patch.dict(agent.os.environ, {"ALTER_CODE_TASK_STATE": "on"}):
+            full = agent.code_messages(self.session, False, preview=True)
+            self.assertIn("Earlier request.", full[-1]["content"])
+            self.assertTrue(agent.context_budget.estimate(full, original["tools"], window)["over_limit"])
+            body, fitted = agent.prepare_code_request(self.session, "model", window, False, preview=True)
+        self.assertFalse(fitted["over_limit"])
+        self.assertEqual(body["messages"], original["messages"])
+        self.assertEqual(message["alter_task_state"]["first_session_request"], "Earlier request.")
+
     def test_summary_preserves_the_current_request_and_its_attachment(self):
         agent = self.agent
         current = user([{"type": "text", "text": "Keep these exact words."},

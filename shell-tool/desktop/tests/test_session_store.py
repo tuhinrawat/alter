@@ -1,6 +1,7 @@
 """Checkpoint ordering and interrupted tool turns without a running host."""
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import session_store as S                         # noqa: E402
+import task_state                                 # noqa: E402
 
 
 class Checkpoints(unittest.TestCase):
@@ -63,6 +65,30 @@ class Recovery(unittest.TestCase):
         self.assertEqual(S.recover_messages(messages), messages)
         messages.append({"role": "assistant", "tool_calls": [{"id": "unfinished"}]})
         self.assertEqual(S.recover_messages(messages)[-1]["tool_call_id"], "unfinished")
+
+
+class TaskState(unittest.TestCase):
+    def test_projection_uses_history_and_recorded_results_from_the_checkpoint(self):
+        entries = [
+            {"kind": "user", "text": "Keep the original tag.\n\n[Attached file: sheet.txt]\nprivate fixture body"},
+            {"kind": "user", "text": "Use the operator's new route."},
+            {"kind": "user", "text": "Undelivered instruction", "queued": True},
+            {"kind": "user", "id": "resume", "text": "Continue the task."},
+            {"kind": "tool", "name": "run_command", "args": {"command": "unittest"},
+             "outcome": {"exit_code": 1, "failed": True, "diagnostics": [{"text": "FAIL: route missing", "start_line": 8}]}},
+            {"kind": "tool", "name": "run_command", "args": {"command": "unittest --background"}, "status": "done"},
+            {"kind": "tool", "name": "run_command", "args": {"command": "export-preview"}, "outcome_unknown": True},
+        ]
+        changes = [{"path": "current.json", "undone": False}, {"path": "reverted.json", "undone": True}]
+        state = task_state.capture(entries, changes, [{"text": "Test the route", "status": "pending"}], re.compile("unittest"),
+                                   request_id="resume")
+        self.assertEqual(state["first_session_request"], "Keep the original tag.")
+        self.assertEqual(state["recent_prior_requests"], ["Use the operator's new route."])
+        self.assertEqual(state["recorded_edit_paths"], ["current.json"])
+        self.assertEqual(state["recorded_todos"], [{"text": "Test the route", "status": "pending"}])
+        self.assertEqual(state["recorded_test_results"], [{"command": "unittest", "exit_code": 1, "result": "failed",
+                                                          "diagnostic": "FAIL: route missing", "output_line": 8}])
+        self.assertEqual(state["interrupted_actions"], [{"tool": "run_command", "action": "export-preview", "outcome": "unknown"}])
 
 
 if __name__ == "__main__":

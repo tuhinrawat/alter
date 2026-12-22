@@ -27,6 +27,7 @@ import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
+import task_state
 import tool_observations as observations
 from session_store import Checkpoint, recover_messages
 import critic
@@ -112,6 +113,7 @@ class Session:
         self.reads = {}               # full path -> read revision (or legacy mtime)
         self.inbox = []               # messages sent while it works (steering)
         self.notes = []               # things the model should hear with the next message (e.g. an Undo)
+        self.resume_pending = False   # a reopened session can attach its task state to the next user request
         self.last_change = None
         self.parent = None            # sub-agents: the session that delegated, the kind, and whose tab approves
         self.kind = None
@@ -150,12 +152,15 @@ class Session:
         s.home = d.get("home") or root
         s.plan, s.plan_next = d.get("plan"), bool(d.get("plan_next"))
         s.private = bool(d.get("private"))
+        s.resume_pending = bool(s.entries) and not s.kind
         repaired_messages = recover_messages(s.messages)
         interrupted = len(repaired_messages) != len(s.messages)
         s.messages = repaired_messages
         for e in s.entries:                          # a run cut off by a restart is not running any more
             if e.get("status") in ("running", "waiting", "streaming"):
                 e["status"] = "stopped"
+                if e.get("kind") == "tool" and e.get("name") not in READ_ONLY:
+                    e["outcome_unknown"] = True
                 interrupted = True
         if interrupted:
             s.reads.clear()
@@ -701,6 +706,10 @@ def stable_prefix_enabled():
     return os.environ.get("ALTER_CODE_PROMPT_PREFIX") == "on"
 
 
+def task_state_enabled(s):
+    return not s.kind and os.environ.get("ALTER_CODE_TASK_STATE", "on") != "off"
+
+
 def system_prompt(s, *, stable_prefix=False, state=None):
     name, text = T.instructions(s.root)
     context = ("Alter attaches project state as context to conversation messages. Use the latest attached state. "
@@ -761,7 +770,7 @@ def system_prompt(s, *, stable_prefix=False, state=None):
     return p
 
 
-def code_messages(s, stable_prefix, *, preview=False):
+def code_messages(s, stable_prefix, *, preview=False, include_task_state=True):
     """Attach updated project state to the next user message or completed tool group."""
     state = project_state(s)
     with lock:
@@ -778,15 +787,22 @@ def code_messages(s, stable_prefix, *, preview=False):
                         s.messages[-1] = history[-1]
     messages = [{"role": "system", "content": system_prompt(s, stable_prefix=use_prefix, state=state)}]
     for m in history:
-        if "alter_project_state" not in m and "alter_summary" not in m and "alter_request" not in m:
+        if not {"alter_project_state", "alter_summary", "alter_request", "alter_request_id", "alter_task_state"} & m.keys():
             messages.append(m)
             continue
         wire = dict(m)
         wire.pop("alter_summary", None)
         wire.pop("alter_request", None)
+        wire.pop("alter_request_id", None)
+        saved_task = wire.pop("alter_task_state", None)
         event = wire.pop("alter_project_state", None)
+        notes = []
         if use_prefix and event is not None:
-            note = f"[Alter project state]\n{event}"
+            notes.append(f"[Alter project state]\n{event}")
+        if saved_task and include_task_state and task_state_enabled(s):
+            notes.append(task_state.prompt(saved_task))
+        if notes:
+            note = "\n\n".join(notes)
             content = wire.get("content")
             wire["content"] = ([*content, {"type": "text", "text": note}] if isinstance(content, list)
                                else f"{content or ''}\n\n{note}")
@@ -1120,6 +1136,9 @@ def step_effort(msgs):
 def prepare_code_request(s, model, ctx, stable_prefix, *, preview=False):
     messages, tools = code_messages(s, stable_prefix, preview=preview), tools_for(s)
     budget = context_budget.estimate(messages, tools, ctx)
+    if budget["over_limit"] and task_state_enabled(s) and any(m.get("alter_task_state") for m in s.messages):
+        messages = code_messages(s, stable_prefix, preview=True, include_task_state=False)
+        budget = context_budget.estimate(messages, tools, ctx)
     body = {"model": model, "messages": messages, "tools": tools, "stream": True,
             "max_tokens": budget["reply_reserve"], "reasoning_effort": step_effort(s.messages)}
     return body, {**budget, "preview": preview, "engine_input": None}
@@ -1261,6 +1280,11 @@ def compact(s, model, ctx):
         summary = json.loads(r.read())["choices"][0]["message"].get("content") or ""
     if not summary.strip():
         raise RuntimeError("the summary came back empty")
+    if task_state_enabled(s) and not current[0].get("alter_task_state"):
+        with lock:
+            recorded = task_state.capture(s.entries, s.changes, s.todos, TEST_RX, request_id=current[0].get("alter_request_id"))
+        if recorded:
+            current[0] = {**current[0], "alter_task_state": recorded}
     s.messages = [{"role": "user", "content": "[Summary of earlier Code turns]\n" + summary,
                    "alter_summary": True}] + current
     s.reads = {}                                  # read files again before editing them
@@ -1287,8 +1311,16 @@ def run(s, user_text, pics=None):
             content = user_text + note
             if pics:                                    # pictures go to the model as image parts (Strata reads them)
                 content = [{"type": "text", "text": content}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics]
-            s.messages.append({"role": "user", "content": content, "alter_request": True})
-            s.add(kind="user", text=user_text + (f"\n\n📎 {len(pics)} picture{'s' if len(pics) > 1 else ''} attached" if pics else ""))
+            with lock:
+                recorded = task_state.capture(s.entries, s.changes, s.todos, TEST_RX) if s.resume_pending and task_state_enabled(s) else {}
+                s.resume_pending = False
+                if recorded:
+                    s.add(kind="note", text="Reopened this Code session with its recorded task state.")
+                user = s.add(kind="user", text=user_text + (f"\n\n📎 {len(pics)} picture{'s' if len(pics) > 1 else ''} attached" if pics else ""))
+                message = {"role": "user", "content": content, "alter_request": True, "alter_request_id": user["id"]}
+                if recorded:
+                    message["alter_task_state"] = recorded
+                s.messages.append(message)
         task = user_text
         model, ctx = model_info()
         if not model:
@@ -1328,7 +1360,7 @@ def run(s, user_text, pics=None):
                 with lock:                                  # messages sent while it works: read them before the next step
                     queued, s.inbox = s.inbox, []
                 for qid, qtext in queued:
-                    s.messages.append({"role": "user", "content": qtext, "alter_request": True})
+                    s.messages.append({"role": "user", "content": qtext, "alter_request": True, "alter_request_id": qid})
                     task = qtext
                     for e in s.entries:
                         if e.get("id") == qid:

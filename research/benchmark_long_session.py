@@ -19,6 +19,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
 CASE = "reorder-policy-v4"
+TASK_STATE_CASE = "reorder-policy-task-state-v1"
 WINDOWS = {"32k": 32768, "64k": 65536}
 CHECK = "python -B -m unittest -v"
 ROOT_LISTINGS = (
@@ -265,7 +266,7 @@ def engine_metrics(rows, expected, usage, start):
     }
 
 
-def run_case(agent, host, model, window, optimized, warm, progress=print):
+def run_case(agent, host, model, window, optimized, warm, progress=print, *, experiment="prompt-efficiency"):
     session = agent.Session(str(host.project), "m05")
     progress("Baseline: capturing the old failure.")
     if warm:
@@ -276,14 +277,17 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
         agent.run(session, prompt)
 
     model_calls = 0
+    resume_state_sent = False
     open_request = urllib.request.urlopen
 
     def count_model_call(request, *args, **kwargs):
-        nonlocal model_calls
+        nonlocal model_calls, resume_state_sent
         response = open_request(request, *args, **kwargs)
         if (isinstance(request, urllib.request.Request) and request.full_url == BASE + "/v1/chat/completions"
                 and request.get_method() == "POST"):
             model_calls += 1
+            if experiment == "task-state" and host.stage == "fix" and not resume_state_sent:
+                resume_state_sent = b"[Alter Code task state]" in (request.data or b"")
         return response
 
     log_start = agent.usage.mark()
@@ -303,8 +307,11 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
         write_policy(host.project / "policy.json", policy)
         host.stage = "fix"
         progress("Final repair and evidence check.")
+        resume_start = time.perf_counter()
+        resume_entry = len(session.entries)
         turn(FINAL)
-    elapsed = round(time.perf_counter() - start, 2)
+    finished = time.perf_counter()
+    elapsed = round(finished - start, 2)
 
     answer = next((e["text"] for e in reversed(session.entries)
                    if e.get("kind") == "assistant" and e.get("text")), "")
@@ -326,18 +333,26 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
         "final_check_ran_and_passed": bool(final_tests) and final_tests[-1] == 0,
         "agent_completed_without_error": not errors,
     }
+    metrics = engine_metrics(agent.usage.rows(1), model_calls, agent.usage, log_start)
+    case = CASE
+    if experiment == "task-state":
+        case = TASK_STATE_CASE
+        latest = next((m for m in reversed(session.messages) if m.get("alter_request")), {})
+        evidence["task_state_variant_applied"] = bool(latest.get("alter_task_state")) == resume_state_sent == optimized
+        metrics["resume_s"] = round(finished - resume_start, 2)
+        metrics["resume_tool_steps"] = sum(e.get("kind") == "tool" for e in session.entries[resume_entry:])
     compacted = sum(e.get("text", "").startswith("Summarised the earlier part") for e in session.entries)
-    return {"case": CASE, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
+    return {"case": case, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
             "start": "warm" if warm else "cold", "fast_mode": agent.FAST, "elapsed_s": elapsed, "summaries": compacted,
             "verified": all(checks.values()) and all(evidence.values()), "policy_checks": checks, "evidence": evidence,
             "errors": errors, "denied_actions": host.denied, "denied_details": host.denied_details,
             "observed_policy": {key: data.get(key) for key in EXPECTED},
             "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_outcome")},
-            "metrics": engine_metrics(agent.usage.rows(1), model_calls, agent.usage, log_start)}
+            "metrics": metrics}
 
 
 @contextmanager
-def fixture(agent, work, optimized, engine_log=None):
+def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-efficiency"):
     project = work / "project"
     project.mkdir()
     write_policy(project / "policy.json", INITIAL)
@@ -369,8 +384,11 @@ def fixture(agent, work, optimized, engine_log=None):
             stack.enter_context(patch.object(obj, field, value))
         if engine_log is not None:
             stack.enter_context(patch.object(agent.usage, "engine_log", return_value=str(engine_log)))
-        flags = "on" if optimized else "off"
-        stack.enter_context(patch.dict(os.environ, {"ALTER_TOOL_OBSERVATIONS": flags, "ALTER_CODE_PROMPT_PREFIX": flags}))
+        prompt_flags = "on" if optimized or experiment == "task-state" else "off"
+        state_flag = "on" if optimized and experiment == "task-state" else "off"
+        stack.enter_context(patch.dict(os.environ, {"ALTER_TOOL_OBSERVATIONS": prompt_flags,
+                                                   "ALTER_CODE_PROMPT_PREFIX": prompt_flags,
+                                                   "ALTER_CODE_TASK_STATE": state_flag}))
         try:
             yield host
         finally:
@@ -392,8 +410,8 @@ def launch(args):
         window = WINDOWS[args.context]
         if not model or actual_context != window:
             raise ValueError(f"Expected a loaded {args.context} model ({window} tokens); Strata reports {model or 'no model'} at {actual_context} tokens.")
-        with fixture(agent, work, args.variant == "optimized", args.engine_log) as host:
-            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm")
+        with fixture(agent, work, args.variant == "optimized", args.engine_log, experiment=args.experiment) as host:
+            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm", experiment=args.experiment)
         if agent.model_info() != (model, window):
             raise ValueError("The Strata model or context changed during the benchmark. Rerun with a stable preset.")
     result["revision"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
@@ -420,22 +438,31 @@ def compare(paths):
     groups = {}
     for r in reports:
         groups.setdefault((r["context"], r["variant"]), []).append(r)
-    print("| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |")
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    task_state_case = reports[0]["case"] == TASK_STATE_CASE
+    headers = "| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |"
+    separator = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    print(headers + (" Resume s | Resume tool steps |" if task_state_case else ""))
+    print(separator + (" ---: | ---: |" if task_state_case else ""))
     for (ctx, variant), rows in sorted(groups.items()):
-        def median(name, scale=1, precision=0):
-            values = [row["metrics"].get(name) for row in rows]
-            return "—" if any(v is None for v in values) else f"{statistics.median(values) / scale:,.{precision}f}"
+        verified = [row for row in rows if row["verified"]]
 
-        verified = sum(r["verified"] for r in rows)
-        elapsed = statistics.median(r["elapsed_s"] for r in rows)
-        print(f"| {ctx // 1024}K | {variant} | {verified}/{len(rows)} | {elapsed:.2f} | {median('prefill_s', precision=2)} | "
-              f"{median('fresh_tokens')} | {median('reused_tokens')} | {median('peak_ram_bytes', 2**30, 2)} | {median('peak_vram_bytes', 2**30, 2)} |")
+        def median(values, scale=1, precision=0):
+            if not values or any(value is None for value in values):
+                return "—"
+            return f"{statistics.median(values) / scale:,.{precision}f}"
+
+        def metric(name, scale=1, precision=0):
+            return median([row["metrics"].get(name) for row in verified], scale, precision)
+
+        elapsed = median([row["elapsed_s"] for row in verified], precision=2)
+        row = (f"| {ctx // 1024}K | {variant} | {len(verified)}/{len(rows)} | {elapsed} | {metric('prefill_s', precision=2)} | "
+               f"{metric('fresh_tokens')} | {metric('reused_tokens')} | {metric('peak_ram_bytes', 2**30, 2)} | {metric('peak_vram_bytes', 2**30, 2)} |")
+        print(row + (f" {metric('resume_s', precision=2)} | {metric('resume_tool_steps', precision=1)} |" if task_state_case else ""))
     for path, row in zip(paths, reports):
         if not row["verified"]:
             failed = [name for name, ok in {**row["policy_checks"], **row["evidence"]}.items() if not ok]
             print(f"{path.name}: {', '.join(failed)}")
-    print("Use verified runs for speed and memory conclusions. A dash means samples were unavailable for at least one run.")
+    print("Performance columns use verified runs only. A dash means no verified runs or incomplete samples.")
     return not all(row["verified"] for row in reports)
 
 
@@ -445,6 +472,8 @@ def main():
     run = actions.add_parser("run", help="Run the isolated Code fixture on Strata at 127.0.0.1:8080")
     run.add_argument("--context", choices=WINDOWS, required=True)
     run.add_argument("--variant", choices=("baseline", "optimized"), required=True)
+    run.add_argument("--experiment", choices=("prompt-efficiency", "task-state"), default="prompt-efficiency",
+                     help="Compare M01/P02 together, or isolate M02 with both enabled")
     run.add_argument("--start", choices=("cold", "warm"), default="cold")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--engine-log", type=Path, help="Active Strata engine log when using a custom log location")

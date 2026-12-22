@@ -42,6 +42,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Steering:** send a message while it works and it reads it at the next step. Stop any time.
 - **Background sessions:** several sessions per project; the Tasks panel shows them all.
 - **Long sessions** are summarised automatically, so they do not overflow the context.
+- **Resuming Code work.** When you reopen a saved session and send a message, Alter gives the local model a short record of earlier requests, edits, test results, and actions whose outcomes are unknown. The Code session shows a note when it loads that record. Alter also includes this record after summarising older conversation context.
 - **Git panel:** status, diff, stage, commit and branch, from the sidebar.
 
 ## Frontier supervision
