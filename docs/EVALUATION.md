@@ -30,6 +30,24 @@ The comparison measures characters added to model-facing tool history for identi
 
 M01 is a pilot. Set the Windows user environment variable `ALTER_TOOL_OBSERVATIONS=on`, then sign out of Windows and back in so the automatically started Alter host inherits it. In a fresh Code session, run a verbose build or read a large source file and then request specific omitted lines. Terminal transcript downloads and the existing Code tool cards remain available. The model can reclaim file lines with `read_file` and the supplied revision, or original terminal lines with `read_output`. If the file has changed, ask for a fresh read. To restore the prior prompt path, remove the variable and start a new Windows sign-in session. A fresh Code session gives a clean comparison in either mode.
 
+### Measure prompt reuse on Windows
+
+P02 keeps the reusable Code instructions at the front of each request. When Git branch, changed-file count, or date changes, Alter records the current state on the new user message or tool result. Project instructions and permission mode still refresh on every turn. This is an opt-in pilot under `ALTER_CODE_PROMPT_PREFIX`.
+
+Run the request-shape and timing fixtures, then update the Analytics panel from the Alter folder.
+
+```powershell
+python .\research\evaluate_local.py --only prompt_prefix --only metrics --only tool_observations
+python -I .\ui-patch\apply_ui_patch.py
+```
+
+1. Leave `ALTER_TOOL_OBSERVATIONS=on` for both runs. Set `ALTER_CODE_PROMPT_PREFIX=off` for the comparison run with `[Environment]::SetEnvironmentVariable('ALTER_CODE_PROMPT_PREFIX', 'off', 'User')`. Sign out of Windows and back in so the Alter host inherits it, and start the same Strata model and context preset you will use for the pilot.
+2. Open a fresh Code session in a disposable Git checkout. Use an edit-heavy task with known acceptance tests. Ask Alter to read, edit and verify several distinct files so the changed-file count changes during the request. Keep the same approval mode and frontier settings, and run only one request at a time. Use the same warm-up and several repetitions per mode, restoring each test checkout to the same starting commit between runs.
+3. Set `ALTER_CODE_PROMPT_PREFIX=on` using the same command with `'on'`, sign out and back in, and repeat the task and checks. Analytics should label each Code request with its P02 and M01 settings.
+4. In **Analytics**, open each request and record median and p90 between-step wait, active request time excluding recorded approval wait, and the engine's new/read and reused input tokens. A between-step sample starts after the tool batch completes and ends at the next streamed text, reasoning, or tool call. Compare only comparable runs with known engine totals. Verify the same expected files, tests, and approval behavior manually.
+
+The pilot target is at least 20% lower median between-step wait on matched tasks, with no p90 increase and the same verified completion. The fixtures verify request construction and timing bookkeeping. The performance target requires live Windows runs. Return to the prior prompt path by setting P02 to `off` and starting a new Windows sign-in session. M01 can stay on.
+
 19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
 frontier calls in `projects-data\frontier\` (ledger and sent log).
 

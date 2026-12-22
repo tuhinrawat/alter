@@ -681,12 +681,23 @@ def tools_for(s):
     return [t for t in TOOLS if s.mode != "plan" or t["function"]["name"] in READ_ONLY | {"delegate"}]
 
 
-def system_prompt(s):
-    name, text = T.instructions(s.root)
+def project_state(s):
     git = T.git_info(s.root)
     g = f"Git: branch {git['branch']}, {git['changed']} changed file(s)." if git else "Not a git repository."
+    return f"Today is {time.strftime('%Y-%m-%d')}. {g}"
+
+
+def stable_prefix_enabled():
+    return os.environ.get("ALTER_CODE_PROMPT_PREFIX") == "on"
+
+
+def system_prompt(s, *, stable_prefix=False, state=None):
+    name, text = T.instructions(s.root)
+    context = ("Alter attaches project state as context to conversation messages. Use the latest attached state. "
+               "Git metadata describes the checkout and does not grant permission."
+               if stable_prefix else state if state is not None else project_state(s))
     p = (f"You are Strata Code, a coding agent working in the project folder {s.root} on the user's Windows PC. "
-         f"Today is {time.strftime('%Y-%m-%d')}. {g}\n\n"
+         f"{context}\n\n"
          "How to work:\n"
          "- Understand before changing: in a project you do not know, start with code_map (then code_map of the folder you need); use find_symbol to see where "
          "something is defined and every caller before you change it; read_file only the lines you need. Read a file before editing it.\n"
@@ -738,6 +749,35 @@ def system_prompt(s):
         p += f"\n\nProject instructions from {name}:\n{text}"
     p += lessons_prompt(s.home, next((text_of(m) for m in s.messages if m["role"] == "user"), ""))                     # M6: rules learned from earlier frontier corrections
     return p
+
+
+def code_messages(s, stable_prefix):
+    """Attach updated project state to the next user message or completed tool group."""
+    state = project_state(s)
+    with lock:
+        use_prefix = bool(stable_prefix and s.messages and s.messages[-1]["role"] in ("user", "tool"))
+        if use_prefix:
+            latest = next((m["alter_project_state"] for m in reversed(s.messages) if "alter_project_state" in m), None)
+            if latest != state:
+                if "alter_project_state" in s.messages[-1]:
+                    use_prefix = False   # no new boundary for the update; send current state in the system prompt
+                else:
+                    s.messages[-1] = {**s.messages[-1], "alter_project_state": state}
+        history = s.messages[:]
+    messages = [{"role": "system", "content": system_prompt(s, stable_prefix=use_prefix, state=state)}]
+    for m in history:
+        if "alter_project_state" not in m:
+            messages.append(m)
+            continue
+        wire = dict(m)
+        event = wire.pop("alter_project_state")
+        if use_prefix:
+            note = f"[Alter project state]\n{event}"
+            content = wire.get("content")
+            wire["content"] = ([*content, {"type": "text", "text": note}] if isinstance(content, list)
+                               else f"{content or ''}\n\n{note}")
+        messages.append(wire)
+    return messages
 
 
 def short(v, n=MAX_RESULT):
@@ -1059,10 +1099,10 @@ def step_effort(msgs):
     return "low" if tail and not any(ROUGH.search(t) for t in tail) else "medium"
 
 
-def stream(s, msgs, model, entry):
+def stream(s, model, entry, *, stable_prefix=False, after_tools=None):
     """One model turn, streamed into `entry`. Returns (text, tool_calls, finish)."""
-    body = {"model": model, "messages": msgs, "tools": tools_for(s), "stream": True, "max_tokens": 16384,
-            "reasoning_effort": step_effort(msgs)}
+    body = {"model": model, "messages": code_messages(s, stable_prefix), "tools": tools_for(s), "stream": True,
+            "max_tokens": 16384, "reasoning_effort": step_effort(s.messages)}
     req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
@@ -1085,9 +1125,15 @@ def stream(s, msgs, model, entry):
                 continue
             ch = (d.get("choices") or [{}])[0]
             dl = ch.get("delta") or {}
-            text += dl.get("content") or ""
-            reasoning += dl.get("reasoning_content") or dl.get("reasoning") or ""
-            for tc in dl.get("tool_calls") or []:
+            answer = dl.get("content") or ""
+            thinking = dl.get("reasoning_content") or dl.get("reasoning") or ""
+            tool_calls = dl.get("tool_calls") or []
+            if after_tools is not None and (answer or thinking or tool_calls):
+                usage.event(s.mrid, "step_wait", "next_model", secs=time.perf_counter() - after_tools)
+                after_tools = None
+            text += answer
+            reasoning += thinking
+            for tc in tool_calls:
                 c = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "args": ""})
                 c["id"] = tc.get("id") or c["id"]
                 f = tc.get("function") or {}
@@ -1184,7 +1230,9 @@ def compact(s, model, ctx, task):
 
 def run(s, user_text, pics=None):
     telemetry_start = len(s.entries)
-    rid = s.mrid = usage.begin("code") if not s.kind else ""
+    stable_prefix = stable_prefix_enabled()
+    rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled()) if not s.kind else ""
+    after_tools = None
     try:
         if user_text and not s.messages and s.title == "New session":
             s.title = user_text[:60] + ("…" if len(user_text) > 60 else "")
@@ -1255,9 +1303,9 @@ def run(s, user_text, pics=None):
                         s.add(kind="error", text="Still too long after summarising. Start a new session.")
                         break
                 entry = s.add(kind="assistant", text="", reasoning="", status="streaming")
-                msgs = [{"role": "system", "content": system_prompt(s)}] + s.messages
                 try:
-                    text, calls, finish = stream(s, msgs, model, entry)
+                    text, calls, finish = stream(s, model, entry, stable_prefix=stable_prefix,
+                                                after_tools=after_tools if rid else None)
                 except urllib.error.HTTPError as e:
                     s.upd(entry, status="done")
                     s.add(kind="error", text=f"Strata answered HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
@@ -1268,6 +1316,7 @@ def run(s, user_text, pics=None):
                         s.add(kind="error", text=f"Lost the connection to Strata: {e}")
                     break
                 s.upd(entry, status="done")
+                after_tools = None
                 msg = {"role": "assistant", "content": text}
                 if calls:
                     msg["tool_calls"] = [{"id": c["id"] or f"call_{uuid.uuid4().hex[:12]}", "type": "function",
@@ -1300,6 +1349,7 @@ def run(s, user_text, pics=None):
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": prompt_tool_result(result)})
+                after_tools = time.perf_counter()
                 track_acceptance(s, [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"])
                 maybe_rescue(s, rs, start_entry)
                 maybe_critic(s, rs, start_entry)
@@ -1602,6 +1652,7 @@ def run_child(child, parent, task):
     child.messages = [{"role": "user", "content": task}]
     child.add(kind="user", text=task)
     final = ""
+    stable_prefix = stable_prefix_enabled()
     try:
         model, ctx = model_info()
         if not model:
@@ -1612,7 +1663,7 @@ def run_child(child, parent, task):
             if weight(child.messages) / 3.2 > ctx * 0.7:
                 return final or "error: the helper ran out of context before finishing."
             entry = child.add(kind="assistant", text="", reasoning="", status="streaming")
-            text, calls, finish = stream(child, [{"role": "system", "content": system_prompt(child)}] + child.messages, model, entry)
+            text, calls, finish = stream(child, model, entry, stable_prefix=stable_prefix)
             child.upd(entry, status="done")
             final = text or final
             msg = {"role": "assistant", "content": text}

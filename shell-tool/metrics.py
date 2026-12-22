@@ -11,6 +11,7 @@ import contextlib
 import contextvars
 import glob
 import json
+import math
 import os
 import re
 import statistics as st
@@ -164,7 +165,7 @@ def visual_call():
 
 
 def event(rid, stage, name, secs=None, ok=None, **kw):
-    """stage: tool, card, check, plan, model, error"""
+    """stage: tool, card, check, plan, model, step_wait, error"""
     write({"e": stage, "rid": rid, "name": name, **({"secs": round(secs, 2)} if secs is not None else {}), **({"ok": ok} if ok is not None else {}), **kw})
 
 
@@ -270,10 +271,22 @@ def problems(reqs):
 def timeline(x):
     b, e = x["begin"], x["end"] or {}
     stages = collections.defaultdict(float)
+    waits = []
     for v in x["events"]:
         if v["e"] in ("tool", "card", "queue", "check") and v.get("secs") is not None:
             stages[v["e"]] += v["secs"]
+        if v["e"] == "step_wait" and v.get("secs") is not None:
+            waits.append(v["secs"])
+    waits.sort()
+    code = None
+    if "stable_prefix" in b:
+        code = {"stable_prefix": b["stable_prefix"], "bounded_observations": b.get("bounded_observations"),
+                "tests_passed": e.get("tests_passed"),
+                "active_s": round(max(0, e["secs"] - stages["card"]), 2) if e.get("secs") is not None else None,
+                "step_wait": {"count": len(waits), "median_s": round(st.median(waits), 2),
+                              "p90_s": waits[math.ceil(0.9 * len(waits)) - 1]} if waits else None}
     return {"rid": b["rid"], "via": b.get("via"), "parent": b.get("parent"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"),
+            "code": code,
             "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "read_tokens", "reused_tokens", "written_tokens", "rereads", "reread_s", "engine_scope", "visual_calls")} if e else None,
             "phases": {k: round(v, 2) for k, v in stages.items()},
             "cost": round(sum(v.get("cost") or 0 for v in x["events"]), 4),
