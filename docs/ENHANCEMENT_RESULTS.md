@@ -196,6 +196,12 @@ One warm optimized compaction run passed at 262,144 tokens. The task-state summa
 
 The model spent 25.776 s generating across the repair and verification calls, or 82% of the resume outside compaction. The four top-level repair measures account for 31.056 s of the 31.420 s outside compaction. This run identifies generation as the largest measured cost for this fixture. A speedup requires a paired experiment that preserves repair and verification quality. [P06 Windows benchmark instructions](EVALUATION.md#p06-repair-timings-at-256k-on-windows)
 
+### Compact verification first Windows comparison
+
+The first three-pair pilot at 256K used commit `cbf6266`. The full format verified 9 of 12 cases and the compact format verified 11 of 12. Engine timing matched in all 24 trials. The compact format fell back to the full format twice.
+
+The four unverified trials failed checklist coverage. Each returned the expected findings, including the correct repair with no findings. The run did not establish a speedup. The follow-up benchmark gives both formats one coverage retry and includes it in the timing. [Compact verification instructions](EVALUATION.md#compact-local-verification-pilot)
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:

@@ -339,7 +339,7 @@ The existing `prefill_s` covers the full benchmark. The four repair timings may 
 
 ### Compact local verification pilot
 
-This paired benchmark gives the full and compact reviewers the same completed repair, changed route, missing audit value, and unsupported preview claim. It freezes the extracted requirements so the format is the only comparison variable. It measures the request-versus-result comparison and any fallback calls. Requirement extraction and the full repair turn are outside these timings.
+This paired benchmark gives the full and compact reviewers the same completed repair, changed route, missing audit value, and unsupported preview claim. It freezes the extracted requirements and gives both formats one explicit coverage retry if a full-format reply omits a verdict or otherwise fails coverage. The retry names every required ID. Its time counts in the comparison. Requirement extraction and the full repair turn are outside these timings.
 
 With the same model loaded at **256K**, let other Strata requests finish and run the following in PowerShell.
 
@@ -347,12 +347,12 @@ With the same model loaded at **256K**, let other Strata requests finish and run
 Set-Location F:\alter
 git pull --ff-only origin main
 python -I -B .\research\evaluate_local.py --only long_session_benchmark --only release_evaluation
-$report = Join-Path $env:TEMP ("alter-compact-verification-" + [guid]::NewGuid().ToString("N") + ".json")
+$report = Join-Path $env:TEMP ("alter-verification-coverage-" + [guid]::NewGuid().ToString("N") + ".json")
 python -I -B .\research\benchmark_code_verification.py --context 256k --pairs 3 --output $report
 $report
 ```
 
-Each format should show **12/12 verified** and **12/12 engine matched**. A valid verdict covers each requirement once, accepts the correct repair, and identifies the seeded issue in each changed case. Compare **Median verification s**, **Median generation s**, and **Full-format fallbacks**. The wall time includes any fallback. Lower generation time and lower wall time with full verification are required to report a speedup.
+Each format should show **12/12 verified** and **12/12 engine matched**. A valid verdict covers each requirement once, accepts the correct repair, and identifies the seeded issue in each changed case. Compare **Median verification s**, **Median generation s**, **Full-format fallbacks**, and **Coverage retries**. An incomplete verdict after the retry keeps the comparison unverified and the report retains the returned statuses and missing IDs. Lower generation time and lower wall time with full verification are required to report a speedup.
 
 The benchmark explicitly selects each format and works with the default Code setting. To try the compact format in Code after evaluating it, set `ALTER_CODE_COMPACT_VERIFICATION=on` in the Alter host environment and restart the host. An incomplete or malformed compact reply uses the full format for that check. To restore the full format for all checks, set the variable to `off` and restart the host.
 

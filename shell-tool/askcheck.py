@@ -28,6 +28,9 @@ LOOK_RULES = (
     "- Limits count exactly as written: over 60 leaves 60 out, at least 60 takes it in.\n"
     "- Wording, style and order do not matter unless they were asked for. Do not ask for more than the request says.\n")
 LOOK = LOOK_RULES + 'JSON only: {"checks": [{"id": "M1", "state": "met|not met|unsure", "why": "one short sentence", "quote": "..."}]}'
+LOOK_COMPLETE = LOOK + (
+    "\nReturn one row for every identifier in VERDICT IDS, including checks that are met or unsure. "
+    "Use the identifiers exactly once, in the listed order. Before replying, check that every identifier is present.")
 LOOK_COMPACT = LOOK_RULES + (
     'Return JSON only with exactly one check for every listed id. For a met requirement use just {"id":"M1","state":"met"}. '
     'For "not met" or "unsure" add a short "why". For "not met" on an N requirement or G1 include the exact evidence as "quote". '
@@ -176,7 +179,26 @@ def compact_checks(reply, ids):
     return checks
 
 
-def look(request, answer, files, want=None, effort="none", steps="", *, compact=False):
+def review_checks(text, ids, effort, *, compact=False, retry_incomplete=False):
+    required = set(ids)
+    checks = None
+    if compact:
+        reply = D.chat([{"role": "system", "content": LOOK_COMPACT}, {"role": "user", "content": text}],
+                       max_tokens=3000, effort=effort).get("content")
+        checks = compact_checks(reply, required)
+    if checks is None:
+        checks = ask(LOOK, text, 3000, effort).get("checks")
+    if (retry_incomplete or compact) and not checks_cover(checks, required):
+        reply = D.chat([{"role": "system", "content": LOOK_COMPLETE},
+                        {"role": "user", "content": text + "\n\nVERDICT IDS: " + ", ".join(ids)}],
+                       max_tokens=3000, effort=effort).get("content") or ""
+        complete = (D.as_json(reply) or salvage(reply)).get("checks")
+        if checks_cover(complete, required):
+            return complete
+    return checks
+
+
+def look(request, answer, files, want=None, effort="none", steps="", *, compact=False, retry_incomplete=False):
     """files: {name: content} of what was made or changed; steps: what was done, as the tools reported it. -> [(what is wrong, words that show it or "")]"""
     want = want or needs(request)
     shown = {n: seen(n, t) for n, t in files.items()}
@@ -194,13 +216,7 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
             + f"\n\nANSWER to the person:\n{answer[:6000] or '(empty)'}\n\n"
             + (result or "FILES: none was made or changed")
             + (f"\n\nSTEPS that were carried out (they count for what had to be done; they are not part of the result):\n{steps[:4000]}" if steps else ""))
-    checks = None
-    if compact:
-        reply = D.chat([{"role": "system", "content": LOOK_COMPACT}, {"role": "user", "content": text}],
-                       max_tokens=3000, effort=effort).get("content")
-        checks = compact_checks(reply, {ident for ident, _ in rows})
-    if checks is None:
-        checks = ask(LOOK, text, 3000, effort).get("checks")
+    checks = review_checks(text, [ident for ident, _ in rows], effort, compact=compact, retry_incomplete=retry_incomplete)
     there = [re.sub(r"\D", "", v) for v in exact(request) if "@" not in v and holds(v, "\n".join([answer, *visible.values()]))]
     said = any(ADMITS.search(s) and ABOUT.search(s) for s in sentences(answer))
     by, hay = dict(rows), flat("\n".join([answer, *shown.values()]))

@@ -355,12 +355,16 @@ class VerificationPilot(unittest.TestCase):
         log = self.root / "verification.engine.log"
         log.touch()
 
-        def run_trial(case, mode, verdict):
-            def chat(*_args, **_kwargs):
+        def run_trial(case, mode, *verdicts):
+            responses = iter(verdicts)
+
+            def chat(messages, **_kwargs):
+                if messages[0]["content"] == self.verifier.LOOK_COMPLETE:
+                    self.assertIn("VERDICT IDS: M1, M2, M3, M4, M5, G1, G2", messages[-1]["content"])
                 with log.open("a", encoding="utf-8") as sink:
                     write_ms = 10 if mode == "compact" else 30
                     sink.write(f"strata serve: prompt 5 tokens = 0 reused + 5 read in 10 ms, 2 generated in {write_ms} ms\n")
-                return {"content": json.dumps(verdict)}
+                return {"content": json.dumps(next(responses))}
 
             with patch.object(self.verifier.D, "chat", chat), \
                     patch.object(self.agent.usage, "engine_log", return_value=str(log)):
@@ -378,8 +382,38 @@ class VerificationPilot(unittest.TestCase):
         report = verification.summarize([*rows[:-1], bad], 1)
         self.assertFalse(report["quality_verified"])
         self.assertIsNone(report["compact_faster"])
-        incomplete = run_trial("correct_repair", "full", {"checks": []})
+        incomplete = run_trial("correct_repair", "full", {"checks": []}, {"checks": []})
         self.assertFalse(incomplete["verified"])
+        self.assertEqual(incomplete["coverage_retries"], 1)
+        self.assertEqual(incomplete["missing_ids"], ["G1", "G2", "M1", "M2", "M3", "M4", "M5"])
+
+        complete = self.verdict({"M1"})
+        partial = {"checks": complete["checks"][:-1]}
+        for mode in verification.MODES:
+            with self.subTest(mode=mode):
+                replies = [partial, complete] if mode == "full" else [{"checks": []}, partial, complete]
+                recovered = run_trial("changed_route", mode, *replies)
+                self.assertTrue(recovered["verified"])
+                self.assertEqual(recovered["detected"], ["M1"])
+                self.assertEqual(recovered["engine_log_status"], "matched")
+                self.assertEqual(recovered["engine_logged_calls"], len(replies))
+                self.assertEqual(recovered["generation_s"], 0.06 if mode == "full" else 0.03)
+                self.assertEqual(recovered["coverage_retries"], 1)
+                self.assertEqual(recovered["fallback"], mode == "compact")
+                self.assertEqual(recovered["missing_ids"], [])
+
+        still_partial = run_trial("changed_route", "full", partial, {"checks": []})
+        self.assertFalse(still_partial["verified"])
+        self.assertEqual(still_partial["detected"], ["M1"])
+        self.assertEqual(still_partial["missing_ids"], ["G2"])
+
+    def test_default_full_review_keeps_a_finding_from_partial_output(self):
+        partial = {"checks": self.verdict({"M1"})["checks"][:1]}
+        policy, answer, _ = verification.CASES["changed_route"]
+        with patch.object(self.verifier.D, "chat", return_value={"content": json.dumps(partial)}) as chat:
+            findings = self.verifier.look(verification.REQUEST, answer, {"policy.json": json.dumps(policy)}, verification.WANT)
+        chat.assert_called_once()
+        self.assertTrue(findings[0][0].startswith(verification.WANT["must"][0][1]))
 
 
 if __name__ == "__main__":

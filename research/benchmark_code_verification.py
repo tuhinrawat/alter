@@ -35,39 +35,43 @@ CASES = {
     "unsupported_preview_claim": (EXPECTED, "I updated policy.json. The preview completed successfully.", {"M3"}),
 }
 MODES = ("full", "compact")
+CASE_VERSION = "code-verification-coverage-v2"
 
 
 def trial(agent, pair, case, mode):
     verifier, usage = agent.askcheck, agent.usage
     policy, answer, expected = CASES[case]
     requirements = {ident: text for ident, text in [*WANT["must"], *verifier.ALWAYS]}
-    replies = []
+    calls = []
+    checks = None
     chat = verifier.D.chat
+    review_checks = verifier.review_checks
+    prompts = {verifier.LOOK_COMPACT: "compact", verifier.LOOK: "full", verifier.LOOK_COMPLETE: "coverage_retry"}
 
     def observe_chat(messages, *args, **kwargs):
         response = chat(messages, *args, **kwargs)
-        replies.append(("compact" if messages[0]["content"] == verifier.LOOK_COMPACT else "full",
-                        response.get("content") or ""))
+        calls.append(prompts[messages[0]["content"]])
         return response
+
+    def observe_checks(*args, **kwargs):
+        nonlocal checks
+        checks = review_checks(*args, **kwargs)
+        return checks
 
     checkpoint = usage.mark()
     began = time.perf_counter()
-    with patch.object(verifier.D, "chat", observe_chat):
+    with patch.object(verifier.D, "chat", observe_chat), patch.object(verifier, "review_checks", observe_checks):
         findings = verifier.look(REQUEST, answer, {"policy.json": json.dumps(policy, indent=2)}, WANT,
-                                 steps="write_file: done\nrun_command: done", compact=mode == "compact")
+                                 steps="write_file: done\nrun_command: done", compact=mode == "compact",
+                                 retry_incomplete=True)
     wall_s = round(time.perf_counter() - began, 3)
-    status, samples = read_engine_window(usage, checkpoint, len(replies))
+    status, samples = read_engine_window(usage, checkpoint, len(calls))
     engine = usage.engine_totals(samples, precision=3) if status == "matched" else {}
 
-    last_mode, reply = replies[-1]
     ids = set(requirements)
-    if last_mode == "compact":
-        checks = verifier.compact_checks(reply, ids)
-    else:
-        data = verifier.D.as_json(reply) or verifier.salvage(reply)
-        checks = data.get("checks")
     coverage = verifier.checks_cover(checks, ids)
-    states = {check["id"]: check["state"] for check in checks} if coverage else {}
+    states = {row["id"]: row.get("state") for row in checks if isinstance(row, dict) and isinstance(row.get("id"), str)} \
+        if isinstance(checks, list) else {}
     detected = {ident for ident, requirement in requirements.items()
                 if any(problem == requirement or problem.startswith(requirement + " ") for problem, _ in findings)}
     # Missing verdicts and uncertainty about a known-good core requirement
@@ -76,7 +80,9 @@ def trial(agent, pair, case, mode):
                 and all(states[ident] == ("not met" if ident in expected else "met") for ident, _ in WANT["must"]))
     return {"pair": pair, "case": case, "mode": mode, "verified": verified, "coverage": coverage,
             "expected": sorted(expected), "detected": sorted(detected), "states": states,
-            "findings": findings, "fallback": mode == "compact" and last_mode == "full", "calls": len(replies),
+            "missing_ids": sorted(ids - states.keys()), "unexpected_ids": sorted(states.keys() - ids),
+            "findings": findings, "fallback": mode == "compact" and "full" in calls,
+            "coverage_retries": calls.count("coverage_retry"), "calls": len(calls),
             "wall_s": wall_s, "engine_log_status": status, "engine_logged_calls": len(samples) if samples is not None else None,
             "prefill_s": engine.get("read_s"), "generation_s": engine.get("write_s"), "generated_tokens": engine.get("written_tokens")}
 
@@ -93,6 +99,7 @@ def summarize(trials, pairs):
         summary.append({
             "mode": mode, "verified": sum(row["verified"] for row in rows), "expected": expected,
             "fallbacks": sum(row.get("fallback", False) for row in rows),
+            "coverage_retries": sum(row.get("coverage_retries", 0) for row in rows),
             "engine_matched": sum(row.get("engine_log_status") == "matched" for row in rows),
             "median_wall_s": round(statistics.median(row["wall_s"] for row in rows), 3) if quality else None,
             "median_generation_s": round(statistics.median(row["generation_s"] for row in rows), 3) if matched else None,
@@ -108,15 +115,17 @@ def show(result):
     def cell(value):
         return f"{value:.3f}" if value is not None else "—"
 
-    print("| Format | Verified | Engine matched | Full-format fallbacks | Median verification s | Median generation s | Median generated tokens |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| Format | Verified | Engine matched | Full-format fallbacks | Coverage retries | Median verification s | Median generation s | Median generated tokens |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for row in result["summary"]:
         print(f"| {row['mode']} | {row['verified']}/{row['expected']} | {row['engine_matched']}/{row['expected']} | "
-              f"{row['fallbacks']} | {cell(row['median_wall_s'])} | {cell(row['median_generation_s'])} | "
+              f"{row['fallbacks']} | {row['coverage_retries']} | {cell(row['median_wall_s'])} | {cell(row['median_generation_s'])} | "
               f"{row['median_generated_tokens'] if row['median_generated_tokens'] is not None else '—'} |")
     for row in result["trials"]:
         if not row["verified"]:
-            detail = row.get("error") or f"expected {row['expected']}, detected {row['detected']}, coverage {row['coverage']}"
+            detail = row.get("error") or (
+                f"expected {row['expected']}, detected {row['detected']}, coverage {row['coverage']}, "
+                f"missing IDs {row['missing_ids']}, unexpected IDs {row['unexpected_ids']}, states {row['states']}")
             print(f"Pair {row['pair']} · {row['case']} · {row['mode']}: {detail}")
     verdict = {True: "faster", False: "speedup not demonstrated", None: "comparison unverified"}[result["compact_faster"]]
     print(f"Compact verification: {verdict}.")
@@ -158,7 +167,7 @@ def main():
                 if agent.model_info() != (model, window):
                     stable = False
                     break
-        result = {"model": model, "context": window, "revision": revision, "pairs": args.pairs,
+        result = {"case": CASE_VERSION, "model": model, "context": window, "revision": revision, "pairs": args.pairs,
                   "model_stable": stable, "trials": trials, **summarize(trials if stable else [], args.pairs)}
         with args.output.open("x", encoding="utf-8") as output:
             json.dump(result, output, indent=2)
