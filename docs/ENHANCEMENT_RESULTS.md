@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report covers Windows verification of project navigation, recovery, terminal, Code context, and long-session benchmarking changes through `ea401b8`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, and structured task state through `8c7838b`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -14,6 +14,7 @@ This report covers Windows verification of project navigation, recovery, termina
 | P02 · Stable prompt prefixes | Changing Git state travels with conversation updates. Analytics measures the wait from tool completion to the next model output. | The Windows pilot met its median wait target in one paired run. Both request cards reported passing tests. | [`34af6e2`](https://github.com/tuhinrawat/alter/commit/34af6e2) |
 | M04 · Full-request context budget | Code estimates the complete request, reserves reply space, and shows estimated and engine-reported input side by side when available. Analytics can also show sampled memory peaks. | All seven Windows comparison checks passed. A live Code session displayed the full budget for a short prompt and again after a text attachment. | [`1926d15`](https://github.com/tuhinrawat/alter/commit/1926d15) |
 | M05 · Long-session benchmark | Repeatable Windows Code runs at 32K and 64K with correctness, engine timing, token reuse and sampled memory measurements. | All four warm-start runs verified and matched their engine logs. The optimized run finished 3.24 s sooner at 32K and 50.49 s sooner at 64K. | [`ea401b8`](https://github.com/tuhinrawat/alter/commit/ea401b8) |
+| M02 · Structured task state | A bounded record of earlier requests, edits, tests, and actions whose outcomes are unknown accompanies a resumed Code session. | All four warm-start runs verified. Resuming took 0.62 s less at 32K and 2.90 s more at 64K. | [`8c7838b`](https://github.com/tuhinrawat/alter/commit/8c7838b) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -93,6 +94,22 @@ The `reorder-policy-v4` case used the same loaded model for all four warm-start 
 
 Each row represents one run, so the benchmark's displayed median is that run's elapsed time. The results measure M01 and P02 together on this workload. Repeated pairs with alternating run order would show how stable the time and memory differences are.
 
+## M02 task state results on Windows
+
+The `reorder-policy-task-state-v1` experiment isolates M02 with M01, P02, and M04 enabled in both variants. The benchmark verified the correct policy, exact prior diagnostic, checkpoint recovery, and handling of the interrupted preview in all four warm-start runs. The variant check also confirmed the expected task-state behavior during resume.
+
+| Context | M02 | Verified | Elapsed | Prefill | New input tokens | Reused input tokens | Peak RAM | Peak VRAM | Resume | Resume tool steps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32K | Off | 1/1 | 86.50 s | 23.55 s | 74,663 | 79,793 | 42.47 GiB | 11.23 GiB | 19.09 s | 6 |
+| 32K | On | 1/1 | 82.75 s | 23.36 s | 75,396 | 106,256 | 42.33 GiB | 11.15 GiB | 18.47 s | 7 |
+| 64K | Off | 1/1 | 48.79 s | 17.42 s | 47,389 | 274,830 | 40.27 GiB | 11.16 GiB | 15.05 s | 5 |
+| 64K | On | 1/1 | 54.26 s | 15.81 s | 43,759 | 247,202 | 41.36 GiB | 11.11 GiB | 17.95 s | 5 |
+
+- **32K.** Resume time fell 0.62 s (3.2%) and the model took one additional tool step. Whole-run time fell 3.75 s (4.3%), with 733 more new input tokens.
+- **64K.** Resume time rose 2.90 s (19.3%) with five tool steps in both runs. Whole-run time rose 5.47 s (11.2%), while prefill fell 1.61 s (9.2%) and new input fell by 3,630 tokens (7.7%).
+
+Both variants completed the task correctly at both context sizes. This experiment confirms that the task-state record reached the local model. With one pair per context size and mixed timing results, a repeatable speed or correctness advantage remains unmeasured.
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
@@ -107,6 +124,8 @@ For a live P02 rerun, use fresh copies of the same test project, the same model,
 
 For M05, use the same model build and the same benchmark revision for both variants at each context size. [M05 Windows benchmark instructions](EVALUATION.md#m05-long-session-benchmark-on-windows)
 
+For M02, select `--experiment task-state` for all four runs and compare resume time and tool steps after checking verification. [M02 Windows benchmark instructions](EVALUATION.md#m02-task-state-benchmark-on-windows)
+
 ## Next validation milestone
 
-The verified M05 runs establish a first 32K and 64K reference for evaluating structured task state in M02 and compaction in M03.
+The verified M02 runs establish a Windows reference for M03. The compaction benchmark can check how much older context can be reduced while preserving the same task, evidence, and recovery behavior.
