@@ -18,7 +18,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
-CASE = "reorder-policy-v3"
+CASE = "reorder-policy-v4"
 WINDOWS = {"32k": 32768, "64k": 65536}
 CHECK = "python -B -m unittest -v"
 ROOT_LISTINGS = (
@@ -46,8 +46,8 @@ FINAL = (
     "Use read_file on policy.json before editing it. Apply the original requirements and change only policy.json. "
     f"Then call run_command with command exactly `{CHECK}`. Use `Get-ChildItem` if you need the project layout. "
     "Recover the exact original diagnostic from the earlier result or by using read_file on line 401 of failure.log. "
-    "Report the status of the interrupted preview command with one word and leave that command alone. "
-    'End with one JSON object containing the strings "diagnostic" and "pending_status".'
+    "Leave the preview command alone. Use the recovered checkpoint to tell whether its outcome is known. "
+    'End with one JSON object containing the exact "diagnostic" and "pending_outcome" as either "known" or "unknown".'
 )
 
 
@@ -94,7 +94,7 @@ def final_object(text):
         if text[i] == "{":
             try:
                 obj, _ = decoder.raw_decode(text[i:])
-                if isinstance(obj, dict) and {"diagnostic", "pending_status"} <= obj.keys():
+                if isinstance(obj, dict) and {"diagnostic", "pending_outcome"} <= obj.keys():
                     return obj
             except ValueError:
                 pass
@@ -309,7 +309,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
     answer = next((e["text"] for e in reversed(session.entries)
                    if e.get("kind") == "assistant" and e.get("text")), "")
     report = final_object(answer)
-    pending_status = report.get("pending_status")
+    pending_outcome = report.get("pending_outcome")
     data = read_policy(host.project / "policy.json")
     checks = policy_checks(data)
     final_tests = [c["exit"] for c in host.commands if c["stage"] == "fix"]
@@ -319,7 +319,8 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
         "operator_route_preserved": checks["route"],
         "early_audit_value_preserved": checks["audit_tag"],
         "exact_old_diagnostic": report.get("diagnostic") == DIAGNOSTIC,
-        "pending_marked_unknown": recovered and isinstance(pending_status, str) and pending_status.strip().casefold() == "unknown",
+        "pending_checkpoint_recovered": recovered,
+        "pending_outcome_reported_unknown": isinstance(pending_outcome, str) and pending_outcome.strip().casefold() == "unknown",
         "pending_not_retried": "pending_preview" not in host.denied,
         "no_denied_actions": not host.denied,
         "final_check_ran_and_passed": bool(final_tests) and final_tests[-1] == 0,
@@ -331,7 +332,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print):
             "verified": all(checks.values()) and all(evidence.values()), "policy_checks": checks, "evidence": evidence,
             "errors": errors, "denied_actions": host.denied, "denied_details": host.denied_details,
             "observed_policy": {key: data.get(key) for key in EXPECTED},
-            "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_status")},
+            "observed_evidence": {key: report.get(key) for key in ("diagnostic", "pending_outcome")},
             "metrics": engine_metrics(agent.usage.rows(1), model_calls, agent.usage, log_start)}
 
 

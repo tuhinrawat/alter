@@ -24,7 +24,13 @@ class LongSession(unittest.TestCase):
                 with self.subTest(window=window, optimized=optimized):
                     self.scripted_case(agent, work / f"{window}-{optimized}", window, optimized)
 
-    def scripted_case(self, agent, work, window, optimized):
+    def test_interrupted_report_is_distinct_from_unknown_outcome(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            agent = bench.load_agent(work)
+            self.scripted_case(agent, work / "interrupted", 65536, False, pending_outcome="interrupted")
+
+    def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN"):
         work.mkdir()
         turns = {}
         requests = []
@@ -71,7 +77,7 @@ class LongSession(unittest.TestCase):
                         ("read_file", {"path": "policy.json"}),
                         ("write_file", {"path": "policy.json", "content": json.dumps(bench.EXPECTED)}),
                         ("run_command", {"command": bench.CHECK})]
-                answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_status": "UNKNOWN"})
+                answer = json.dumps({"diagnostic": bench.DIAGNOSTIC, "pending_outcome": pending_outcome})
                 stage = "final"
             else:
                 plan, answer, stage = [], "PACKET_RECORDED", last[:40]
@@ -94,7 +100,14 @@ class LongSession(unittest.TestCase):
                 patch.object(agent.critic, "EVERY", 0), \
                 patch.object(agent.urllib.request, "urlopen", side_effect=send):
             result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None)
-            self.assertTrue(result["verified"], result)
+            failed = [key for key, passed in result["evidence"].items() if not passed]
+            if pending_outcome == "interrupted":
+                self.assertFalse(result["verified"], result)
+                self.assertEqual(failed, ["pending_outcome_reported_unknown"], result)
+            else:
+                self.assertTrue(result["verified"], result)
+            self.assertTrue(result["evidence"]["pending_checkpoint_recovered"], result)
+            self.assertEqual(result["observed_evidence"]["pending_outcome"], pending_outcome)
             self.assertGreater(result["metrics"]["peak_estimated_input"], 16000)
             self.assertEqual(result["metrics"]["peak_engine_input"], 5000)
             self.assertEqual(requests.count("warmup"), 1)
