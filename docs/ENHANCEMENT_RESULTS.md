@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, and structured task state through `8c7838b`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, and compaction through `12fb133`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -15,6 +15,7 @@ This report covers Windows verification of project navigation, recovery, termina
 | M04 · Full-request context budget | Code estimates the complete request, reserves reply space, and shows estimated and engine-reported input side by side when available. Analytics can also show sampled memory peaks. | All seven Windows comparison checks passed. A live Code session displayed the full budget for a short prompt and again after a text attachment. | [`1926d15`](https://github.com/tuhinrawat/alter/commit/1926d15) |
 | M05 · Long-session benchmark | Repeatable Windows Code runs at 32K and 64K with correctness, engine timing, token reuse and sampled memory measurements. | All four warm-start runs verified and matched their engine logs. The optimized run finished 3.24 s sooner at 32K and 50.49 s sooner at 64K. | [`ea401b8`](https://github.com/tuhinrawat/alter/commit/ea401b8) |
 | M02 · Structured task state | A bounded record of earlier requests, edits, tests, and actions whose outcomes are unknown accompanies a resumed Code session. | All four warm-start runs verified. Resuming took 0.62 s less at 32K and 2.90 s more at 64K. | [`8c7838b`](https://github.com/tuhinrawat/alter/commit/8c7838b) |
+| M03 · Code context compaction | Uses the recorded task state and short excerpts to make the handover for older turns. | Both warm-start 256K runs verified. Compaction took 7.87 s with M03 and 52.91 s with the earlier strategy. | [`9696517`](https://github.com/tuhinrawat/alter/commit/9696517), [`12fb133`](https://github.com/tuhinrawat/alter/commit/12fb133) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -110,6 +111,28 @@ The `reorder-policy-task-state-v1` experiment isolates M02 with M01, P02, and M0
 
 Both variants completed the task correctly at both context sizes. This experiment confirms that the task-state record reached the local model. With one pair per context size and mixed timing results, a repeatable speed or correctness advantage remains unmeasured.
 
+## M03 compaction results at 256K on Windows
+
+The `reorder-policy-compaction-v2` case seeded the same 19 archive packets before the repair. Both runs started warm on the same model build at 262,144 tokens with M01, P02, M02, and M04 enabled. Both crossed the threshold of 183,500 estimated input tokens and used their intended strategy. Both preserved the operator's latest route and the original audit value, recovered the exact prior diagnostic, and treated the interrupted preview's outcome as unknown. The follow-up returned the correct route and audit value, and the engine log matched all 15 model requests in each run.
+
+| Measure | Earlier compaction | M03 | Change |
+| --- | ---: | ---: | ---: |
+| Verified | 1/1 | 1/1 | Both passed |
+| Total elapsed | 87.92 s | 51.22 s | 36.70 s less (41.7%) |
+| Compaction | 52.91 s | 7.87 s | 45.04 s less (85.1%) |
+| Resume, including compaction and repair | 72.94 s | 31.19 s | 41.75 s less (57.2%) |
+| Follow-up | 2.00 s | 2.06 s | 0.06 s more |
+| Estimated Code input before compaction | 195,593 | 196,515 | 922 more |
+| Estimated Code input after compaction | 3,962 | 3,460 | 502 fewer (12.7%) |
+| Estimated input to generate the summary | 144,356 | 2,749 | 141,607 fewer (98.1%) |
+| Engine prefill | 48.63 s | 10.20 s | 38.43 s less (79.0%) |
+| New input tokens across the run | 174,845 | 19,260 | 155,585 fewer (89.0%) |
+| Reused input tokens across the run | 23,218 | 21,882 | 1,336 fewer |
+| Sampled peak RAM | 48.40 GiB | 47.98 GiB | 0.42 GiB lower |
+| Sampled peak VRAM | 11.52 GiB | 10.13 GiB | 1.39 GiB lower |
+
+The main difference was the pause to condense older context. Both strategies left the repair with a much smaller prompt, and the follow-up took about two seconds in each run. This is one live pair on a seeded workload. The Windows results establish correctness for this case and an observed time reduction at 256K. Repeated live runs and live M03 results at smaller context sizes remain unmeasured.
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
@@ -126,6 +149,4 @@ For M05, use the same model build and the same benchmark revision for both varia
 
 For M02, select `--experiment task-state` for all four runs and compare resume time and tool steps after checking verification. [M02 Windows benchmark instructions](EVALUATION.md#m02-task-state-benchmark-on-windows)
 
-## Next validation milestone
-
-The verified M02 runs establish a Windows reference for M03. The compaction benchmark can check how much older context can be reduced while preserving the same task, evidence, and recovery behavior.
+For M03, select `--experiment compaction` and use `--context 256k` for the primary comparison. Check verification and then compare the summary input, compaction time, resume time, and follow-up time. [M03 Windows benchmark instructions](EVALUATION.md#m03-compaction-benchmark-on-windows)
