@@ -20,6 +20,7 @@ This report records Windows verification through the P06 repair timings at `2523
 | P04 · Code memory guard pilot | Holds queued background Code turns during RAM or VRAM pressure and releases them when memory recovers. | All four 256K runs verified under simulated pressure. With the guard enabled, foreground first output fell from 5.133 s to 0.507 s and the background turn resumed. | [`6d105af`](https://github.com/tuhinrawat/alter/commit/6d105af) |
 | P05 · Release benchmark | Runs regression fixtures and optional live Code workloads, saves evidence, and compares matched passing runs across revisions. | All 18 fixture groups and all three live Code workloads passed on Windows at 256K. | [`e5bfca9`](https://github.com/tuhinrawat/alter/commit/e5bfca9) |
 | P06 · Repair timings | Measures prefill, generation, tool execution, and local verification inside the repair turn. | The warm 256K repair passed and matched all 13 engine calls. Generation accounted for 82% of the non-compaction resume time. | [`252359e`](https://github.com/tuhinrawat/alter/commit/252359e) |
+| P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 Windows trials at 256K. Median verifier time fell from 3.862 s to 1.972 s on the frozen repairs. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -196,11 +197,23 @@ One warm optimized compaction run passed at 262,144 tokens. The task-state summa
 
 The model spent 25.776 s generating across the repair and verification calls, or 82% of the resume outside compaction. The four top-level repair measures account for 31.056 s of the 31.420 s outside compaction. This run identifies generation as the largest measured cost for this fixture. A speedup requires a paired experiment that preserves repair and verification quality. [P06 Windows benchmark instructions](EVALUATION.md#p06-repair-timings-at-256k-on-windows)
 
-### Compact verification first Windows comparison
+### Compact verification on Windows at 256K
 
 The first three-pair pilot at 256K used commit `cbf6266`. The full format verified 9 of 12 cases and the compact format verified 11 of 12. Engine timing matched in all 24 trials. The compact format fell back to the full format twice.
 
-The four unverified trials failed checklist coverage. Each returned the expected findings, including the correct repair with no findings. The run did not establish a speedup. The follow-up benchmark gives both formats one coverage retry and includes it in the timing. [Compact verification instructions](EVALUATION.md#compact-local-verification-pilot)
+The four unverified trials failed checklist coverage. Each returned the expected findings, including the correct repair with no findings. The follow-up benchmark at `bdca095` gave both formats one coverage retry and included it in the timing.
+
+| Measure | Full | Compact | Change |
+| --- | ---: | ---: | ---: |
+| Verified trials | 12/12 | 12/12 | All passed |
+| Engine timing matched | 12/12 | 12/12 | All matched |
+| Full-format fallbacks | 0 | 3 | 3 more |
+| Coverage retries | 4 | 1 | 3 fewer |
+| Median verification wall time | 3.862 s | 1.972 s | 1.890 s less (48.9%) |
+| Median generation time | 3.175 s | 1.274 s | 1.901 s less (59.9%) |
+| Median generated tokens | 314.5 | 128.5 | 186 fewer (59.1%) |
+
+Both formats accepted the correct repair and caught the changed route, missing audit value, and unsupported preview claim in all three pairs. The comparison used fixed requirements and completed repairs. Requirement extraction, total repair time, and the effect on broader Code workloads remain unmeasured by this pilot. [Compact verification instructions](EVALUATION.md#compact-local-verification-pilot)
 
 ## Reproduce the checks
 
