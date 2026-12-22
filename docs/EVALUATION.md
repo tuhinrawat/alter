@@ -17,6 +17,19 @@ The Code map and symbol lookup keep a disposable parsed-definition index under A
 
 To check structured terminal results, run `python research/evaluate_local.py --only terminal_results`. On Windows, the fixture runs PowerShell, places a multiline compiler diagnostic between large blocks of output, and verifies exit code 7, the original diagnostic and the full transcript. In Code or Terminal, expand a completed command and select **Download full output** while the run is still in the current host's Terminal history. Code can retrieve an original line range from a command in its own session with `read_output`.
 
+### Compare bounded Code tool observations with E02
+
+From the candidate checkout, run these commands with Python 3.11 or newer. The comparison extracts the baseline from `b3ae5a7` into a temporary directory, so it needs that Git object locally and leaves the checkout intact.
+
+```powershell
+python .\research\evaluate_local.py --only terminal_results --only tool_observations --only project_search --only session_recovery
+python -I -B .\shell-tool\desktop\tests\test_tool_observations.py --compare
+```
+
+The comparison measures characters added to model-facing tool history for identical repeated reads, a batch read, a successful command and a failed command. Both revisions must recover the original table row and the exact log lines, and preserve the compiler diagnostic and exit status. The candidate must reduce the total by at least 50%. The result covers tool-history size and exact evidence recovery. A live Qwen comparison is needed for tokenizer counts, prefill time, and task success.
+
+M01 is a pilot. Set the Windows user environment variable `ALTER_TOOL_OBSERVATIONS=on`, then sign out of Windows and back in so the automatically started Alter host inherits it. In a fresh Code session, run a verbose build or read a large source file and then request specific omitted lines. Terminal transcript downloads and the existing Code tool cards remain available. The model can reclaim file lines with `read_file` and the supplied revision, or original terminal lines with `read_output`. If the file has changed, ask for a fresh read. To restore the prior prompt path, remove the variable and start a new Windows sign-in session. A fresh Code session gives a clean comparison in either mode.
+
 19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
 frontier calls in `projects-data\frontier\` (ledger and sent log).
 

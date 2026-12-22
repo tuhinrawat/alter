@@ -6,10 +6,12 @@ replaces, which must occur once) and, like whole-file writes, come with a unifie
 """
 import difflib
 import fnmatch
+import hashlib
 import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build",
              ".next", ".idea", ".vs", "target", ".gradle", ".strata-checkpoints"}
@@ -78,22 +80,47 @@ def list_files(root, path=".", pattern=None, max_entries=400):
     return "\n".join(out) + more + f"\n[{total} file(s); folders like .git and node_modules are skipped]"
 
 
-def read_file(root, path, offset=1, limit=None):
+def file_revision(full, text):
+    identity = os.path.normcase(full) + "\0" + text
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class FileRead:
+    full: str
+    path: str
+    start: int
+    rows: list[str]
+    footer: str
+    revision: str | None
+
+    def display(self):
+        return ("\n".join(self.rows) or "(empty file)") + self.footer
+
+
+def read_source(root, path, offset=1, limit=None, *, versioned=False, revision=None):
     full = resolve(root, path)
     if not os.path.isfile(full):
         raise ToolError(f"{path} is not a file")
     text, cut = read_text(full)
+    current = file_revision(full, text) if versioned or revision is not None else None
+    if revision is not None and revision != current:
+        raise ToolError("this file reference is stale or belongs to another file or worktree; read the current file without revision")
     lines = text.splitlines()
     start = max(1, int(offset or 1))
     n = min(int(limit or MAX_READ_LINES), MAX_READ_LINES)
     part = lines[start - 1:start - 1 + n]
-    body = "\n".join(f"{i:>5}\t{l}" for i, l in enumerate(part, start))
+    rows = [f"{i:>5}\t{line}" for i, line in enumerate(part, start)]
     tail = ""
     if start - 1 + n < len(lines):
         tail = f"\n[lines {start}-{start + len(part) - 1} of {len(lines)}; read on with offset={start + len(part)}]"
     elif cut:
         tail = "\n[the file is larger than 400 KB; only its start was read]"
-    return (body or "(empty file)") + tail
+    return FileRead(full, rel(root, full), start, rows, tail, current)
+
+
+def read_file(root, path, offset=1, limit=None):
+    return read_source(root, path, offset, limit).display()
 
 
 def search(root, pattern, path=".", glob=None, max_hits=200):

@@ -33,7 +33,7 @@ sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives her
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
-from command_output import Transcript, result_text  # noqa: E402
+from command_output import Transcript, model_result, result_text  # noqa: E402
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import brief                        # noqa: E402  the morning brief
@@ -233,9 +233,12 @@ def job_status(jid, lines, *, owner=None):
     state = "still running" if code is None else f"finished, exit code {code}"
     outcome = job["entry"].get("outcome")
     if outcome:
-        if owner is not None and owner != job["owner"]:
+        if not transcript.available(outcome["transcript_id"], owner):
             outcome = {**outcome, "transcript_id": None}
-        return f"[{jid}: {state}]\n" + result_text(tail, outcome, MAX_OUTPUT, compact=owner is not None), False
+        display = result_text(tail, outcome, MAX_OUTPUT, compact=owner is not None)
+        header = f"[{jid}: {state}]\n"
+        result = model_result(header + display, text, outcome, preview=f"\n{header.rstrip()}") if owner is not None else header + display
+        return result, False
     return f"{tail}\n[{jid}: {state}, {time.time() - job['started']:.0f} s since start]", False
 
 
@@ -344,7 +347,9 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None):
     preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
     outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd, owner)
     log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
-    return result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview), outcome["failed"], outcome
+    display = result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview)
+    result = model_result(display, text, outcome, preview=preview) if owner is not None else display
+    return result, outcome["failed"], outcome
 
 
 # ---------------------------------------------------------------- HTTP

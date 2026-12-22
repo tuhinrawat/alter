@@ -26,6 +26,7 @@ import codemap                       # the project's map: code_map and find_symb
 import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
+import tool_observations as observations
 from session_store import Checkpoint, recover_messages
 import critic
 import choose
@@ -106,7 +107,7 @@ class Session:
         self.response = None
         self.mode = "ask"             # ask | accept (edits apply without asking) | plan (read-only)
         self.changes = []             # every file change, for Undo: {id, path, full, created, backup, after, time, undone}
-        self.reads = {}               # full path -> mtime when the model last read it (edit guardrail)
+        self.reads = {}               # full path -> read revision (or legacy mtime)
         self.inbox = []               # messages sent while it works (steering)
         self.notes = []               # things the model should hear with the next message (e.g. an Undo)
         self.last_change = None
@@ -604,7 +605,8 @@ TOOLS = [
         "pattern": {**S, "description": "Optional glob, e.g. *.py or src/**/*.ts"}}, []),
     fn("read_file", "Read a text file of the project, with line numbers. Long files: read on with offset.",
        {"path": S, "offset": {"type": "integer", "description": "First line (1-based)"},
-        "limit": {"type": "integer", "description": "How many lines (max 2000)"}}, ["path"]),
+        "limit": {"type": "integer", "description": "How many lines (max 2000)"},
+        "revision": {**S, "description": "Use the revision from a file excerpt to verify the source before fetching its omitted lines"}}, ["path"]),
     fn("read_files", "Read several files, or parts of files, in one step - faster than one read_file after another. Each with line numbers, "
        "like read_file. Use it whenever you already know two or more places to read (from code_map, find_symbol or a search).",
        {"files": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
@@ -743,6 +745,25 @@ def short(v, n=MAX_RESULT):
     return v if len(v) <= n else v[:n // 2] + f"\n... [{len(v) - n} characters cut] ...\n" + v[-n // 2:]
 
 
+def prompt_tool_result(result):
+    return short(getattr(result, "prompt", result))
+
+
+def project_file_read(s, args, limit, budget):
+    pilot = observations.enabled()
+    revision = args.get("revision")
+    source = T.read_source(s.root, args.get("path"), args.get("offset") or 1, limit,
+                           versioned=pilot, revision=revision)
+    s.reads[source.full] = source.revision if source.revision is not None else os.path.getmtime(source.full)
+    display = source.display()
+    if not pilot or revision is not None or len(display) <= budget:
+        return display
+    path = json.dumps(source.path, ensure_ascii=False)
+    ref = f'File {path}, revision "{source.revision}". Fetch omitted lines with read_file(path={path}, offset=N, limit=number_of_lines, revision="{source.revision}").\n'
+    prompt = ref + observations.excerpt(source.rows, source.start, budget - len(ref) - len(source.footer)) + source.footer
+    return observations.with_prompt(display, prompt)
+
+
 def together(s, calls):
     """Two or more read-only calls in one reply run at the same time. -> {call id: (result, ok)}; the rest run in turn as before."""
     mine = []
@@ -769,6 +790,15 @@ def together(s, calls):
 
 def record_change(s, ch):
     """Apply a prepared change and remember how to undo it."""
+    versioned = observations.enabled() or isinstance(s.reads.get(ch["full"]), str)
+    if versioned:
+        full = T.resolve(s.root, ch["path"])
+        if full != ch["full"] or (ch["created"] and os.path.exists(full)):
+            raise T.ToolError("the target changed after this edit was prepared; read the current file before retrying")
+        if not ch["created"]:
+            live, cut = T.read_text(full)
+            if cut or live != ch["old"]:
+                raise T.ToolError("the file changed after this edit was prepared; read the current file before retrying")
     cid = uuid.uuid4().hex[:10]
     backup = None
     if not ch["created"]:
@@ -778,7 +808,7 @@ def record_change(s, ch):
         with open(backup, "w", encoding="utf-8", newline="") as f:
             f.write(ch["old"])
     msg = T.apply_change(ch)
-    s.reads[ch["full"]] = os.path.getmtime(ch["full"])
+    s.reads[ch["full"]] = T.file_revision(ch["full"], ch["new"]) if versioned else os.path.getmtime(ch["full"])
     with lock:
         s.changes.append({"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
                           "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False})
@@ -849,26 +879,28 @@ def do_tool(s, name, args, call_id, entry=None):
         if name == "list_files":
             return T.list_files(root, args.get("path") or ".", args.get("pattern")), True
         if name == "read_file":
-            out = T.read_file(root, args.get("path"), args.get("offset") or 1, args.get("limit"))
-            full = T.resolve(root, args.get("path"))
-            s.reads[full] = os.path.getmtime(full)
-            return out, True
+            return project_file_read(s, args, args.get("limit"), 3200), True
         if name == "search_files":
             return T.search(root, str(args.get("pattern") or ""), args.get("path") or ".", args.get("glob")), True
         if name == "read_files":
-            parts, ok_all = [], True
-            for f in (args.get("files") or [])[:12]:
+            parts, prompt_parts, ok_all = [], [], True
+            files = (args.get("files") or [])[:12]
+            budget = min(3200, 5400 // max(1, len(files)))
+            for f in files:
                 if not isinstance(f, dict):
                     continue
                 try:
-                    out = T.read_file(root, f.get("path"), f.get("offset") or 1, min(int(f.get("limit") or 400), 2000))
-                    full = T.resolve(root, f.get("path"))
-                    s.reads[full] = os.path.getmtime(full)
-                    parts.append(f"=== {f.get('path')} ===\n{out}")
+                    out = project_file_read(s, f, min(int(f.get("limit") or 400), 2000), budget)
+                    header = f"=== {f.get('path')} ===\n"
+                    parts.append(header + out)
+                    prompt_parts.append(header + getattr(out, "prompt", out))
                 except (T.ToolError, OSError, ValueError, TypeError) as e:
                     ok_all = False
                     parts.append(f"=== {f.get('path')} ===\nerror: {e}")
-            return ("\n\n".join(parts) or "error: give files: [{path, offset, limit}, ...]"), bool(parts) and (ok_all or len(parts) > 1)
+                    prompt_parts.append(parts[-1])
+            display = "\n\n".join(parts) or "error: give files: [{path, offset, limit}, ...]"
+            result = observations.with_prompt(display, "\n\n".join(prompt_parts)) if parts else display
+            return result, bool(parts) and (ok_all or len(parts) > 1)
         if name == "code_map":
             return codemap.code_map(root, args.get("path") or "."), True
         if name == "find_symbol":
@@ -877,16 +909,18 @@ def do_tool(s, name, args, call_id, entry=None):
             if s.mode == "plan":
                 return "error: plan mode is read-only. Finish the plan; the user switches modes to carry it out.", False
             full = T.resolve(root, args.get("path"))
+            seen = s.reads.get(full)
             if os.path.isfile(full):          # guardrail: change only what you have read, as it is now
-                seen = s.reads.get(full)
                 if seen is None:
                     return f"error: read {args.get('path')} with read_file before changing it.", False
-                if os.path.getmtime(full) > seen + 0.5:
+                if not isinstance(seen, str) and os.path.getmtime(full) > seen + 0.5:
                     return (f"error: {args.get('path')} changed since you read it (the user may have edited it). "
                             "Read it again, then retry with the current text."), False
             ch = (T.prepare_edit(root, args.get("path"), str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                                  bool(args.get("replace_all")))
                   if name == "edit_file" else T.prepare_write(root, args.get("path"), str(args.get("content") or "")))
+            if isinstance(seen, str) and (ch["full"] != full or ch["created"] or T.file_revision(full, ch["old"]) != seen):
+                return "error: the file changed since you read it; read the current file before retrying", False
             if not ch["diff"]:
                 return f"No change: {ch['path']} already has this content.", True
             label = ("Create " if ch["created"] else "Edit ") + ch["path"]
@@ -1265,7 +1299,7 @@ def run(s, user_text, pics=None):
                         result, ok = early[tc["id"]] if tc["id"] in early else measured_tool(s, name, args, tc["id"], te)
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
-                    s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
+                    s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": prompt_tool_result(result)})
                 track_acceptance(s, [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"])
                 maybe_rescue(s, rs, start_entry)
                 maybe_critic(s, rs, start_entry)
@@ -1603,7 +1637,7 @@ def run_child(child, parent, task):
                     result, ok = do_tool(child, name, a, tc["id"], te)
                     child.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": child.last_change} if child.last_change else {}))
-                child.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
+                child.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": prompt_tool_result(result)})
             child.save()
         return (final + "\n\n" if final else "") + f"[The helper stopped after {CHILD_STEPS} steps.]"
     except Exception as e:      # noqa: BLE001

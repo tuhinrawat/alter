@@ -5,6 +5,8 @@ import tempfile
 import time
 from itertools import islice
 
+import tool_observations as observations
+
 
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _COMPILER = re.compile(r"^\s*(?P<path>.+?)(?:\(\d+(?:,\d+)?\)|:\d+(?::\d+)?):\s*"
@@ -47,7 +49,7 @@ def diagnostics(text):
     return (groups["error"] + groups["warning"])[:4]
 
 
-def result_text(text, outcome, limit, *, compact=False, preview=""):
+def result_text(text, outcome, limit, *, compact=False, preview="", numbered=False):
     status = f"exit code {outcome['exit_code']}"
     if outcome["powershell_errors"]:
         status += f", {outcome['powershell_errors']} PowerShell error(s)"
@@ -69,7 +71,10 @@ def result_text(text, outcome, limit, *, compact=False, preview=""):
     if compact and outcome["failed"]:
         limit = min(limit, 5500)
     room = max(0, limit - len(details) - len(status) - len(receipt) - len(preview) - 100)
-    if len(text) > room:
+    if numbered:
+        rows = [f"{n}: {line}" for n, line in enumerate(text.split("\n"), 1)]
+        text = observations.excerpt(rows, 1, room)
+    elif len(text) > room:
         head = room // 2
         tail = room - head
         text = text[:head] + f"\n… [{len(text) - room} characters omitted] …\n" + (text[-tail:] if tail else "")
@@ -77,6 +82,13 @@ def result_text(text, outcome, limit, *, compact=False, preview=""):
     if not details and not outcome["failed"]:
         return f"{body}\n[{status}]{receipt}"
     return f"[{status}]{receipt}{details}\n{body}"
+
+
+def model_result(display, original, outcome, *, preview=""):
+    if not observations.enabled() or not outcome["transcript_id"] or len(display) <= 3800:
+        return display
+    prompt = result_text(original, outcome, 3800, compact=True, preview=preview, numbered=True)
+    return observations.with_prompt(display, prompt)
 
 
 class Transcript:
@@ -143,6 +155,11 @@ class Transcript:
                 return output.read()
             rows = islice(output, start_line - 1, start_line - 1 + count)
             return "".join(rows)
+
+    def available(self, run_id, owner=None):
+        with self.lock:
+            record = self.outputs.get(run_id)
+            return record is not None and (owner is None or owner == record[1])
 
     def _close_output(self, run_id):
         record = self.outputs.pop(run_id, None)
