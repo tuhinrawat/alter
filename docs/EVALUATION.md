@@ -15,6 +15,8 @@ The runner executes existing fixtures in fresh Python processes, reports their o
 
 The Code map and symbol lookup keep a disposable parsed-definition index under Alter's project data directory. They discover project paths live and validate the source before reusing an on-disk definition. `ALTER_CODE_INDEX=off` in the host environment bypasses the disk cache on the next host start. The existing file-search path remains available.
 
+To check structured terminal results, run `python research/evaluate_local.py --only terminal_results`. On Windows, the fixture runs PowerShell, places a multiline compiler diagnostic between large blocks of output, and verifies exit code 7, the original diagnostic and the full transcript. In Code or Terminal, expand a completed command and select **Download full output** while the run is still in the current host's Terminal history. Code can retrieve an original line range from a command in its own session with `read_output`.
+
 19 December 2026. Data: `report-hard.md`, `results-hard.jsonl`, `savings-hard.json`, `local-requests.jsonl`, and the 26 real
 frontier calls in `projects-data\frontier\` (ledger and sent log).
 

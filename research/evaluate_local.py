@@ -26,6 +26,7 @@ FIXTURES = {
         "Checks.test_a_check_never_breaks_the_edit",
     )),
     "project_search": ("test_codemap.py", ()),
+    "terminal_results": ("test_command_output.py", ()),
     "session_recovery": ("test_session_store.py", ()),
     "research_checks": ("test_askcheck.py", ("Claims",)),
     "design_preview": ("test_pages.py", () if WINDOWS else (

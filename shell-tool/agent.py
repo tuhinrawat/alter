@@ -631,8 +631,9 @@ TOOLS = [
        {"command": S, "description": {**S, "description": "One short sentence for the user: what and why"},
         "timeout_s": {"type": "integer", "description": "Default 120, max 600"}, "background": {"type": "boolean"}},
        ["command", "description"]),
-    fn("read_output", "Read the latest output of a background job and whether it still runs.",
-       {"job_id": S, "lines": {"type": "integer"}}, ["job_id"]),
+    fn("read_output", "Read the latest output of a background job by job_id, or original output lines from a command "
+       "in this session by run_id and start_line. Use only one ID.",
+       {"job_id": S, "run_id": S, "start_line": {"type": "integer"}, "lines": {"type": "integer"}}, []),
     fn("stop_job", "Stop a background job.", {"job_id": S}, ["job_id"]),
     fn(choose.TOOL["name"], choose.TOOL["description"], choose.TOOL["inputSchema"]["properties"], choose.TOOL["inputSchema"]["required"]),
     fn("price_data", 'Daily prices of stocks, funds, indices, currencies and crypto, with the trend, highs and lows with dates, the moves between turning points, returns, averages, RSI and volatility already worked out. Use it for every question about how a share or index has done, its trend, its levels, or to compare several; never judge that from a chart picture or a search result.', {"symbols": {"type": "array", "items": S, "description": 'the names as the person said them, such as HDFC Bank; never make up a symbol, because it can be another company. Names or symbols, all in one call: Reliance, NSE:TCS, AAPL, Nifty 50'}, "period": {"type": "string", "enum": ["1m", "3m", "6m", "9m", "1y", "2y", "5y"]}}, ["symbols"]),
@@ -824,19 +825,19 @@ def undo(s, cid=None, force=False):
     return done, problems
 
 
-def measured_tool(s, name, args, call_id):
+def measured_tool(s, name, args, call_id, entry=None):
     rid = getattr(s, "mrid", "")
     if not rid:
-        return do_tool(s, name, args, call_id)
+        return do_tool(s, name, args, call_id, entry)
     began = time.perf_counter()
     with usage.attributed(rid):
-        result, ok = do_tool(s, name, args, call_id)
+        result, ok = do_tool(s, name, args, call_id, entry)
     usage.event(rid, "tool", name, secs=time.perf_counter() - began,
                 ok=bool(ok), result=usage.result_of(result) if ok else "error")
     return result, ok
 
 
-def do_tool(s, name, args, call_id):
+def do_tool(s, name, args, call_id, entry=None):
     """Run one tool call; returns (text for the model, ok)."""
     a = args if isinstance(args, dict) else {}
     s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
@@ -919,10 +920,28 @@ def do_tool(s, name, args, call_id):
                     extra["advice"] = adv
             elif norm(cmd) in allowed(root):
                 extra["preapproved"] = True
-            text, err = H.run_tool(args, None, terminal(root), extra)
+            text, err, outcome = H.run_tool_with_outcome(args, None, terminal(root), extra, owner=s.id)
+            if entry is not None and outcome is not None:
+                s.upd(entry, outcome=outcome)
             return text, not err
         if name == "read_output":
-            text, err = H.job_status(str(args.get("job_id") or ""), args.get("lines"))
+            if args.get("run_id"):
+                if args.get("job_id"):
+                    return "error: use either run_id or job_id", False
+                start = max(1, int(args.get("start_line") or 1))
+                count = max(1, min(int(args.get("lines") or 40), 200))
+                text = H.transcript.read(str(args["run_id"]), owner=s.id, start_line=start, count=count)
+                if text is None:
+                    return "error: this transcript is unavailable in the current session", False
+                if not text:
+                    return f"No output at line {start}.", True
+                rows = text.removesuffix("\n").split("\n")
+                return "\n".join(f"{i}: {line}" for i, line in enumerate(rows, start)), True
+            jid = str(args.get("job_id") or "")
+            text, err = H.job_status(jid, args.get("lines"), owner=s.id)
+            job = H.jobs.get(jid)
+            if entry is not None and job and job.get("owner") == s.id and job["entry"].get("outcome"):
+                s.upd(entry, outcome=job["entry"]["outcome"])
             return text, not err
         if name == "stop_job":
             j = H.jobs.get(str(args.get("job_id") or ""))
@@ -1243,7 +1262,7 @@ def run(s, user_text, pics=None):
                     else:
                         te = s.add(kind="tool", name=name, args=args, status="running")
                         s.last_change = None
-                        result, ok = early[tc["id"]] if tc["id"] in early else measured_tool(s, name, args, tc["id"])
+                        result, ok = early[tc["id"]] if tc["id"] in early else measured_tool(s, name, args, tc["id"], te)
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})
@@ -1581,7 +1600,7 @@ def run_child(child, parent, task):
                 else:
                     te = child.add(kind="tool", name=name, args=a, status="running")
                     child.last_change = None
-                    result, ok = do_tool(child, name, a, tc["id"])
+                    result, ok = do_tool(child, name, a, tc["id"], te)
                     child.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": child.last_change} if child.last_change else {}))
                 child.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": short(result)})

@@ -186,7 +186,7 @@
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);
-    return a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || (a.todos ? `${a.todos.length} items` : "") || "";
+    return a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || a.run_id || (a.todos ? `${a.todos.length} items` : "") || "";
   }
   function draw(e) {
     let el = nodes.get(e.id);
@@ -217,10 +217,12 @@
       el.className = `rt-c rt-c--tool rt-c--${e.status}`;
       el.dataset.tool = e.name;
       const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
+      const transcript = e.outcome?.transcript_id;
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(label)}</b>
         <span class="rt-c__sum">${E(toolSummary(e))}</span><span class="rt-c__st">${st}</span></summary>
         <div class="rt-c__detail">${e.name === "edit_file" || e.name === "write_file" ? "" : `<pre class="rt-c__args">${E(args).slice(0, 4000)}</pre>`}
-        ${e.result ? `<pre class="rt-c__res">${E(e.result)}</pre><button type="button" class="rt-c__expand" data-code-expand>⤢ Show all</button>` : ""}</div></details>
+        ${e.result ? `<pre class="rt-c__res">${E(e.result)}</pre><button type="button" class="rt-c__expand" data-code-expand>⤢ Show all</button>` : ""}
+        ${transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(transcript)}">Download full output</button>` : ""}</div></details>
         ${e.change ? `<button type="button" class="rt-c__undo" data-code-undo="${E(e.change)}">↶ Undo</button>` : ""}`;
       if (e.change) el.dataset.change = e.change;
     } else if (e.kind === "frontier") {
@@ -470,6 +472,7 @@
     else if (e.target.closest("[data-code-undo]")) doUndo(e.target.closest("[data-code-undo]").dataset.codeUndo);
     else if (e.target.closest("[data-code-undoall]")) { if (confirm("Undo every file change Qwen made in this session?")) doUndo(null); }
     else if (e.target.closest("[data-code-expand]")) { const pre = e.target.closest(".rt-c__detail").querySelector(".rt-c__res"); pre.classList.toggle("rt-c__res--all"); }
+    else if (e.target.closest("[data-code-transcript]")) W.StrataTerminal?.download(e.target.closest("[data-code-transcript]").dataset.codeTranscript);
     else if (e.target.closest("[data-code-git]")) {
       if (W.StrataSidebar) { if (W.StrataSidebar.isOpen("changes")) W.StrataSidebar.hide(); else W.dispatchEvent(new Event("strata:git-open")); }
       else { gitEl.hidden = !gitEl.hidden; if (!gitEl.hidden) gitLoad(); }

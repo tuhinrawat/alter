@@ -33,6 +33,7 @@ sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives her
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
+from command_output import Transcript, result_text  # noqa: E402
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
 import brief                        # noqa: E402  the morning brief
@@ -80,43 +81,7 @@ def kill_tree(pid):
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
 
 
-# ---------------------------------------------------------------- what the Terminal panel shows
-class Transcript:
-    def __init__(self):
-        self.rev = 0
-        self.entries = []          # {"id", "kind": run|job|note, "command", "cwd", "status", "output", "exit", "rev", ...}
-
-    def add(self, **e):
-        with lock:
-            self.rev += 1
-            e.update(rev=self.rev, output=e.get("output", ""), started=time.time())
-            self.entries.append(e)
-            del self.entries[:-60]
-            return e
-
-    def update(self, e, **kw):
-        with lock:
-            self.rev += 1
-            e.update(kw, rev=self.rev)
-
-    def append(self, e, text):
-        with lock:
-            self.rev += 1
-            out = e["output"] + text
-            e["output"] = out if len(out) <= 60000 else "…" + out[-60000:]
-            e["rev"] = self.rev
-
-    def since(self, rev):
-        with lock:
-            return {"rev": self.rev, "entries": [dict(x) for x in self.entries if x["rev"] > rev]}
-
-    def clear(self):
-        with lock:
-            self.entries = []
-            self.rev += 1                      # a lower rev than the page's makes it re-render from scratch
-
-
-transcript = Transcript()
+transcript = Transcript(lock)
 
 
 # ---------------------------------------------------------------- the persistent PowerShell
@@ -185,7 +150,7 @@ class Session:
                     note = (f"\n[{why}, so the terminal was restarted: variables, functions and $env: settings from earlier "
                             f"commands are gone; the folder is back to {self.cwd}. For long tasks use background: true.]")
                     transcript.append(entry, note)
-                    return "\n".join(lines) + note, -1, 1, True
+                    return "\n".join(lines) + note, -1, 1, True, self.cwd
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
                 if line.startswith(marker):
                     parts = line[len(marker):].strip().split(" ", 2)
@@ -195,7 +160,7 @@ class Session:
                         pass
                     if len(parts) > 2 and os.path.isdir(parts[2]):
                         self.cwd = parts[2]
-                    return "\n".join(lines), code, errors, False
+                    return "\n".join(lines), code, errors, False, self.cwd
                 lines.append(line)
                 transcript.append(entry, line + "\n")
 
@@ -207,7 +172,7 @@ session = None
 jobs = {}
 
 
-def start_job(command, cwd, entry):
+def start_job(command, cwd, entry, *, owner=None):
     os.makedirs(JOBS_DIR, exist_ok=True)
     jid = "job-" + uuid.uuid4().hex[:6]
     path = os.path.join(JOBS_DIR, jid + ".log")
@@ -217,7 +182,8 @@ def start_job(command, cwd, entry):
     p = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                           "-EncodedCommand", enc], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                          creationflags=NO_WINDOW)
-    job = {"id": jid, "command": command, "cwd": cwd, "proc": p, "log": path, "file": f, "started": time.time(), "entry": entry}
+    job = {"id": jid, "command": command, "cwd": cwd, "proc": p, "log": path, "file": f, "started": time.time(),
+           "entry": entry, "owner": owner}
     jobs[jid] = job
     transcript.update(entry, status="background", job=jid)
 
@@ -238,14 +204,22 @@ def start_job(command, cwd, entry):
                 break
             time.sleep(0.5)
         f.close()
-        transcript.update(entry, status="done" if p.returncode == 0 else "failed", exit=p.returncode)
+        output = None
+        try:
+            output = open(path, encoding="utf-8", errors="replace")
+            text = output.read()
+        except OSError:
+            if output is not None:
+                output.close()
+            output, text = None, ""
+        transcript.complete(entry, text, p.returncode, 0, False, time.time() - job["started"], cwd, owner, output=output)
         log(f"{jid} ended: exit {p.returncode}")
     threading.Thread(target=watch, daemon=True).start()
     log(f"{jid} started in {cwd}")
     return jid
 
 
-def job_status(jid, lines):
+def job_status(jid, lines, *, owner=None):
     job = jobs.get(jid)
     if not job:
         return f"error: no background job {jid}. Jobs: {', '.join(jobs) or 'none'}", True
@@ -257,6 +231,11 @@ def job_status(jid, lines):
     tail = "\n".join(text.splitlines()[-max(1, min(int(lines or 200), 2000)):])
     code = job["proc"].poll()
     state = "still running" if code is None else f"finished, exit code {code}"
+    outcome = job["entry"].get("outcome")
+    if outcome:
+        if owner is not None and owner != job["owner"]:
+            outcome = {**outcome, "transcript_id": None}
+        return f"[{jid}: {state}]\n" + result_text(tail, outcome, MAX_OUTPUT, compact=owner is not None), False
     return f"{tail}\n[{jid}: {state}, {time.time() - job['started']:.0f} s since start]", False
 
 
@@ -329,12 +308,17 @@ ONLINE = re.compile(r"https?:|ftps?:|\\\\\w|\b(curl|wget|iwr|irm|invoke-(webrequ
 
 
 def run_tool(args, call_id, sess=None, extra=None):
+    text, failed, _ = run_tool_with_outcome(args, call_id, sess, extra)
+    return text, failed
+
+
+def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None):
     global last_used
     sess = sess or session
     last_used = time.time()
     command = str(args.get("command") or "").strip()
     if not command:
-        return "error: no command given", True
+        return "error: no command given", True, None
     background = bool(args.get("background"))
     timeout = max(1, min(int(args.get("timeout_s") or RUN_TIMEOUT_DEFAULT), RUN_TIMEOUT_MAX))
     about = str(args.get("description") or "")[:300]
@@ -347,25 +331,20 @@ def run_tool(args, call_id, sess=None, extra=None):
                "cancel": "The reply was stopped, so the command did not run.",
                "timeout": f"Nobody approved the command within {APPROVAL_TIMEOUT_S} s, so it did not run."}[decision]
         return (f"error: {why} Do not ask to run it again or try a different way to do the same thing; reply to the person "
-                "without it and ask what they would like instead."), True
+                "without it and ask what they would like instead."), True, None
     if background:
-        jid = start_job(command, sess.cwd, entry)
+        jid = start_job(command, sess.cwd, entry, owner=owner)
         return (f"Started in the background as {jid} (in {sess.cwd}). Read its output with read_output(job_id=\"{jid}\"); "
-                f"stop it with stop_job."), False
+                f"stop it with stop_job."), False, None
     transcript.update(entry, status="running")
     t0 = time.time()
-    text, code, errors, restarted = sess.run(command, timeout, entry)
+    text, code, errors, restarted, cwd = sess.run(command, timeout, entry)
     secs = time.time() - t0
-    failed = restarted or code != 0 or errors > 0
     seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
-    if seen:
-        text += f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]"
-    transcript.update(entry, status="failed" if failed else "done", exit=code, secs=round(secs, 1), cwd_after=sess.cwd)
+    preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
+    outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd, owner)
     log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
-    if len(text) > MAX_OUTPUT:
-        text = text[:MAX_OUTPUT // 2] + f"\n... [{len(text) - MAX_OUTPUT} characters cut] ...\n" + text[-MAX_OUTPUT // 2:]
-    status = f"exit code {code}" + (f", {errors} PowerShell error(s)" if errors else "") + f", {secs:.1f} s, folder: {sess.cwd}"
-    return (text if text.strip() else "(no output)") + f"\n[{status}]", failed
+    return result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview), outcome["failed"], outcome
 
 
 # ---------------------------------------------------------------- HTTP
@@ -548,10 +527,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/terminal":
             qs = parse_qs(u.query)
             since = int((qs.get("since") or ["0"])[0] or 0)
-            d = transcript.since(since)
-            if (qs.get("full") or ["0"])[0] == "1":     # the panel wants every entry, newest last, to re-render its list
-                with lock:
-                    d = {"rev": transcript.rev, "entries": [dict(x) for x in transcript.entries]}
+            d = transcript.since(since, full=qs.get("full") == ["1"])
             # The folder the header shows is where commands actually run: the project Code mode works in, so it
             # matches the entries and the run bar. The host's own session (which starts in the home folder) is
             # only the fallback; showing its path would mislead the person.
@@ -565,6 +541,12 @@ class Handler(BaseHTTPRequestHandler):
             d.update(cwd=shown or session.cwd, started=session.started,
                      jobs=[{"id": j["id"], "running": j["proc"].poll() is None} for j in jobs.values()])
             return self._reply(200, d)
+        if u.path == "/terminal/output":
+            run_id = (parse_qs(u.query).get("run") or [""])[0]
+            output = transcript.read(run_id)
+            if output is None:
+                return self._reply(404, {"error": "This transcript is no longer in Terminal history."})
+            return self._reply(200, {"output": output})
         return self._reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -641,8 +623,8 @@ class Handler(BaseHTTPRequestHandler):
             def worker():
                 t0 = time.time()
                 try:
-                    out, code, errs, timed_out = sess.run(command, 120, entry)
-                    transcript.update(entry, output=out, status=("failed" if code else "done"), exit=code, secs=round(time.time() - t0))
+                    out, code, errs, restarted, cwd = sess.run(command, 120, entry)
+                    transcript.complete(entry, out, code, errs, restarted, time.time() - t0, cwd)
                 except Exception as e:      # noqa: BLE001
                     transcript.update(entry, output=str(e), status="failed", exit=1, secs=round(time.time() - t0))
             threading.Thread(target=worker, daemon=True).start()

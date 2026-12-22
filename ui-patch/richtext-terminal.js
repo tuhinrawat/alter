@@ -38,6 +38,25 @@
   const isOpen = (id) => (runningIds.has(id) && !closedIds.has(id)) || (id === latestId && !closedIds.has(id)) || openIds.has(id);
   function applyOpen(id) { const n = nodes.get(id); if (n) n.classList.toggle("rt-term__open", isOpen(id)); }
 
+  async function download(runId) {
+    try {
+      const response = await fetch(`${BASE}/terminal/output?run=${encodeURIComponent(runId)}`, {cache: "no-store"});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || String(response.status));
+      const url = URL.createObjectURL(new Blob([data.output], {type: "text/plain;charset=utf-8"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `alter-terminal-${runId}.txt`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (typeof toast === "function") toast("warn", "Terminal transcript", String(err.message || err));
+    }
+  }
+  W.StrataTerminal = {download};
+
   const hl = (cmd) => {
     if (W.hljs && W.hljs.getLanguage("powershell")) { try { return W.hljs.highlight(cmd, {language: "powershell", ignoreIllegals: true}).value; } catch (e) {} }
     return E(cmd);
@@ -66,8 +85,8 @@
       if (top) body.insertBefore(el, top); else body.append(el);
     }
     const [cls, label] = STATUS[e.status] || ["muted", e.status];
-    const extra = e.status === "done" || e.status === "failed" ? ` · exit ${e.exit ?? 0}${e.secs != null ? ` · ${e.secs} s` : ""}` : e.job ? ` · ${E(e.job)}` : "";
-    const chip = `<span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${extra}</span>`;
+    const extra = e.status === "done" || e.status === "failed" ? ` · exit ${e.exit ?? 0}${e.secs != null ? ` · ${e.secs} s` : ""}` : e.job ? ` · ${e.job}` : "";
+    const chip = `<span class="rt-term__chip rt-term__chip--${cls}">${E(label)}${E(extra)}</span>`;
     if (e.kind === "note") {
       el.innerHTML = `<summary class="rt-term__sum"><span class="rt-term__note">${E(e.output)}</span></summary>`;
     } else {
@@ -78,14 +97,17 @@
       const prevSum = el.querySelector(".rt-term__sum");
       if (prevSum && el.dataset.cmd === e.command) {
         prevSum.outerHTML = head;                                   // the chip and preview refresh as the run progresses
-        const prevFull = el.querySelector(".rt-term__cmdline");
         const stick = el.querySelector(".rt-term__out") && el.querySelector(".rt-term__out").scrollHeight - el.querySelector(".rt-term__out").scrollTop - el.querySelector(".rt-term__out").clientHeight < 30;
         const oldOut = el.querySelector(".rt-term__out");
         if (oldOut) { oldOut.textContent = e.output.replace(/\n+$/, ""); if (stick) oldOut.scrollTop = oldOut.scrollHeight; }
-        else el.insertAdjacentHTML("beforeend", full + out);
+        else if (out) el.querySelector(".rt-term__body-in").insertAdjacentHTML("beforeend", out);
       } else {
         el.innerHTML = `${head}<div class="rt-term__body-in">${full}${out}</div>`;
         el.dataset.cmd = e.command;
+      }
+      if (e.outcome?.transcript_id && !el.querySelector("[data-term-download]")) {
+        el.querySelector(".rt-term__body-in").insertAdjacentHTML("beforeend",
+          `<button type="button" class="rt-term__btn" data-term-download="${E(e.outcome.transcript_id)}">Download full output</button>`);
       }
     }
     applyOpen(e.id);
@@ -181,6 +203,8 @@
     if (el.open) { openIds.add(id); closedIds.delete(id); } else { closedIds.add(id); openIds.delete(id); }
   }, true);
   panel.addEventListener("click", async (e) => {
+    const output = e.target.closest("[data-term-download]");
+    if (output) return download(output.dataset.termDownload);
     if (e.target.closest("[data-term-close]")) return open(false);
     if (e.target.closest("[data-term-restart]")) {
       if (!confirm("Restart the terminal? Variables, functions and settings from earlier commands will be gone. Background jobs keep running.")) return;
