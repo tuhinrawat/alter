@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, compaction, and Code inference scheduling through `52d0d56`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report covers Windows verification of project navigation, recovery, terminal, Code context, long-session benchmarking, structured task state, compaction, Code inference scheduling, and memory backpressure through `6d105af`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -17,6 +17,7 @@ This report covers Windows verification of project navigation, recovery, termina
 | M02 · Structured task state | A bounded record of earlier requests, edits, tests, and actions whose outcomes are unknown accompanies a resumed Code session. | All four warm-start runs verified. Resuming took 0.62 s less at 32K and 2.90 s more at 64K. | [`8c7838b`](https://github.com/tuhinrawat/alter/commit/8c7838b) |
 | M03 · Code context compaction | Uses the recorded task state and short excerpts to make the handover for older turns. | Both warm-start 256K runs verified. Compaction took 7.87 s with M03 and 52.91 s with the earlier strategy. | [`9696517`](https://github.com/tuhinrawat/alter/commit/9696517), [`12fb133`](https://github.com/tuhinrawat/alter/commit/12fb133) |
 | P03 · Code inference scheduling pilot | Gives the foreground Code session priority at the next local model-call boundary, with age-based promotion and cancellation. | All four 256K runs verified. Median time to first foreground output fell from 4.879 s to 0.505 s. | [`52d0d56`](https://github.com/tuhinrawat/alter/commit/52d0d56) |
+| P04 · Code memory guard pilot | Holds queued background Code turns during RAM or VRAM pressure and releases them when memory recovers. | All four 256K runs verified under simulated pressure. With the guard enabled, foreground first output fell from 5.133 s to 0.507 s and the background turn resumed. | [`6d105af`](https://github.com/tuhinrawat/alter/commit/6d105af) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -147,6 +148,22 @@ The Windows `code_scheduling` fixture passed. The live pilot used two pairs at t
 
 Foreground output arrived sooner in the priority runs, and the background requests still completed. First output is measured at the Code host. This comparison measures two queued requests at a call boundary. The remaining wait for a model call already in progress, app rendering latency, and performance under sustained mixed workloads remain unmeasured.
 
+## P04 Code memory guard results at 256K on Windows
+
+The Windows `code_scheduling` and `metrics` fixtures passed. The live benchmark ran two pairs on the same loaded model with P03 priority on throughout. Each pair used real Code requests with a simulated high-to-low memory signal. Both variants verified the expected dispatch order and both answers. Peak RAM and VRAM came from live Strata readings.
+
+| Measure | P03 priority | P03 priority with memory guard | Change |
+| --- | ---: | ---: | ---: |
+| Verified | 2/2 | 2/2 | All passed |
+| Median foreground first output | 5.133 s | 0.507 s | 4.626 s less (90.1%) |
+| Median foreground queue | 4.181 s | 0.000 s | 4.181 s less |
+| Median background queue | 0.006 s | 0.641 s | 0.635 s more |
+| Median background memory wait | 0.000 s | 0.640 s | 0.640 s more |
+| Median sampled peak RAM | 46.686 GiB | 46.653 GiB | 0.033 GiB lower |
+| Median sampled peak VRAM | 10.712 GiB | 10.802 GiB | 0.090 GiB higher |
+
+The guard let the foreground request use the slot while the background request waited for simulated recovery. The small peak-memory differences were mixed. Latency and peak memory under naturally high RAM or VRAM usage remain unverified.
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
@@ -166,3 +183,5 @@ For M02, select `--experiment task-state` for all four runs and compare resume t
 For M03, select `--experiment compaction` and use `--context 256k` for the primary comparison. Check verification and then compare the summary input, compaction time, resume time, and follow-up time. [M03 Windows benchmark instructions](EVALUATION.md#m03-compaction-benchmark-on-windows)
 
 For P03, use `--context 256k --pairs 2` and check that both answers and dispatch order verify before comparing the queue and first-output timings. [P03 Windows benchmark instructions](EVALUATION.md#p03-code-inference-scheduling-on-windows)
+
+For P04, add `--memory-test` and compare foreground first output and background memory wait with both variants verified. [P04 Windows benchmark instructions](EVALUATION.md#p04-code-memory-backpressure-on-windows)
