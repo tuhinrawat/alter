@@ -35,6 +35,7 @@ import metrics as usage                # the Analytics records; not metrics(), C
 import project_commands
 import git_review
 import git_push
+import push_history
 import task_state
 import tool_observations as observations
 import verification
@@ -2073,6 +2074,7 @@ def git_api(method, path, one, body):
                             "test": recorded_commit_test(records, commit)})
         _, branches = git(root, "branch", "--format=%(refname:short)")
         return 200, {"branch": branch, "files": files[:500], "branches": branches.split(), "commits": commits,
+                     "pushes": push_history.recent(pdir(root)),
                      "test_recipe": {"id": recipe["id"], "command": recipe["args"]["command"]} if recipe else None}
     if path == "/agent/git/diff":
         f = one("path")
@@ -2103,11 +2105,19 @@ def git_api(method, path, one, body):
         return 200, review
     if path == "/agent/git/push":
         try:
-            result = git_push.push(root, run_git, body.get("review"))
+            plan, tip = git_push.reviewed_update(root, run_git, body.get("review"))
+            commits = git_push.outgoing_commits(run_git, tip, plan["head"])
+            records = project_test_records(root)
+            for commit in commits:
+                test = recorded_commit_test(records, commit["hash"])
+                commit["test"] = {key: test[key] for key in ("status", "exit", "count") if key in test} if test else None
+            destination = {key: plan[key] for key in ("head", "remote", "branch")}
+            status, saved = push_history.record(pdir(root), destination, commits,
+                                                lambda: git_push.push(run_git, plan, tip), H.log)
         except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
             return getattr(error, "status", 400), {"error": str(error)}
-        H.log(f"pushed {result['head']} from {root} to {result['remote']}/{result['branch']}")
-        return 200, result
+        H.log(f"push {status} for {plan['head']} from {root} to {plan['remote']}/{plan['branch']}")
+        return 200, {"ok": True, **destination, "status": status, "history_saved": saved}
     if path == "/agent/git/commit-review":
         files = body.get("files")
         latest = latest_project_test(root) if isinstance(files, list) else None

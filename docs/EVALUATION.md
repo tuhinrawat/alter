@@ -410,6 +410,8 @@ git -C $commitProject rev-parse HEAD
 git -C $pushRemote rev-parse refs/heads/main
 ```
 
+4. In **Changes**, look below **Recent commits** for **Recent pushes**. Expand the **review-test/main · Pushed** entry. Verify that its commit hashes and recorded test results match the review. Refresh, then close and reopen Alter and the same project. The push entry should still be there.
+
 The review reads the destination directly. A move of the local branch, a change to the push URL, or a destination branch that advanced after review requires a new review. If the remote branch includes work absent locally, fetch and reconcile it in Git first.
 
 ## Run the local regression baseline

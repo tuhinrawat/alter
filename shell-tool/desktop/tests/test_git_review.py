@@ -42,6 +42,11 @@ class GitReview(unittest.TestCase):
     def post(self, command, **body):
         return self.agent.handle("POST", f"/agent/git/{command}", {}, {"project": str(self.root), **body})
 
+    def pushes(self):
+        status, result = self.agent.handle("GET", "/agent/git/status", {"project": [str(self.root)]}, {})
+        self.assertEqual(status, 200, result)
+        return result["pushes"]
+
     def preview(self, files):
         status, result = self.post("commit-review", files=files)
         self.assertEqual(status, 200, result)
@@ -232,13 +237,27 @@ class GitReview(unittest.TestCase):
         self.assertIsNone(review["commits"][0]["test"])
         self.assertEqual(review["commits"][1]["test"]["status"], "passed")
         self.assertEqual(self.git("--git-dir=" + str(push_repo), "for-each-ref"), "")
-        confirmed, result = self.post("push", review={k: review[k] for k in ("remote", "branch", "tip", "token")})
+        self.assertEqual(self.pushes(), [])
+        confirmation = {k: review[k] for k in ("remote", "branch", "tip", "token")}
+        confirmed, result = self.post("push", review={**confirmation, "commits": []})
         self.assertEqual(confirmed, 200, result)
+        self.assertEqual(result["status"], "pushed")
+        self.assertTrue(result["history_saved"])
         self.assertEqual(self.git("--git-dir=" + str(push_repo), "for-each-ref", "--format=%(refname) %(objectname)").strip(),
                          "refs/heads/published " + second)
         self.assertEqual(self.git("--git-dir=" + str(fetch_repo), "for-each-ref"), "")
         self.assertEqual(self.git("diff", "--cached", "--name-only").strip(), "not committed.txt")
         self.assertEqual(self.post("push-review", remote="origin", branch="published")[1]["commits"], [])
+        receipt, = self.pushes()
+        self.assertEqual((receipt["remote"], receipt["branch"], receipt["status"]), ("origin", "published", "pushed"))
+        self.assertEqual([item["hash"] for item in receipt["commits"]], [first, second])
+        self.assertIsNone(receipt["commits"][0]["test"])
+        self.assertEqual(receipt["commits"][1]["test"], {"status": "passed", "exit": 0, "count": 1})
+        self.assertNotIn("address", receipt)
+        self.agent.sessions.pop(session.id)
+        self.assertEqual(self.pushes(), [receipt])
+        self.assertEqual(self.post("push", review=confirmation)[1]["status"], "up_to_date")
+        self.assertEqual([item["status"] for item in self.pushes()], ["up_to_date", "pushed"])
 
     def test_push_refuses_stale_remote_and_local_reviews(self):
         remote = self.root.parent / "publish.git"
@@ -256,6 +275,8 @@ class GitReview(unittest.TestCase):
         status, result = self.post("push", review=review)
         self.assertEqual(status, 409, result)
         self.assertEqual(self.git("--git-dir=" + str(remote), "rev-parse", "refs/heads/published").strip(), first)
+        rejected, = self.pushes()
+        self.assertEqual(rejected["status"], "failed")
 
         status, review = self.post("push-review", remote="origin", branch="published")
         self.assertEqual(status, 200, review)
@@ -263,6 +284,22 @@ class GitReview(unittest.TestCase):
         self.git("switch", "-c", "another-branch")
         self.assertEqual(self.post("push", review=review)[0], 409)
         self.assertEqual(self.git("--git-dir=" + str(remote), "rev-parse", "refs/heads/published").strip(), first)
+        self.assertEqual(self.pushes(), [rejected])
+
+    def test_interrupted_push_remains_visible_with_unknown_outcome(self):
+        project_dir = self.agent.pdir(str(self.root))
+        child = """
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+import push_history
+push_history.record(sys.argv[2], {"remote": "origin", "branch": "main"}, [], lambda: os._exit(17), print)
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", child, str(ROOT / "shell-tool"), project_dir],
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        receipt, = self.pushes()
+        self.assertEqual((receipt["status"], receipt["remote"], receipt["branch"]), ("unknown", "origin", "main"))
 
     @unittest.skipIf(sys.platform == "win32", "uses an executable shell hook")
     def test_rejected_hook_does_not_mutate_the_real_index(self):

@@ -68,6 +68,7 @@
       <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
       <div class="rt-git__wts"></div>
       <div class="rt-git__log"></div>
+      <div class="rt-git__log rt-git__pushlog"></div>
     </div>
     <div class="rt-code__todos" hidden></div>
     <div class="rt-code__log"></div>
@@ -823,6 +824,8 @@
       gitReviewHint.hidden = true;
       gitEl.querySelector(".rt-git__files").innerHTML = "";
       gitEl.querySelector(".rt-git__diff").hidden = true;
+      gitEl.querySelector(".rt-git__log").innerHTML = "";
+      gitEl.querySelector(".rt-git__pushlog").innerHTML = "";
     }
     try {
       const d = await api(`/agent/git/status?project=${encodeURIComponent(root)}`);
@@ -839,6 +842,7 @@
           ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
       }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
       drawCommitHistory(d.commits, d.test_recipe);
+      drawPushHistory(d.pushes);
       reviewButton.disabled = !d.files.length || reviewPending || commitPending;
       gitReviewHint.hidden = !d.files.length || gitSelected.size > 0;
       wtLoad();
@@ -868,6 +872,28 @@
           ${test?.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
         </div></div>`;
     }).join("") + (recipe ? "" : `<div class="rt-vfy__detail">Run a project test to enable testing a commit.</div>`) : "";
+  }
+  function drawPushHistory(pushes) {
+    const log = gitEl.querySelector(".rt-git__pushlog");
+    const expanded = new Set(Array.from(log.querySelectorAll("details[open]"), (row) => row.dataset.pushId));
+    const labels = {pushed: "Pushed", failed: "Rejected", up_to_date: "Already up to date", pushing: "Pushing…", unknown: "Outcome unknown"};
+    log.innerHTML = `<div class="rt-git__logtitle">Recent pushes</div>` + (pushes?.length ? pushes.map((push) => {
+      const time = new Date(push.time * 1000);
+      const status = labels[push.status] || labels.unknown;
+      const count = push.commits.length;
+      const description = push.status === "pushed" ? "" : " reviewed";
+      return `<details class="rt-git__commitrow" data-push-id="${E(push.id)}"${expanded.has(push.id) ? " open" : ""}>
+        <summary><b>${E(push.remote)}/${E(push.branch)}</b> · <span class="rt-git__pushstatus--${E(push.status)}">${E(status)}</span>
+          <span class="rt-git__pushtime"><time datetime="${time.toISOString()}">${E(time.toLocaleString())}</time>
+          · ${count}${description} ${count === 1 ? "commit" : "commits"}</span></summary>
+        <ul>${push.commits.map((commit) => {
+          const test = commit.test;
+          const badge = test?.status === "waiting" || test?.status === "running" ? "Commit test pending" :
+            test ? checkBadge(test.status) : "No recorded commit test";
+          return `<li><code title="${E(commit.hash)}">${E(commit.short)}</code> ${E(commit.subject)}
+            <div>${badge}${Number.isInteger(test?.count) ? ` · ${test.count} ${test.count === 1 ? "test" : "tests"}` : ""}</div></li>`;
+        }).join("")}</ul></details>`;
+    }).join("") : `<div class="rt-vfy__detail">Pushes made through Alter appear here.</div>`);
   }
   async function testCommit(button) {
     if (commitTestRequest || running || !project || !sid || button.disabled) return;
@@ -1158,12 +1184,16 @@
     try {
       const result = await api("/agent/git/push", {project: root, review: {remote, branch, tip, token}});
       gitPushDialog.close();
-      say("success", "Push complete", `${result.head.slice(0, 10)} · ${result.remote}/${result.branch}`);
-      if (project?.root === root) gitLoad();
+      const title = result.status === "up_to_date" ? "Branch already up to date" : "Push complete";
+      say("success", title, `${result.head.slice(0, 10)} · ${result.remote}/${result.branch}`);
+      if (result.history_saved === false) say("warn", "Push history", "Alter could not save the push outcome.");
     } catch (e) {
       clearPushReview();
       pushStatus.textContent = e.message;
-    } finally { setPushPending(false); }
+    } finally {
+      setPushPending(false);
+      if (project?.root === root) gitLoad();
+    }
   });
 
   async function gitBranch() {

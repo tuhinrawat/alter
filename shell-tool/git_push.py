@@ -18,6 +18,13 @@ PROTOCOLS = ("file", "https", "http", "ssh", "git")
 REVIEW_KEY = secrets.token_bytes(32)
 
 
+class RemoteError(ReviewError):
+    def __init__(self, output):
+        super().__init__(output.strip()[-1000:] or "Git could not update or read the remote.", 409)
+        self.rejected = any(line.startswith("!\t") and line.split("\t")[-1].startswith(
+            ("[rejected]", "[remote rejected]")) for line in output.splitlines())
+
+
 def targets(git):
     current = head(git)
     if not current["ref"].startswith("refs/heads/") or not current["head"]:
@@ -95,7 +102,7 @@ def remote_command(git, address, *args, redact=True, config=None):
     if code or redact:
         output = URL.sub(lambda match: shown_url(match[0]), output.replace(address, shown_url(address)))
     if code:
-        raise ReviewError(output.strip()[-1000:] or "Git could not update or read the remote.", 409)
+        raise RemoteError(output)
     return output
 
 
@@ -114,6 +121,13 @@ def require_fast_forward(root, git, plan, tip):
             raise ReviewError("Fetch and reconcile the remote branch in Git before reviewing this push.", 409)
 
 
+def outgoing_commits(git, tip, head_commit):
+    span = tip + ".." + head_commit if tip else head_commit
+    history = checked(git, "--no-replace-objects", "log", "--reverse", "-z", "--format=%H%x00%h%x00%s", span, "--").split("\0")
+    return [{"hash": commit, "short": short, "subject": subject}
+            for commit, short, subject in zip(history[::3], history[1::3], history[2::3])]
+
+
 def preview(root, git, remote, branch):
     plan = destination(root, git, remote, branch)
     options, alias, config = transport(git, plan["address"])
@@ -124,16 +138,12 @@ def preview(root, git, remote, branch):
     if tip and not OID.fullmatch(tip):
         raise ReviewError("Git returned an invalid destination commit.", 409)
     require_fast_forward(root, git, plan, tip)
-    span = tip + ".." + plan["head"] if tip else plan["head"]
-    history = checked(git, "--no-replace-objects", "log", "--reverse", "-z", "--format=%H%x00%h%x00%s", span, "--").split("\0")
-    commits = [{"hash": commit, "short": short, "subject": subject}
-               for commit, short, subject in zip(history[::3], history[1::3], history[2::3])]
     return {"remote": remote, "branch": branch, "url": shown_url(plan["address"]), "head": plan["head"],
             "local_branch": plan["local_ref"].removeprefix("refs/heads/"),
-            "tip": tip, "token": fingerprint(root, plan, tip), "commits": commits}
+            "tip": tip, "token": fingerprint(root, plan, tip), "commits": outgoing_commits(git, tip, plan["head"])}
 
 
-def push(root, git, review):
+def reviewed_update(root, git, review):
     if not isinstance(review, dict) or not isinstance(review.get("tip"), str) or (
             review["tip"] and not OID.fullmatch(review["tip"])):
         raise ReviewError("Review the outgoing commits before pushing.", 409)
@@ -145,9 +155,20 @@ def push(root, git, review):
     if tip == plan["head"]:
         raise ReviewError("This branch is already up to date.", 409)
     require_fast_forward(root, git, plan, tip)
+    return plan, tip
+
+
+def push(git, plan, tip):
     options, alias, config = transport(git, plan["address"])
     # The pinned source is a descendant of the reviewed tip. The lease rejects any other remote tip.
-    remote_command(git, plan["address"], *options, "-c", "push.pushOption=", "push", "--porcelain",
-                   "--no-follow-tags", "--recurse-submodules=no", f"--force-with-lease={plan['ref']}:{tip}",
-                   alias, f"{plan['head']}:{plan['ref']}", config=config)
-    return {"ok": True, "head": plan["head"], "remote": plan["remote"], "branch": plan["branch"]}
+    output = remote_command(git, plan["address"], *options, "-c", "push.pushOption=", "push", "--porcelain",
+                            "--no-follow-tags", "--recurse-submodules=no", f"--force-with-lease={plan['ref']}:{tip}",
+                            alias, f"{plan['head']}:{plan['ref']}", config=config)
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 3 and fields[1].endswith(":" + plan["ref"]):
+            if fields[0] == "=":
+                return "up_to_date"
+            if fields[0] in (" ", "*", "+"):
+                return "pushed"
+    raise ReviewError("Git did not report the branch update. Review its current state before trying again.", 409)

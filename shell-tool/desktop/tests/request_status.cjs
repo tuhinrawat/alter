@@ -330,12 +330,28 @@ async function testPushReview() {
   assert.equal(dialog.open, false);
 }
 
+function testPushHistory() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  function drawPushHistory("), code.indexOf("  async function testCommit("));
+  const log = {innerHTML: "", querySelectorAll: () => [{dataset: {pushId: "older"}}]};
+  const draw = new Function("gitEl", "E", "checkBadge", `${source}\nreturn drawPushHistory;`)(
+    {querySelector: () => log}, (value) => value.replaceAll("<", "&lt;"), (status) => status);
+  draw([]);
+  assert.match(log.innerHTML, /Recent pushes[\s\S]*Pushes made through Alter appear here/);
+  const commit = {hash: "full-hash", short: "short-hash", subject: "<Change", test: {status: "passed", count: 1}};
+  const base = {time: 1798023600, remote: "origin", branch: "main", commits: [commit]};
+  draw([{...base, id: "newer", status: "unknown"}, {...base, id: "older", status: "pushed"}]);
+  assert.match(log.innerHTML, /data-push-id="newer">[\s\S]*origin\/main[\s\S]*Outcome unknown[\s\S]*1 reviewed commit/);
+  assert.match(log.innerHTML, /data-push-id="older" open>[\s\S]*Pushed[\s\S]*1 commit[\s\S]*short-hash[\s\S]*&lt;Change[\s\S]*passed · 1 test/);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
   await testCommitReview();
   await testCommitHistory();
   await testPushReview();
-  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, and push review checks passed.");
+  testPushHistory();
+  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, and push history checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });
