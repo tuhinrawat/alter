@@ -17,6 +17,10 @@ Everything Alter adds to Strata, and how each piece works.
 Exa's MCP server (`web_search_exa`, `web_fetch_exa`) is added to every model config, and the chat is told it has
 the web. Answers cite the pages they used.
 
+## Browser sources
+
+For an Alter browser task, **Computer → Browser sources** shows which pages were read. When Alter gathers the same fields from multiple page addresses, each verified value includes the source address and the text that supports it. Pages with the same title are distinguished by address. A page that could not be read is marked **Unread**.
+
 ## Terminal
 
 - One **persistent PowerShell** session for the chat. Variables, the current folder and loaded modules last between

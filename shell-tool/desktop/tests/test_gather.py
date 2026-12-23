@@ -3,16 +3,24 @@ Stand-in browser and model.
 
     python -I test_gather.py
 """
+from contextlib import nullcontext
 import json
 import os
 import re
 import sys
 import unittest
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(1, HERE)
-import test_web as T                # noqa: E402
+# The stand-in browser never uses Windows pipe handles or credentials.
+windows_modules = {name: ModuleType(name) for name in ("frontier_keys", "msvcrt")}
+with nullcontext() if sys.platform == "win32" else patch.dict(sys.modules, windows_modules):
+    import test_web as T
+    from desktop.browser import Browser
+
 
 W = T.W
 G, D = W.GA, W.D
@@ -60,6 +68,43 @@ class Gather(T.Base):
         self.assertIn(f"| Shop | EUR 46.10 | 20 days | {SHOP} |", r["summary"])
         self.assertIn("the page says: Price: EUR 46.10", self.pages[0])
         self.assertEqual((self.windows, self.cards, len(self.asked)), ([], [], 1))
+
+    def test_same_title_pages_keep_their_actual_addresses_and_proof(self):
+        north = SHOP + "north"
+        north_final, west = SHOP + "north-policy", SHOP + "west"
+        T.A.allow({"id": "github", "read": "ask"})
+        _, result = self.go(
+            {north: north_final, north_final: [("cell", "EUR 12 in 3 days", "")], west: [("cell", "EUR 18 in 5 days", "")]},
+            [north, west, T.GITHUB],
+            reply(Price=("EUR 12", 0), Delivery=("3 days", 0)), reply(Price=("EUR 18", 0), Delivery=("5 days", 0)),
+        )
+        a, b, unread = result["sources"]
+        self.assertEqual((a["title"], b["title"]), ("Shop", "Shop"))
+        self.assertEqual((a["requested"], a["url"], b["requested"], b["url"]), (north, north_final, west, west))
+        self.assertEqual((a["facts"][0]["value"], a["facts"][0]["url"]), ("EUR 12", north_final))
+        self.assertEqual((b["facts"][0]["value"], b["facts"][0]["url"]), ("EUR 18", west))
+        self.assertIn("EUR 12 in 3 days", a["facts"][0]["quote"])
+        self.assertIn("EUR 18 in 5 days", b["facts"][0]["quote"])
+        self.assertEqual((unread["requested"], unread["status"], unread["facts"]), (T.GITHUB, "unread", []))
+        self.assertIn("Unread", result["summary"])
+
+    def test_navigation_during_the_snapshot_cannot_label_one_pages_text_as_another(self):
+        frame = {"frameTree": {"frame": {"id": "tab", "loaderId": "start", "url": SHOP}}}
+        changed = {"frameTree": {"frame": {"id": "tab", "loaderId": "next", "url": TERMS}}}
+        reads = iter([frame, changed])
+
+        def page(method, timeout=0, **args):
+            if method == "Page.getFrameTree":
+                return next(reads)
+            if method == "Accessibility.getFullAXTree":
+                return {"nodes": [{"nodeId": "1", "role": {"value": "StaticText"}, "name": {"value": "Old page"}}]}
+            return {"result": {"value": [TERMS, "Shop"] if args["expression"] == "[location.href, document.title]" else []}}
+
+        browser = SimpleNamespace(page=page, snap=0, dialog="")
+        with self.assertRaises(W.BrowserError) as caught:
+            Browser.read(browser)
+        self.assertEqual(caught.exception.code, "stale")
+        self.assertEqual(browser.refs, {})
 
     def test_a_value_that_is_not_on_the_page_never_counts(self):
         for wrong in ("EUR 45.10", "6.10", "EUR 46.1", "EUR 46", "46.10 per table"):

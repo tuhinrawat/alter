@@ -141,6 +141,43 @@ The **Verification** card should show **Python syntax · Passed** for `orders.py
 
 The card uses existing edit, terminal, and review evidence. For a recognized test runner that exits zero without a supported test-count summary, the card shows **Exit 0** with **Unconfirmed**. The automated fixture also checks that zero discovered tests are reported as **Not run**.
 
+## C01 browser source attribution on Windows
+
+Update both Alter checkouts and reapply the UI patch. Use the [terminal host restart block](#update-and-check-the-active-host) with both `managed_project_jobs` checks changed to `browser_sources`. Confirm `browser_sources : True` and press **Ctrl+F5**.
+
+### Run the two-page benchmark
+
+With the usual model loaded in Switcher, run:
+
+```powershell
+Set-Location F:\alter
+python -I -B .\research\evaluate_local.py --only browser_sources
+python -I -B .\shell-tool\desktop\tests\eval_web.py 1 'browser source attribution'
+```
+
+The live benchmark opens two loopback pages with the same title in a temporary browser profile. It checks the structured result for **12** from `/c01/north` and **18** from `/c01/west`, with a supporting quote for each value. The expected terminal result is `PASS` and `1/1 correct`. The regression fixture separately covers an unread source and a navigation that changes during a read.
+
+### See the result in Alter
+
+In a separate PowerShell window, run the following. Keep the server window open during the check.
+
+```powershell
+$pages = Join-Path $env:TEMP ('alter-c01-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $pages | Out-Null
+Set-Content -Encoding ASCII -LiteralPath (Join-Path $pages 'north.html') -Value '<title>Reorder Policy</title><h1>North Dock</h1><p>Reorder floor: 12 units.</p>'
+Set-Content -Encoding ASCII -LiteralPath (Join-Path $pages 'west.html') -Value '<title>Reorder Policy</title><h1>West Dock</h1><p>Reorder floor: 18 units.</p>'
+Set-Location $pages
+python -u -m http.server 18771 --bind 127.0.0.1
+```
+
+1. Open **Computer → Accounts** in Alter. Add `http://127.0.0.1:18771/` as a local site. Choose **Alter's browser (websites)** under **Start in**.
+2. Enter this task and click **Start**:
+
+   > Compare the reorder floor at http://127.0.0.1:18771/north.html and http://127.0.0.1:18771/west.html. Gather the same field, Reorder floor, from both pages. Show each value with the exact source address and supporting text.
+
+3. Open **Browser sources** when the task finishes. Both rows should be titled **Reorder Policy**. Check that North Dock's URL is paired with **12** and West Dock's URL with **18**, each with its own supporting quote.
+4. Repeat with the same north URL and `http://127.0.0.1:18772/west.html` as the second URL. Leave port 18772 outside Accounts. North should still show **12**, and the second source should show **Unread**. Press **Ctrl+C** in the server window when finished.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

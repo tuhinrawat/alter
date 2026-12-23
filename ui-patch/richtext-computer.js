@@ -49,6 +49,37 @@
   const partHtml = (p) => { const m = MARK[p.state] || MARK["not shown"];
     return `<li class="rt-pc__part--${m[0]}"><b title="${m[2]}" aria-label="${m[2]}">${m[1]}</b><div>${E(p.need)}${p.why ? `<small>${E(p.why)}</small>` : ""}${
       (p.proof || []).length ? `<details><summary>Evidence</summary>${p.proof.map((x) => `<code>${E(x)}</code>`).join("")}</details>` : ""}</div></li>`; };
+  function sourceLink(address) {
+    try {
+      const url = new URL(address);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+        return `<a href="${E(url.href)}" target="_blank" rel="noopener noreferrer">${E(address)}</a>`;
+      }
+    } catch (err) {}
+    return E(address);
+  }
+  function sourceCards(sources) {
+    if (!sources?.length) return "";
+    const read = sources.filter((s) => s.status === "read").length;
+    return `<details class="rt-pc__sources"${sources.length > 1 ? " open" : ""}>
+      <summary>Browser sources · ${read} of ${sources.length} pages read</summary>
+      ${sources.map((s) => {
+        const unread = s.status === "unread";
+        return `<section class="rt-pc__source">
+          <b>${E(s.title || s.requested)}</b> <span class="rt-pc__source-state">${unread ? "Unread" : "Read"}</span>
+          <div>${unread ? E(s.requested) : sourceLink(s.url)}</div>
+          ${!unread && s.requested !== s.url ? `<small>Requested ${E(s.requested)}</small>` : ""}
+          ${s.note ? `<small>${E(s.note)}</small>` : ""}
+          ${(s.facts || []).map((f) => `<div class="rt-pc__fact"><b>${E(f.field)}</b> ${E(f.value)}
+            <blockquote>${E(f.quote)}</blockquote>
+            ${f.url !== s.url ? `<small>Source ${sourceLink(f.url)}</small>` : ""}
+          </div>`).join("")}
+          ${s.missing?.length ? `<small>Missing fields ${E(s.missing.join(", "))}</small>` : ""}
+          ${s.excerpt ? `<blockquote>${E(s.excerpt)}</blockquote>` : ""}
+        </section>`;
+      }).join("")}
+    </details>`;
+  }
   // a task Qwen started from the chat or Code box: what it is doing and a Stop button, right above the message box
   const strip = document.createElement("div"); strip.className = "rt-pclive"; strip.hidden = true; strip.setAttribute("role", "status");
   const comp = document.querySelector(".st-composer") || document.querySelector("form"); if (comp) comp.parentNode.insertBefore(strip, comp);
@@ -83,7 +114,7 @@
     const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · ${t.by === "brief" ? "for your morning brief" : `asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}`}` : ""}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
-      ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
+      ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${sourceCards(t.sources)}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
     const set = () => { $("[data-pc-out]").innerHTML = html; }; if ($("[data-ac]").open && $("[data-ac-find]")) steady(set); else set();
   }
   async function poll() {

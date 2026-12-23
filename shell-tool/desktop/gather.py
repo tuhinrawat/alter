@@ -110,16 +110,17 @@ def same_host(a, b):
 
 def run(urls, thing, fields, visit, stop, tell=lambda s: None):
     """visit(address) opens a page and returns it, or raises Skip with the reason. -> [{url, title, facts: {name: (value, proof, address)}, missing, note}]"""
-    out, jobs = [], []
+    out = [{"url": u, "title": "", "facts": {}, "missing": list(fields), "note": ""} for u in urls]
+    jobs = []
 
     def work(page):
         return extract(rows_of(page), page["title"], thing, fields)
     with ThreadPoolExecutor(1) as pool:                               # one at a time: the engine answers one question after the other
-        for u in urls:
+        for r in out:
             if stop():
-                break
-            r = {"url": u, "title": "", "facts": {}, "missing": list(fields), "note": ""}
-            out.append(r)
+                r["note"] = "Stopped before opening this page."
+                continue
+            u = r["url"]
             try:
                 page = visit(u)
                 r["title"] = page["title"]
@@ -132,7 +133,7 @@ def run(urls, thing, fields, visit, stop, tell=lambda s: None):
         for n, (r, job) in enumerate(jobs, 1):
             if stop():
                 job.cancel()
-                r["note"] = "stopped before it was read"
+                r["note"] = "Stopped before checking the facts."
                 continue
             found, links = job.result()
             r["facts"] = {k: (*v, r["at"]) for k, v in found.items()}
@@ -156,18 +157,37 @@ class Skip(Exception):
     """This page is left out, and why."""
 
 
+def sources(results):
+    """Public result shape for the panel and the browser task's parent."""
+    return [{
+        "requested": r["url"], "url": r.get("at", ""), "title": r["title"],
+        "status": "read" if r.get("at") else "unread", "note": r["note"],
+        "facts": [{"field": field, "value": value, "quote": proof, "url": address}
+                  for field, (value, proof, address) in r["facts"].items()],
+        "missing": r["missing"] if r.get("at") else [],
+    } for r in results]
+
+
 def table(results, fields):
-    """The facts as a table for the person, written by code so that nothing is copied wrong."""
-    cell = lambda t: str(t).replace("|", "/")                         # noqa: E731
+    """The values and the addresses used to read them."""
+    def cell(text):
+        return " ".join(str(text).replace("|", "/").split())
+
     lines = ["| Page | " + " | ".join(cell(f) for f in fields) + " | Address |", "|" + "---|" * (len(fields) + 2)]
     for r in results:
-        more = sorted({a for _, _, a in r["facts"].values()} - {r.get("at")})
-        lines.append(f"| {cell(r['title'] or '-')} | " + " | ".join(cell(r["facts"][f][0]) if f in r["facts"] else "not found" for f in fields) + f" | {cell(' and '.join([r['url'], *more]))}{' (' + cell(r['note']) + ')' if r['note'] else ''} |")
+        address = r.get("at") or r["url"]
+        linked = sorted({a for _, _, a in r["facts"].values()} - {address})
+        addresses = " and ".join([address, *linked])
+        if r.get("at") and address != r["url"]:
+            addresses += f" (requested {r['url']})"
+        values = [cell(r["facts"][f][0]) if f in r["facts"] else "not found" if r.get("at") else "Unread" for f in fields]
+        note = f" ({cell(r['note'])})" if r["note"] else ""
+        lines.append(f"| {cell(r['title'] or '-')} | " + " | ".join(values) + f" | {cell(addresses)}{note} |")
     return "\n".join(lines)
 
 
 def evidence(r):
-    """One page for the check: each fact with the line it stands in."""
+    """One page for the check, with the reading address for every quoted fact."""
     name, there = r.get("named") or ("", True)
-    return (f"{r['title']}: " + (f"{json.dumps(name, ensure_ascii=False)} " + ("stands on this page | " if there else "does NOT stand on this page under that name | ") if name else "") + " | ".join(f"{k} = {v} (the page says: {p})" for k, (v, p, _) in r["facts"].items())
-            + (f" | not on the page: {', '.join(r['missing'])}" if r["missing"] else "") + (f" | {r['note']}" if r["note"] else ""))
+    return (f"{r['title']}: " + (f"{json.dumps(name, ensure_ascii=False)} " + ("stands on this page | " if there else "does NOT stand on this page under that name | ") if name else "") + " | ".join(f"{k} = {v} (the page says: {p}; source: {a})" for k, (v, p, a) in r["facts"].items())
+            + (f" | not on the page: {', '.join(r['missing'])}" if r.get("at") and r["missing"] else "") + (f" | {r['note']}" if r["note"] else ""))

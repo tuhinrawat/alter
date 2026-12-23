@@ -296,6 +296,7 @@ class Browser:
 
     def read(self):
         """-> {url, title, lines: [{ref, role, name, value, states, can}], more, dialog, snap, said}. Only the latest read's refs can be used."""
+        frame = self.page("Page.getFrameTree")["frameTree"]["frame"]
         nodes = self.page("Accessibility.getFullAXTree", 30)["nodes"]
         self.snap += 1
         self.refs, lines, more, whole = {}, [], 0, []
@@ -337,7 +338,12 @@ class Browser:
             said = self.page("Runtime.evaluate", returnByValue=True, expression=SAID)["result"].get("value") or []
         except BrowserError:
             said = []
-        return {"drawings": self.drawings, "url": self.url(), "title": self.page("Runtime.evaluate", expression="document.title", returnByValue=True)["result"].get("value") or "",
+        identity = self.page("Runtime.evaluate", expression="[location.href, document.title]", returnByValue=True)["result"].get("value")
+        current = self.page("Page.getFrameTree")["frameTree"]["frame"]
+        if not identity or any(frame.get(k) != current.get(k) for k in ("id", "loaderId", "url", "urlFragment")):
+            self.refs.clear()
+            raise BrowserError("stale", "the page changed while it was being read; read it again")
+        return {"drawings": self.drawings, "url": identity[0], "title": identity[1],
                 "lines": lines, "whole": whole, "more": more, "dialog": self.dialog, "snap": self.snap, "said": said}
 
     def _element(self, ref, role, name):

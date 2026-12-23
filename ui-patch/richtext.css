@@ -1518,3 +1518,10 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-vfy__status--failed, .rt-vfy__status--findings, .rt-vfy__status--finding { color: var(--rt-down); }
 .rt-vfy__review { margin-top: 4px; }
 .rt-vfy__review summary { cursor: pointer; }
+
+.rt-pc__sources summary { cursor: pointer; font-weight: 600; }
+.rt-pc__source { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--st-line); border-radius: 6px; overflow-wrap: anywhere; }
+.rt-pc__source small, .rt-pc__source-state { color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.rt-pc__source small { display: block; }
+.rt-pc__fact { margin-top: 5px; }
+.rt-pc__source blockquote { margin: 2px 0 4px; padding-inline-start: 8px; border-inline-start: 2px solid var(--st-line); }
