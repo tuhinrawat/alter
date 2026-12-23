@@ -303,6 +303,10 @@ After deploying `eeaf59b` and refreshing the page, the header showed **Restart t
 
 The local JavaScript checks also exercised the stale-tab and jointly stale states with simulated build identifiers. Those two states remain unverified in the live Windows UI. [Windows verification steps](EVALUATION.md#verify-an-alter-update-on-windows)
 
+## Project file search and sidebar labels on Windows
+
+After deploying `c91bdfd` and restarting the terminal host, the Windows operator confirmed that **Files → Search project** found file contents and that the sidebar displayed labels alongside its icons. The local fixtures covered same-name files in different folders, filename search, and matching line numbers. The simulated page check also covered opening the matched line and clearing search results on a project switch. [Windows verification steps](EVALUATION.md#verify-files-search-and-sidebar-labels-on-windows)
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
