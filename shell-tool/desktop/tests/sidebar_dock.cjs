@@ -228,3 +228,83 @@ assert(compactHidden?.includes(".rt-dock__context"));
 assert(compactHidden?.includes(".rt-sbstrip__label"));
 assert(compactHidden?.includes(".sidebar-list"));
 console.log("Docked navigation checks passed for collapse and expand, compact tool actions, project rows, badges, focus, and the phone menu.");
+
+async function verifyProjectRailClicks() {
+  const controller = code.slice(code.indexOf("  async function openProject("), code.indexOf("  // ------------------------------------------------------------------ drawing what the agent does"));
+  const make = new Function("api", "railList", "view", "log", "W", "project", "sid", "say", 'CSS', controllerPrefix() + controller +
+    "\nreturn {state: () => ({project, sid}), updateRailSession};");
+  const other = projects[1];
+  const projectsByRoot = new Map([[root, projects[0]], [other.root, {...other, sessions: [{id: "b", title: "Project B session"}]}]]);
+  const sidebarList = new Element(), content = new Element(), log = new Element(), events = new Element();
+  const sessionLabel = new Element(), sessionRow = new Element("button");
+  sessionRow.querySelector = () => sessionLabel;
+  sidebarList.querySelector = (selector) => selector === '[data-session="new"]' ? sessionRow : null;
+  sidebarList.querySelectorAll = () => [];
+  events.dispatchEvent = (event) => events.emit(event.type);
+  const calls = [], messages = [];
+  let finishCreate, fail = false;
+  const api = async (path, payload) => {
+    calls.push([path, payload]);
+    if (path === "/agent/projects/list") return {projects: [...projectsByRoot.values()]};
+    if (path === "/agent/open") return projectsByRoot.get(payload.path);
+    if (path === "/agent/session/new") {
+      if (fail) throw new Error("Terminal unavailable");
+      await new Promise((resolve) => { finishCreate = resolve; });
+      const session = {id: "new", title: "New session"};
+      projectsByRoot.get(payload.project).sessions.unshift(session);
+      return session;
+    }
+    throw new Error(path);
+  };
+  const live = make(api, sidebarList, content, log, events, projects[0], "a", (...message) => messages.push(message), {escape: String});
+  const action = (selector, dataset) => {
+    const button = new Element("button");
+    button.dataset = dataset;
+    button.closest = (value) => selector === value ? button : null;
+    return button;
+  };
+  const click = (target) => sidebarList.listeners.click[0]({target});
+  const create = action("[data-sessionnew]", {sessionnew: root});
+  const created = click(create);
+  assert.equal(create.disabled, true);
+  await click(create);
+  assert.deepEqual(calls, [["/agent/session/new", {project: root}]]);
+  finishCreate();
+  await created;
+  assert.equal(create.disabled, false);
+  assert.equal(live.state().project.root, root);
+  assert.equal(live.state().sid, "new");
+  assert.match(sidebarList.html, /data-session="new"[^>]*aria-current="true"/);
+  assert.match(sidebarList.html, /Untitled session/);
+  live.updateRailSession("new", "New session", false);
+  assert.equal(sessionLabel.textContent, "Untitled session");
+  live.updateRailSession("new", "New session", true);
+  assert.equal(sessionLabel.textContent, "● Untitled session");
+  live.updateRailSession("new", "Review reorder floor", false);
+  assert.equal(sessionLabel.textContent, "Review reorder floor");
+  assert.equal(sessionRow.title, "Review reorder floor");
+
+  await click(action("[data-session]", {root, session: "a"}));
+  assert.equal(live.state().sid, "a");
+  await click(action("[data-rail]", {rail: other.root}));
+  assert.equal(live.state().project.root, other.root);
+  assert.equal(live.state().sid, "b");
+  assert.equal(content.querySelector(".rt-code__projname").textContent, other.name);
+  assert.match(sidebarList.html, /data-session="b"[^>]*aria-current="true"/);
+  await click(create); // previously rendered button is from the other project
+  assert.equal(calls.filter(([path]) => path === "/agent/session/new").length, 1);
+  const retry = action("[data-sessionnew]", {sessionnew: other.root});
+  fail = true;
+  await click(retry);
+  assert.equal(retry.disabled, false);
+  assert.equal(live.state().sid, "b");
+  assert.deepEqual(messages.at(-1), ["warn", "Could not start a new session", "Terminal unavailable"]);
+}
+
+function controllerPrefix() {
+  return '\nconst E = String, ls = {get() {}, set() {}}, nodes = new Map(), box = {}, todosEl = {};' +
+    '\nconst runDialog = {}, gitReviewDialog = {}, gitPushDialog = {}, gitWorkflowDialog = {};' +
+    '\nconst poll = () => {}, pick = () => {}; let mode = "code", projectRequest = 0, rev, sessionInstance, failedRequest, used, contextBudget;\n';
+}
+verifyProjectRailClicks().then(() => console.log("Sidebar clicks create and select sessions, open recent projects, and preserve live titles."))
+  .catch((error) => { console.error(error); process.exitCode = 1; });

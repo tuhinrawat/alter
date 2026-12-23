@@ -208,6 +208,7 @@ Apply the UI patch and refresh. If the left sidebar is collapsed, use the sideba
 3. Use the fold button twice. The compact sidebar keeps the expand button at the top and shows only icons for navigation. Open **Files** from the compact rail, then expand it again. The **Sessions** and **Recent projects** sections should return and scroll with the dock. If there are more than four recent projects, open **Show more projects** to see the rest.
 4. Expand **All tools** and open **Plan** or **System**. Switch between **Chat** and **Code** and confirm the appropriate histories and open panels return.
 5. Narrow the window to 720 px or less. Check that the phone's **Panels and more** menu still opens Files and that the message box's **+** menu still switches modes.
+6. In **Code**, select **New session** in the left sidebar. The project and branch should stay the same, the new **Untitled session** should be selected, and the old session should still open from the list. Select another **Recent project** and check that the project card, session list, and conversation switch to that project.
 
 ## Verify Files search and sidebar labels on Windows
 

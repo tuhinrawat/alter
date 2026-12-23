@@ -178,9 +178,10 @@
       <span class="rt-code__projrowname">${E(projectDisplayName(p.name))}</span>
       ${meta ? `<span class="rt-code__projrowmeta">${E(meta)}</span>` : ""}</button>`;
   }
+  const sessionDisplayTitle = (title) => !title || title === "New session" ? "Untitled session" : title;
   function railSessions(p) {
     const sessions = (p.sessions || []).map((s) => {
-      const title = s.title === "New session" ? "Untitled session" : s.title;
+      const title = sessionDisplayTitle(s.title);
       return `<button type="button" class="rt-code__sessionrow" data-session="${E(s.id)}" data-root="${E(p.root)}"
         title="${E(title)}"${s.id === sid ? ' aria-current="true"' : ""}>
         <span class="rt-code__sessionrowname">${E(title)}</span></button>`;
@@ -216,17 +217,30 @@
     for (const b of railList.querySelectorAll("[data-rail]")) b.setAttribute("aria-current", String(project && b.dataset.rail.toLowerCase() === project.root.toLowerCase()));
     for (const b of railList.querySelectorAll("[data-session]")) b.setAttribute("aria-current", String(b.dataset.session === sid));
   }
+  function updateRailSession(id, title, isRunning) {
+    const row = railList.querySelector(`[data-session="${CSS.escape(id)}"]`);
+    const label = row?.querySelector(".rt-code__sessionrowname");
+    if (!label || !title) return;
+    const name = sessionDisplayTitle(title);
+    const text = (isRunning ? "● " : "") + name;
+    if (label.textContent !== text) label.textContent = text;
+    row.title = name;
+  }
   async function openLast() {
     const last = ls.get("project", null);
     if (last) openProject(last, true); else pick();
   }
-  async function newSession(root) {
+  async function newSession() {
     if (!project) return pick();
     const request = projectRequest;
-    const s = await api("/agent/session/new", {project: root || project.root});
-    if (request !== projectRequest) return;
-    loadSession(s.id);
-    await loadRail();                               // the new session appears under its project in the rail
+    try {
+      const s = await api("/agent/session/new", {project: project.root});
+      if (request !== projectRequest) return;
+      loadSession(s.id);
+      await loadRail();                             // the new session appears under its project in the rail
+    } catch (e) {
+      if (request === projectRequest) say("warn", "Could not start a new session", e.message);
+    }
   }
   function loadSession(id) {
     if (runDialog.open) runDialog.close();
@@ -237,6 +251,21 @@
     markRail();                                    // the rail marks this session under its project
     return poll();
   }
+
+  // The project rail is outside the Code view, so it owns its delegated clicks.
+  railList.addEventListener("click", async (event) => {
+    if (mode !== "code") return;
+    const projectRow = event.target.closest("[data-rail]");
+    if (projectRow) return openProject(projectRow.dataset.rail, true);
+    const root = project?.root.toLowerCase();
+    const session = event.target.closest("[data-session]");
+    if (session && session.dataset.root.toLowerCase() === root) return loadSession(session.dataset.session);
+    const create = event.target.closest("[data-sessionnew]");
+    if (!create || create.disabled || create.dataset.sessionnew.toLowerCase() !== root) return;
+    create.disabled = true;
+    try { await newSession(); }
+    finally { create.disabled = false; }
+  });
 
   // ------------------------------------------------------------------ drawing what the agent does
   const mathRenderer = () => typeof settings !== "undefined" && settings.math ? W.StrataMath : null;
@@ -615,8 +644,7 @@
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
       if (!gitEl.hidden && ((wasRunning && !running) || d.entries.some((e) => e.commit_test && e.status === "running"))) gitLoad();
       empty.hidden = log.children.length > 0;
-      const row = railList.querySelector(`[data-session="${CSS.escape(sid)}"]`);      // the session's node in the rail shows its live title
-      if (row && d.title) { const t = row.querySelector(".rt-code__sessionrowname"); if (t.textContent.replace(/^● /, "") !== d.title) t.textContent = (d.running ? "● " : "") + d.title; }
+      updateRailSession(sid, d.title, d.running);
     } catch (e) { /* the terminal host may be starting */ }
     if (request === pollRequest) timer = setTimeout(poll, running ? 400 : 3000);
   }
@@ -706,7 +734,11 @@
     const files = att.filter((a) => a.kind === "file").map((a) => ({name: a.name, text: a.text}));
     if (!text && !images.length && !files.length) return;
     if (!project) return pick();
-    if (!sid) await newSession();
+    if (!sid) {
+      const root = project.root;
+      await newSession();
+      if (!sid || project?.root !== root || mode !== "code") return;
+    }
     const session = sid;
     failedRequest = false;
     try {
@@ -727,13 +759,10 @@
       view.querySelector(".rt-code__menu").hidden = true;
       view.querySelector("[data-code-menu]").setAttribute("aria-expanded", "false");
     }
-    if (e.target.closest("[data-session]")) loadSession(e.target.closest("[data-session]").dataset.session);
-    else if (e.target.closest("[data-sessionnew]")) newSession(e.target.closest("[data-sessionnew]").dataset.sessionnew);
-    else if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
+    if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
       e.target.closest("[data-code-menu]").setAttribute("aria-expanded", String(!menu.hidden)); }
     else if (e.target.closest("[data-code-run]")) openRunDialog();
     else if (e.target.closest("[data-code-rerun]")) rerunTests(e.target.closest("[data-code-rerun]"));
-    else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
@@ -1048,9 +1077,8 @@
     try {
       const d = await api("/agent/running");
       for (const x of d.sessions) {
-        const row = railList.querySelector(`[data-session="${CSS.escape(x.id)}"]`);
-        if (row) { const t = row.querySelector(".rt-code__sessionrowname"); if (t) t.textContent = (x.running ? "● " : "") + x.title; }
-        if (wasRunningMap.get(x.id) && !x.running && x.id !== sid) say("success", "A background session finished", x.title);
+        updateRailSession(x.id, x.title, x.running);
+        if (wasRunningMap.get(x.id) && !x.running && x.id !== sid) say("success", "A background session finished", sessionDisplayTitle(x.title));
         wasRunningMap.set(x.id, x.running);
       }
     } catch (e) {}
