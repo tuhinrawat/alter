@@ -21,7 +21,7 @@ from benchmark_long_session import BASE, COMPACTION_CASE, WINDOWS
 SUITE = "alter-release-v1"
 FIXTURE_SCOPE = {
     "metrics": "Code", "coding": "Code", "project_search": "Project search", "pc_file_search": "PC file search",
-    "project_commands": "Code", "terminal_results": "Code", "tool_observations": "Code", "prompt_prefix": "Code", "context_budget": "Code",
+    "project_commands": "Code", "managed_jobs": "Code", "terminal_results": "Code", "tool_observations": "Code", "prompt_prefix": "Code", "context_budget": "Code",
     "long_session_benchmark": "Code", "code_scheduling": "Code", "session_recovery": "Code", "browser": "Browser",
     "windows_apps": "Windows apps", "research_checks": "Research", "research_sources": "Research",
     "design_preview": "Design", "frontier_handoff": "Frontier", "release_evaluation": "Release harness",

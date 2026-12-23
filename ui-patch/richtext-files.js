@@ -88,8 +88,15 @@
   W.StrataFiles = {openFile};
 
   // ================================================================== Preview
-  let url = null, seen = new Set(), width = "full";
-  const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{2,5})?(\/.*)?$/i;
+  let url = null, job = null, opened = false, width = "full";
+  const previewKey = "strata.preview.job";
+  const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?([/?#].*)?$/i;
+  function savePreview(p) {
+    try {
+      if (p) sessionStorage.setItem(previewKey, JSON.stringify(p));
+      else sessionStorage.removeItem(previewKey);
+    } catch (err) {}
+  }
   const prev = W.StrataSidebar.register({id: "preview", icon: "▣", title: "Preview", mount(el) {
     el.innerHTML = `<div class="rt-pv__bar"><input class="st-input rt-pv__url" placeholder="http://localhost:5173" spellcheck="false">
         <button type="button" class="rt-f__btn" data-pv-go>Show</button><button type="button" class="rt-f__btn" data-pv-reload title="Reload">⟳</button>
@@ -104,15 +111,19 @@
       else if (t.hasAttribute("data-pv-width")) { width = width === "full" ? "phone" : "full"; el.querySelector(".rt-pv__frame").classList.toggle("rt-pv--phone", width === "phone"); }
       else if (t.hasAttribute("data-pv-open")) { if (url) W.open(url, "_blank", "noopener"); }
       else if (t.dataset.pvPage) { const p = (pages || []).find((x) => x.id === t.dataset.pvPage); if (p) showPage(p); }
-      else if (t.dataset.pvUrl) go(t.dataset.pvUrl);
+      else if (t.dataset.pvUrl) go(t.dataset.pvUrl, t.dataset.pvJob);
     });
     el.querySelector(".rt-pv__url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(e.target.value.trim()); } });
   }});
-  function go(u) {
+  W.StrataPreview = {open(id, address) { W.StrataSidebar.show("preview"); go(address, id); }};
+  function go(u, id = null) {
     if (!u) return;
     if (!/^https?:/i.test(u)) u = "http://" + u;
     if (!LOCAL.test(u)) { if (typeof toast === "function") toast("warn", "Local addresses only", "The preview shows apps running on this PC (localhost or 127.0.0.1)."); return; }
     url = u;
+    job = id;
+    opened = true;
+    savePreview(id ? {job: id, url: u} : null);
     const box = prev.el.querySelector(".rt-pv__frame");
     box.innerHTML = `<iframe title="App preview" src="${E(u)}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" referrerpolicy="no-referrer"></iframe>`;
     prev.el.querySelector(".rt-pv__url").value = u;
@@ -140,17 +151,41 @@
     prev.el.querySelectorAll("[data-pv-page]").forEach((b) => b.querySelector(".rt-dot").classList.toggle("rt-dot--on", b.dataset.pvPage === p.id));
   }
   setInterval(scanPages, 1500); scanPages();
+  let previewRowsKey = "";
   async function scan() {
     try {
       const d = await api("/agent/previews");
-      const box = prev.el.querySelector(".rt-pv__found");
-      box.innerHTML = d.previews.length ? `<div class="rt-sb__sec">Running on this PC</div>` + d.previews.map((p) =>
-        `<button type="button" class="rt-sbrow" data-pv-url="${E(p.url)}"><span class="rt-dot rt-dot--on"></span><span class="rt-sbrow__main"><b class="rt-mono">${E(p.url)}</b><span>${E(p.job)} · ${E(p.command)}</span></span></button>`).join("") : "";
-      W.StrataSidebar.badge("preview", d.previews.length);
-      for (const p of d.previews) {
-        if (!seen.has(p.url)) { seen.add(p.url); if (!url) { if (!W.matchMedia("(max-width: 720px)").matches) W.StrataSidebar.show("preview"); go(p.url); } }
+      const active = d.previews.filter((p) => !p.conflict);
+      const key = JSON.stringify(d.previews);
+      if (key !== previewRowsKey) {
+        previewRowsKey = key;
+        const box = prev.el.querySelector(".rt-pv__found");
+        box.innerHTML = d.previews.length ? `<div class="rt-sb__sec">Local preview jobs</div>` + d.previews.map((p) => {
+          const name = (p.project || p.cwd).split(/[\\/]/).filter(Boolean).at(-1) || p.job;
+          const title = name + (p.branch ? " · " + p.branch : "");
+          const label = `<span class="rt-dot${p.conflict ? "" : " rt-dot--on"}"></span><span class="rt-sbrow__main">
+            <b title="${E(p.cwd)}">${E(title)}</b><span title="${E(p.url)}">${E(p.url)} · ${p.conflict ? "port reported by multiple jobs" : E(p.job)}</span></span>`;
+          return p.conflict ? `<div class="rt-sbrow">${label}</div>` :
+            `<button type="button" class="rt-sbrow" data-pv-job="${E(p.job)}" data-pv-url="${E(p.url)}">${label}</button>`;
+        }).join("") : "";
+      }
+      W.StrataSidebar.badge("preview", active.length);
+      if (job && !active.some((p) => p.job === job && p.url === url)) {
+        job = url = null;
+        savePreview(null);
+        prev.el.querySelector(".rt-pv__url").value = "";
+        prev.el.querySelector(".rt-pv__frame").innerHTML = `<div class="rt-sb__empty">This job's preview is unavailable. Select an active preview above.</div>`;
+        if (W.StrataSidebar.isOpen("preview")) W.StrataSidebar.sub("");
+      }
+      if (!opened && active.length) {
+        let saved;
+        try { saved = JSON.parse(sessionStorage.getItem(previewKey)); } catch (err) {}
+        const first = active.find((p) => p.job === saved?.job && p.url === saved.url) || active[0];
+        if (!W.matchMedia("(max-width: 720px)").matches) W.StrataSidebar.show("preview");
+        go(first.url, first.job);
       }
     } catch (e) {}
   }
-  setInterval(scan, 4000);
+  setInterval(scan, 2500);
+  scan();
 })(window);

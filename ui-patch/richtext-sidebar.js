@@ -79,17 +79,64 @@
 
   // ================================================================== Tasks
   const ago = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
-  let lastOverview = null;
+  let lastOverview = null, jobRowsKey = "", logJob = null;
+  const jobLabel = (j) => (j.project || j.cwd).split(/[\\/]/).filter(Boolean).at(-1) || j.cwd;
+  async function jobRequest(path, body) {
+    const response = await fetch(BASE + path, body ? {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    } : {cache: "no-store"});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || String(response.status));
+    return data;
+  }
+  async function showJobLog() {
+    const job = logJob;
+    if (!job) return;
+    const output = tasks.el.querySelector("[data-job-log] pre");
+    try {
+      const data = await jobRequest("/agent/job-output?job=" + encodeURIComponent(job));
+      if (logJob !== job) return;
+      const text = (data.truncated ? "[Showing the last 64 KiB]\n" : "") + (data.output || "Waiting for output…");
+      if (output.textContent !== text) output.textContent = text;
+    } catch (err) {
+      if (logJob === job) output.textContent = err.message;
+    }
+  }
   const tasks = register({id: "tasks", icon: "☰", title: "Tasks", mount(el) {
     el.innerHTML = `<div class="rt-sb__sec">Sessions</div><div data-t="sessions"></div>
       <div class="rt-sb__sec">Helpers</div><div data-t="helpers"></div>
-      <div class="rt-sb__sec">Background jobs</div><div data-t="jobs"></div>
+      <div class="rt-sb__sec">Project runs and background jobs</div><div data-t="jobs"></div>
+      <section class="rt-job__log" data-job-log hidden>
+        <div class="rt-job__actions"><b></b><button type="button" class="rt-f__btn" data-job-log-close>Close log</button></div>
+        <pre class="rt-term__out" tabindex="0"></pre>
+      </section>
       <div class="rt-sb__sec">GPU</div><div data-t="gpu"></div>`;
-    el.addEventListener("click", (e) => {
+    el.addEventListener("click", async (e) => {
+      const log = el.querySelector("[data-job-log]");
+      if (e.target.closest("[data-job-log-close]")) { log.hidden = true; logJob = null; return; }
       const s = e.target.closest("[data-open-session]");
-      if (s && W.StrataCode && W.StrataCode.openSession) W.StrataCode.openSession(s.dataset.root, s.dataset.openSession);
-      const j = e.target.closest("[data-open-terminal]");
-      if (j) show("terminal");
+      if (s && W.StrataCode && W.StrataCode.openSession) return W.StrataCode.openSession(s.dataset.root, s.dataset.openSession);
+      const action = e.target.closest("[data-job-action]");
+      const job = action && lastOverview?.jobs.find((j) => j.id === action.dataset.job);
+      if (!job) return;
+      const {jobAction, url} = action.dataset;
+      if (jobAction === "preview") return W.StrataPreview?.open(job.id, url);
+      if (jobAction === "logs") {
+        logJob = job.id;
+        log.querySelector("b").textContent = `${jobLabel(job)} · ${job.id}`;
+        log.querySelector("pre").textContent = "Loading log…";
+        log.hidden = false;
+        return showJobLog();
+      }
+      if (!confirm(`Stop this job in ${jobLabel(job)}?\n${job.command}\n${job.cwd}`)) return;
+      action.disabled = true;
+      try {
+        await jobRequest("/agent/job-stop", {job: job.id});
+        lastOverview = await jobRequest("/agent/overview");
+        drawTasks(lastOverview);
+      } catch (err) {
+        if (typeof toast === "function") toast("warn", "Could not stop job", err.message);
+      } finally { action.disabled = false; }
     });
   }});
   function drawTasks(d) {
@@ -104,10 +151,25 @@
         <span class="rt-sbrow__main"><b>${E({explore: "Explore", plan: "Plan", worker: "Worker"}[x.kind] || x.kind)} · ${E(x.title)}</b>
         <span>${x.running ? E(x.phase || "working") : "finished " + ago(x.finished)}${x.branch ? " · ⎇ " + E(x.branch) : ""}</span></span>
         <span class="rt-sbrow__side">${x.steps} steps</span></div>`).join("") : `<div class="rt-sb__empty">None right now.</div>`;
-    el.querySelector('[data-t="jobs"]').innerHTML = d.jobs.length ? d.jobs.map((j) => `
-      <button type="button" class="rt-sbrow" data-open-terminal="${E(j.id)}"><span class="rt-dot ${j.running ? "rt-dot--on" : ""}"></span>
-        <span class="rt-sbrow__main"><b class="rt-mono">${E(j.command)}</b><span>${E(j.id)} · ${j.running ? "running" : j.stopped ? "stopped" : "exit " + j.exit} · started ${ago(j.started)}</span></span></button>`).join("")
-      : `<div class="rt-sb__empty">No background jobs.</div>`;
+    const key = JSON.stringify(d.jobs);
+    if (key !== jobRowsKey) {
+      jobRowsKey = key;
+      el.querySelector('[data-t="jobs"]').innerHTML = d.jobs.length ? d.jobs.map((j) => `
+        <div class="rt-job">
+          <div class="rt-sbrow"><span class="rt-dot ${j.running ? "rt-dot--on" : ""}"></span>
+            <span class="rt-sbrow__main"><b title="${E(j.project || j.cwd)}">${E(jobLabel(j))}${j.branch ? " · " + E(j.branch) : ""}</b>
+            <span title="${E(j.cwd)}">${E(j.cwd)}</span><span class="rt-mono" title="${E(j.command)}">${E(j.command)}</span>
+            <span>${E(j.id)} · ${j.running ? "Running" : j.stopped ? "Stopped" : "Exit " + E(j.exit)} · started ${ago(j.started)}</span></span>
+          </div>
+          ${(j.artifacts || []).map((path) => `<div class="rt-job__artifact">Artifact <code>${E(path)}</code></div>`).join("")}
+          <div class="rt-job__actions">
+            ${(j.previews || []).map((p) => p.conflict ? `<span>Port ${E(p.port)} reported by multiple jobs</span>` :
+              `<button type="button" class="rt-f__btn" data-job-action="preview" data-job="${E(j.id)}" data-url="${E(p.url)}" title="${E(p.url)}">Preview ${E(p.port)}</button>`).join("")}
+            <button type="button" class="rt-f__btn" data-job-action="logs" data-job="${E(j.id)}">Logs</button>
+            ${j.running ? `<button type="button" class="rt-f__btn" data-job-action="stop" data-job="${E(j.id)}">Stop</button>` : ""}
+          </div>
+        </div>`).join("") : `<div class="rt-sb__empty">No project runs or background jobs.</div>`;
+    }
     const running = d.sessions.filter((x) => x.running).length + d.helpers.filter((x) => x.running).length + d.jobs.filter((j) => j.running).length;
     badge("tasks", running);
     if (isOpen("tasks")) sub(running ? `${running} running` : "");
@@ -126,6 +188,7 @@
       if (r.ok) { lastOverview = await r.json(); drawTasks(lastOverview); }
     } catch (e) {}
     drawGpu();
+    if (isOpen("tasks") && logJob) await showJobLog();
     const busyNow = lastOverview && (lastOverview.sessions.some((x) => x.running) || lastOverview.jobs.some((j) => j.running));
     setTimeout(pollTasks, isOpen("tasks") || busyNow ? 1500 : 5000);
   }

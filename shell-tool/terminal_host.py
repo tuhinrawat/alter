@@ -13,6 +13,7 @@ HTTP on 127.0.0.1:8092 (Host checked against DNS rebinding):
   GET /health (no data)
 """
 import base64
+import codecs
 import json
 import os
 import queue
@@ -33,6 +34,7 @@ sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives her
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
+import managed_jobs                 # noqa: E402
 from command_output import Transcript, model_result, result_text  # noqa: E402
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
@@ -77,8 +79,8 @@ def log(line):
         pass
 
 
-def kill_tree(pid):
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+def kill_tree(pid, *, timeout=None):
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW, timeout=timeout)
 
 
 transcript = Transcript(lock)
@@ -186,38 +188,51 @@ session = None
 jobs = {}
 
 
-def start_job(command, cwd, entry, *, owner=None):
-    os.makedirs(JOBS_DIR, exist_ok=True)
-    jid = "job-" + uuid.uuid4().hex[:6]
-    path = os.path.join(JOBS_DIR, jid + ".log")
+def launch_job(command, cwd, output):
     script = ("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + command)
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    f = open(path, "wb")
-    p = subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                          "-EncodedCommand", enc], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                         creationflags=NO_WINDOW)
-    job = {"id": jid, "command": command, "cwd": cwd, "proc": p, "log": path, "file": f, "started": time.time(),
-           "entry": entry, "owner": owner}
-    jobs[jid] = job
-    transcript.update(entry, status="background", job=jid)
+    return subprocess.Popen(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                             "-EncodedCommand", enc], cwd=cwd, stdin=subprocess.DEVNULL, stdout=output,
+                            stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+
+
+def start_job(command, cwd, entry, *, owner=None, project=None, branch=None):
+    os.makedirs(JOBS_DIR, exist_ok=True)
+    jid = "job-" + uuid.uuid4().hex[:12]
+    path = os.path.join(JOBS_DIR, jid + ".log")
+    reported = managed_jobs.JobOutput(cwd, project)
+    try:
+        with open(path, "xb") as output:
+            proc = launch_job(command, cwd, output)
+    except (OSError, ValueError) as error:
+        transcript.update(entry, status="failed", output=str(error), exit=1)
+        raise
+    job = {"id": jid, "command": command, "cwd": cwd, "proc": proc, "log": path, "started": time.time(),
+           "entry": entry, "owner": owner, "branch": branch, "reported": reported,
+           "stop_lock": threading.Lock()}
+    with lock:
+        jobs[jid] = job
+        transcript.update(entry, status="background", job=jid)
 
     def watch():
-        pos = 0
-        while True:
-            done = p.poll() is not None
-            try:
-                with open(path, "rb") as r:
-                    r.seek(pos)
-                    chunk = r.read()
-                    pos += len(chunk)
-                if chunk:
-                    transcript.append(entry, chunk.decode("utf-8", "replace").replace("\r\n", "\n"))
-            except OSError:
-                pass
-            if done:
-                break
-            time.sleep(0.5)
-        f.close()
+        decode = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            with open(path, "rb") as stream:
+                while True:
+                    done = proc.poll() is not None
+                    chunk = stream.read(65536)
+                    if chunk or done:
+                        text = decode.decode(chunk, final=done and not chunk)
+                        with lock:
+                            job["reported"].feed(text, final=done and not chunk)
+                            transcript.append(entry, text.replace("\r\n", "\n"))
+                    if not chunk:
+                        if done:
+                            break
+                        time.sleep(0.25)
+        except OSError as error:
+            log(f"{jid} could not read its output: {error}")
+            proc.wait()
         output = None
         try:
             output = open(path, encoding="utf-8", errors="replace")
@@ -225,18 +240,62 @@ def start_job(command, cwd, entry, *, owner=None):
         except OSError:
             if output is not None:
                 output.close()
-            output, text = None, ""
-        transcript.complete(entry, text, p.returncode, 0, False, time.time() - job["started"], cwd, owner, output=output)
-        log(f"{jid} ended: exit {p.returncode}")
+            output, text = None, entry["output"]
+        transcript.complete(entry, text, proc.returncode, 0, False, time.time() - job["started"], cwd, owner, output=output)
+        log(f"{jid} ended: exit {proc.returncode}")
     threading.Thread(target=watch, daemon=True).start()
     log(f"{jid} started in {cwd}")
     return jid
 
 
+def stop_background_job(job):
+    with job["stop_lock"]:
+        proc = job["proc"]
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            kill_tree(proc.pid, timeout=8)
+            proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError("The background process could not be stopped.") from error
+        job["stopped"] = True
+        log(f"{job['id']} stopped")
+
+
+def managed_runs():
+    with lock:
+        return managed_jobs.job_rows(list(jobs.values()))
+
+
+def job_api(method, job_id):
+    with lock:
+        job = jobs.get(job_id)
+    if not job:
+        return 404, {"error": "This run is no longer available."}
+    if method == "POST":
+        if job["proc"] is None:
+            return 409, {"error": "This command has already finished."}
+        try:
+            stop_background_job(job)
+        except RuntimeError as error:
+            return 409, {"error": str(error)}
+        return 200, {"ok": True}
+    if job["log"] is None:
+        return 200, {"output": job["entry"]["output"]}
+    try:
+        with open(job["log"], "rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end - 65536))
+            tail = stream.read(65536).decode("utf-8", "replace")
+    except OSError:
+        return 404, {"error": "The job log is no longer available."}
+    return 200, {"output": tail, "truncated": end > 65536}
+
+
 def job_status(jid, lines, *, owner=None):
     job = jobs.get(jid)
-    if not job:
-        return f"error: no background job {jid}. Jobs: {', '.join(jobs) or 'none'}", True
+    if not job or job["owner"] != owner or job["proc"] is None:
+        return f"error: no background job {jid} in this session", True
     try:
         with open(job["log"], "rb") as r:
             text = r.read().decode("utf-8", "replace").replace("\r\n", "\n")
@@ -361,7 +420,11 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
         return "The approved project folder changed. Open Run & Test again.", True, None
     if background:
         start_folder = cwd or sess.cwd
-        jid = start_job(command, start_folder, entry, owner=owner)
+        try:
+            jid = start_job(command, start_folder, entry, owner=owner, project=(extra or {}).get("project"),
+                            branch=(extra or {}).get("branch"))
+        except (OSError, ValueError) as error:
+            return f"Could not start the background command: {error}", True, None
         return (f"Started in the background as {jid} (in {start_folder}). Read its output with read_output(job_id=\"{jid}\"); "
                 f"stop it with stop_job."), False, None
     transcript.update(entry, status="running")
@@ -372,6 +435,19 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
     seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
     preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
     outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner)
+    project = (extra or {}).get("project")
+    if project and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:
+        start_folder = cwd or os.path.realpath((extra or {}).get("project_cwd") or project)
+        reported = managed_jobs.JobOutput(start_folder, project)
+        for line in text.splitlines():
+            if line.startswith(managed_jobs.ARTIFACT_MARKER):
+                reported.feed(line, final=True)
+        if reported.artifacts:
+            jid = entry["id"]
+            with lock:
+                jobs[jid] = {"id": jid, "command": command, "cwd": start_folder, "proc": None,
+                             "exit": code, "log": None, "started": t0, "entry": entry, "owner": owner,
+                             "branch": (extra or {}).get("branch"), "reported": reported}
     log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
     display = result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview)
     result = model_result(display, text, outcome, preview=preview) if owner is not None else display
@@ -544,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/chats/"):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
-            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True})
+            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True, "managed_project_jobs": True})
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         if u.path == "/pending":
@@ -570,7 +646,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:      # noqa: BLE001
                 shown = None
             d.update(cwd=shown or session.cwd, started=session.started,
-                     jobs=[{"id": j["id"], "running": j["proc"].poll() is None} for j in jobs.values()])
+                     jobs=[{"id": j["id"], "running": j["proc"].poll() is None}
+                           for j in list(jobs.values()) if j["proc"] is not None])
             return self._reply(200, d)
         if u.path == "/terminal/output":
             run_id = (parse_qs(u.query).get("run") or [""])[0]
@@ -730,13 +807,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/stop":
             job = jobs.get(str(body.get("job_id") or ""))
-            if not job:
-                return self._reply(200, {"text": "error: no such background job", "isError": True})
-            if job["proc"].poll() is None:
-                job["stopped"] = True
-                kill_tree(job["proc"].pid)
-                log(f"{job['id']} stopped by the model")
-            return self._reply(200, {"text": f"{job['id']} stopped.", "isError": False})
+            if not job or job["owner"] is not None or job["proc"] is None:
+                return self._reply(200, {"text": "error: no such background job in this session", "isError": True})
+            try:
+                stop_background_job(job)
+            except RuntimeError as error:
+                return self._reply(200, {"text": str(error), "isError": True})
+            return self._reply(200, {"text": f"{job['id']} is no longer running.", "isError": False})
         if u.path == "/cancel":
             computer.cancel(f"chat {body.get('call_id')}")
             with lock:
@@ -769,7 +846,7 @@ def pc_tool(name, args, by, call_id=None):
 def idle_watch():
     while True:
         time.sleep(60)
-        busy = pending or computer.busy() or any(j["proc"].poll() is None for j in jobs.values()) or session.run_lock.locked()
+        busy = pending or computer.busy() or any(j["proc"].poll() is None for j in list(jobs.values()) if j["proc"] is not None) or session.run_lock.locked()
         if not busy and time.time() - last_used > IDLE_EXIT_S:
             log("idle for a long time: exiting")
             try:

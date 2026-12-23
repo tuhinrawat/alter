@@ -1498,3 +1498,9 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-themes__swatch span { flex: 1; }
 .rt-themes__card b { font-size: var(--st-fs-xs); font-family: var(--rt-sans); }
 .rt-themes__card small { font-size: 11px; color: var(--st-ink-muted); font-family: var(--rt-sans); }
+
+.rt-job { border-bottom: 1px solid var(--st-line); padding-bottom: 8px; }
+.rt-job__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--st-fs-xs); }
+.rt-job__artifact { margin: 4px 0 8px; font-size: var(--st-fs-xs); overflow-wrap: anywhere; }
+.rt-job__log { margin: 10px 0; }
+.rt-job__log pre { max-height: 260px; overflow: auto; }

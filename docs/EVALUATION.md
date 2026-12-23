@@ -46,6 +46,68 @@ python -I -B .\research\prepare_verification_ui.py --output $fixtures
 
 Open **Run & Test** to compare the command and folder before approval. Foreground commands report their actual exit result and retain terminal output. Use the **Preview** panel for a running app that prints a local URL. [Code features](FEATURES.md#code-mode)
 
+## E04 two project previews on Windows
+
+The check uses two disposable folders and Python's local HTTP server. It needs no model prompt and is independent of the model's context setting.
+
+### Update and check the active host
+
+Run in PowerShell with Switcher open. Finish current Alter commands and stop any active jobs before restarting the terminal host. The commands can be pasted directly when Windows requires signed PowerShell scripts.
+
+```powershell
+git -C F:\alter pull --ff-only origin main
+git -C F:\Strata pull --ff-only origin main
+python -I F:\Strata\ui-patch\apply_ui_patch.py
+
+$state = 'F:\Strata\alter.json'
+$port = 8091
+if (Test-Path -LiteralPath $state) {
+    $config = Get-Content -Raw -LiteralPath $state | ConvertFrom-Json
+    if ($config.switcher_port) { $port = [int]$config.switcher_port }
+}
+$switcher = "http://127.0.0.1:$port"
+$healthUrl = 'http://127.0.0.1:8092/health'
+$oldHost = try { Invoke-RestMethod $healthUrl -TimeoutSec 3 } catch { $null }
+if ($oldHost -and -not $oldHost.managed_project_jobs) {
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($oldHost.pid)"
+    if ($process.CommandLine -notlike '*F:\Strata\shell-tool\terminal_host.py*') {
+        throw 'The terminal host is running from a different install. Check the active Switcher.'
+    }
+    taskkill.exe /PID $oldHost.pid /T /F
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the old Alter terminal host.' }
+}
+$started = Invoke-RestMethod "$switcher/api/terminal" -Method Post -Headers @{'X-Strata-Switcher'='1'; Origin=$switcher}
+if (-not $started.ok) { throw $started.error }
+$hostHealth = Invoke-RestMethod $healthUrl
+if (-not $hostHealth.managed_project_jobs) { throw 'The active terminal host is missing E04.' }
+$hostHealth
+```
+
+Press **Ctrl+F5** in Alter. In PowerShell, run the fixtures and create both projects.
+
+```powershell
+Set-Location F:\alter
+python -I -B .\research\evaluate_local.py --only managed_jobs --only project_commands --only terminal_results
+$fixtures = Join-Path $env:TEMP ('alter-e04-' + [guid]::NewGuid().ToString('N'))
+$a = Join-Path $fixtures 'Preview-A'
+$b = Join-Path $fixtures 'Preview-B'
+New-Item -ItemType Directory -Path $a, $b -Force | Out-Null
+Set-Content -Encoding ASCII -LiteralPath (Join-Path $a 'index.html') -Value '<h1>Preview A</h1>'
+Set-Content -Encoding ASCII -LiteralPath (Join-Path $b 'index.html') -Value '<h1>Preview B</h1>'
+$a
+$b
+```
+
+### Start and stop both previews
+
+1. In Alter **Code**, open the printed `Preview-A` folder. Choose **Run & Test → Enter a command…**, enter `python -u -m http.server 18761 --bind 127.0.0.1`, tick **Run in the background**, and choose **Request approval → Run**.
+2. Switch Code to the printed `Preview-B` folder. Repeat with `python -u -m http.server 18762 --bind 127.0.0.1`. Confirm the approval card points to `Preview-B`.
+3. Open **Tasks**. Verify two running rows with different folders and job IDs. Open **Logs** on each row to see its listening port. Open **Preview 18761** from A and **Preview 18762** from B. The panes should show **Preview A** and **Preview B**, respectively.
+4. Leave B selected and press **Ctrl+F5**. Open **Preview** if another panel is visible. Preview should recover B and list A and B. In Tasks, the same job IDs should still be running.
+5. Click **Stop** on A's row and confirm. A should read **Stopped**, its preview should disappear, and its log should remain available. B should remain **Running**. Open B's preview again to confirm it still serves **Preview B**. Stop B when finished.
+
+The URLs are taken from the background jobs' output. When running jobs print the same port, Alter shows the conflict and waits for an unambiguous choice. Use different ports for this check.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

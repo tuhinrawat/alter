@@ -417,12 +417,11 @@ def handle(method, path, q, body):
         kids = [{"id": x.id, "parent": x.parent, "title": x.title, "kind": x.kind, "running": x.running, "phase": x.phase,
                  "branch": x.branch, "steps": steps(x), "finished": x.finished}
                 for x in snap if x.parent and (x.running or now - (x.finished or 0) < 6 * 3600)]
-        jobs = [{"id": j["id"], "command": j["command"][:200], "cwd": j["cwd"], "running": j["proc"].poll() is None,
-                 "exit": j["proc"].poll(), "stopped": bool(j.get("stopped")), "started": j["started"]} for j in list(H.jobs.values())[-20:]]
+        jobs = H.managed_runs()
         with H.lock:
             waiting = sum(1 for v in H.pending.values() if v["decision"] is None)
         return 200, {"sessions": sorted(tops, key=lambda x: (not x["running"], -(x["finished"] or now))),
-                     "helpers": kids, "jobs": jobs[::-1], "approvals_waiting": waiting}
+                     "helpers": kids, "jobs": jobs, "approvals_waiting": waiting}
     if path == "/agent/running" and method == "GET":
         with lock:
             items = [{"id": x.id, "title": x.title, "root": x.root, "running": x.running, "rev": x.rev}
@@ -434,20 +433,16 @@ def handle(method, path, q, body):
         return worktree_api(method, path, one, body)
     if path.startswith("/agent/git/"):
         return git_api(method, path, one, body)
-    if path == "/agent/previews" and method == "GET":        # M7 Preview: local addresses that running jobs print
-        found = []
-        rx = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d{2,5})(?:/[^\s\x1b'\"<>]*)?", re.I)
-        for j in list(H.jobs.values())[-20:]:
-            if j["proc"].poll() is not None:
-                continue
-            try:
-                with open(j["log"], "rb") as f:
-                    text = f.read()[-200000:].decode("utf-8", "replace")
-            except OSError:
-                continue
-            for u in dict.fromkeys(m.group(0).rstrip(".,);") for m in rx.finditer(text)):
-                found.append({"job": j["id"], "command": j["command"][:160], "url": u.replace("0.0.0.0", "127.0.0.1")})
-        return 200, {"previews": found[:20]}
+    if path == "/agent/previews" and method == "GET":
+        return 200, {"previews": [
+            {**preview, "job": row["id"], "command": row["command"], "cwd": row["cwd"],
+             "project": row["project"], "branch": row["branch"]}
+            for row in H.managed_runs() for preview in row["previews"]
+        ]}
+    if path == "/agent/job-output" and method == "GET":
+        return H.job_api(method, one("job"))
+    if path == "/agent/job-stop" and method == "POST":
+        return H.job_api(method, str(body.get("job") or ""))
     if path == "/agent/tree" and method == "GET":            # M7 Files panel: one folder's entries, inside the project
         root = one("project")
         if not root or not os.path.isdir(root):
@@ -649,7 +644,7 @@ def run_project_command(s, root, args, label, entry, stopped):
         began = time.perf_counter()
         with usage.attributed(rid):
             result, failed, outcome = H.run_tool_with_outcome({**args, "description": label}, None, terminal(root),
-                {"session": s.id, "kind": "command", "require_approval": True, "stopped": stopped}, owner=s.id, cwd=root)
+                {"session": s.id, "project": root, "kind": "command", "require_approval": True, "stopped": stopped}, owner=s.id, cwd=root)
         status = "stopped" if stopped.is_set() else "error" if failed else "done"
         usage.event(rid, "tool", "run_command", secs=time.perf_counter() - began, ok=not failed,
                     result=usage.result_of(result) if not failed else status)
@@ -1100,7 +1095,8 @@ def do_tool(s, name, args, call_id, entry=None):
         if name == "run_command":
             if s.mode == "plan":
                 return "error: plan mode is read-only and runs no commands. Finish the plan first.", False
-            extra = {"session": s.owner or s.id, "kind": "command", "agent": s.kind}
+            extra = {"session": s.owner or s.id, "kind": "command", "agent": s.kind,
+                     "project": s.home, "project_cwd": root, "branch": s.branch}
             cmd = str(args.get("command") or "")
             if RISKY_CMD_RX.search(cmd):                       # M4: a risky command never runs without asking
                 adv = risk_advice(s, "command", cmd, current_task(s))
@@ -1128,17 +1124,18 @@ def do_tool(s, name, args, call_id, entry=None):
             jid = str(args.get("job_id") or "")
             text, err = H.job_status(jid, args.get("lines"), owner=s.id)
             job = H.jobs.get(jid)
-            if entry is not None and job and job.get("owner") == s.id and job["entry"].get("outcome"):
+            if not err and entry is not None and job and job["entry"].get("outcome"):
                 s.upd(entry, outcome=job["entry"]["outcome"])
             return text, not err
         if name == "stop_job":
             j = H.jobs.get(str(args.get("job_id") or ""))
-            if not j:
-                return "No such background job.", False
-            if j["proc"].poll() is None:
-                j["stopped"] = True
-                H.kill_tree(j["proc"].pid)
-            return f"{j['id']} stopped.", True
+            if not j or j["owner"] != s.id or j["proc"] is None:
+                return "No such background job in this session.", False
+            try:
+                H.stop_background_job(j)
+            except RuntimeError as error:
+                return str(error), False
+            return f"{j['id']} is no longer running.", True
         if name == "compare_options":
             text, err = choose.tool(args)
             return text, not err
