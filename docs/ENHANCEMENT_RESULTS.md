@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report records Windows verification through the P06 repair timings at `252359e`, including the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report records Windows verification through E03 Run & Test at `531460f`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -22,6 +22,7 @@ This report records Windows verification through the P06 repair timings at `2523
 | P06 · Repair timings | Measures prefill, generation, tool execution, and local verification inside the repair turn. | The warm 256K repair passed and matched all 13 engine calls. Generation accounted for 82% of the non-compaction resume time. | [`252359e`](https://github.com/tuhinrawat/alter/commit/252359e) |
 | P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 fixed-input trials and 2/2 full repairs at 256K on Windows. Median verification time in the full repairs fell from 10.453 s to 6.199 s. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
 | P06 · Compact verification in Code UI | Three paired Windows Code tasks with the same starting projects and acceptance checks. | All six final runs passed. Verification was faster on all three tasks. Active request time improved on two tasks and increased on the failing-test fix. | [`b0ee15e`](https://github.com/tuhinrawat/alter/commit/b0ee15e) |
+| E03 · Project Run & Test | Detects project commands, shows the command and working folder for approval, and reports the exit status and transcript in Code. | On Windows, the Python preset showed the expected failing test before repair and three passing tests after repair. A manual command confirmed the working folder after switching projects. | [`531460f`](https://github.com/tuhinrawat/alter/commit/531460f) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -242,6 +243,18 @@ The Windows pilot ran A, B, and C with compact verification off, then C, B, and 
 | C · Resume after operator edit | 8 s | 5 s | 14.51 s | 11.33 s | −3.18 s | 4 → 3 |
 
 Active time excludes approval wait. Analytics displays verification rounded to whole seconds. The median displayed verification saving was 3 s. A-on reported two requirement findings and added a correction round with log retrieval and another test run. Across the three tasks, active time totaled 47.26 s off and 50.99 s on. The interactive runs show a faster review stage and mixed end-to-end timing. The pilot remains opt-in. [UI test procedure](CODE_VERIFICATION_UI_TEST.md)
+
+## E03 Run & Test on Windows
+
+The Windows Code UI trial used disposable `A-off` and `B-off` fixtures on `531460f`.
+
+| Check | Command | Observed result |
+| --- | --- | --- |
+| `A-off` before repair | `python -B -m unittest -v` | The result card showed `Exit 1`, the failure in `test_partial_case_rounds_up`, and the saved terminal transcript. |
+| After switching to `B-off` | `Get-Location` | The Code card and command output both showed the `B-off` working folder. The card showed `Exit 0`. |
+| `A-off` after repairing `orders.py` | `python -B -m unittest -v` | The Run & Test card showed `Exit 0`, all three tests passing, and the saved terminal transcript. |
+
+The same Python preset showed both outcomes in the Code log. The working-folder check used the manual command option. [Windows reproduction steps](EVALUATION.md#e03-project-run--test-on-windows)
 
 ## Reproduce the checks
 
