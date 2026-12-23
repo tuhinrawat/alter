@@ -346,6 +346,7 @@
   font: 400 12px/1.5 var(--st-font-mono); border-top: 1px solid var(--st-line-soft); }
 .rt-c--error:not(.rt-c--tool) { color: var(--st-danger-text); background: var(--st-danger-tint); padding: 8px 12px; border-radius: 8px; }
 .rt-c--note { color: var(--st-ink-muted); font-style: italic; font-size: var(--st-fs-sm); }
+.rt-c--plain { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* the picker */
 .rt-pick { border: 1px solid var(--st-line); border-radius: var(--st-r-xl); padding: 0; width: min(640px, 94vw); background: var(--st-surface); color: var(--st-ink); box-shadow: var(--st-sh-pop); }

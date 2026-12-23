@@ -273,6 +273,21 @@
     }
     if (fresh) el.scrollIntoView({block: "end"});
   }
+  function drawEntries(entries) {
+    for (const entry of entries) {
+      try {
+        draw(entry);
+      } catch (error) {
+        // A reply can fail to format. Keep processing the saved checks and later entries in the same batch.
+        console.warn("Alter Code could not render a session entry", entry.kind, error);
+        const el = nodes.get(entry.id);
+        if (!el) continue;
+        el.hidden = false;
+        el.className = "rt-c rt-c--note rt-c--plain";
+        el.textContent = entry.text || entry.reasoning || "This Code entry could not be displayed.";
+      }
+    }
+  }
   const VERIFICATION_LABELS = {
     passed: "Passed", failed: "Failed", not_run: "Not run", incomplete: "Unconfirmed",
     earlier: "Earlier version reviewed", findings: "Findings", reviewed: "Reviewed",
@@ -462,8 +477,8 @@
       const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
       if (d.id !== sid) return;
       if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; }
+      drawEntries(d.entries);
       rev = d.rev;
-      d.entries.forEach(draw);
       drawTodos(d.todos);
       const wasRunning = running;
       running = d.running;
