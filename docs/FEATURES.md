@@ -60,6 +60,8 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Review push:** choose a configured Git remote and destination branch, then inspect the commits the destination branch would gain and each recorded commit test result. **Push** confirms the reviewed update to that branch. [Windows verification](EVALUATION.md#verify-review-push-on-windows)
 - **Recent pushes:** expand an Alter push in **Changes** to see its destination, time, outcome, reviewed commits, and the commit test results recorded at the time. The history is saved per project and is available after restarting Alter.
 - **Branch sync:** **Changes** compares the current branch with its configured upstream and shows commits ahead or behind. **Fetch** updates that remote-tracking ref and records the time without touching the checkout. [Windows verification](EVALUATION.md#verify-branch-sync-on-windows)
+- **Upstream and incoming changes:** **Set upstream** connects the current branch to a remote branch. **Review incoming** shows the fetched commits, changed files and diff before you fast-forward or start a merge. Resolve conflicted files in Changes, run tests and commit the staged merge. [Windows verification](EVALUATION.md#verify-the-complete-changes-workflow-on-windows)
+- **Draft pull request:** Review and edit the proposed title and description for two published branches in one GitHub.com repository. Alter includes the changed-file summary and recorded commit tests. **Create draft on GitHub** uses the signed-in GitHub CLI.
 
 ## Frontier supervision
 

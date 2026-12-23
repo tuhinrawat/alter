@@ -60,13 +60,17 @@
         <button type="button" class="rt-code__btn" data-git-refresh title="Refresh">⟳</button></span></div>
       <div class="rt-git__sync" hidden>
         <div role="status"><div data-git-sync-status></div><div class="rt-vfy__detail" data-git-sync-time></div></div>
+        <button type="button" class="rt-code__btn" data-git-workflow="upstream" hidden>Set upstream</button>
+        <button type="button" class="rt-code__btn" data-git-workflow="incoming" hidden>Review incoming</button>
         <button type="button" class="rt-code__btn" data-git-fetch hidden title="Check the configured upstream branch">Fetch</button>
       </div>
+      <div class="rt-git__merge" hidden></div>
       <div class="rt-git__files"></div>
       <pre class="rt-git__diff" hidden></pre>
       <div class="rt-git__commit">
         <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
         <button type="button" class="rt-code__btn" data-git-push-review>Review push</button>
+        <button type="button" class="rt-code__btn" data-git-workflow="pr">Draft pull request</button>
         <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
         <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
       <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
@@ -109,6 +113,7 @@
     if (m !== "code" && runDialog.open) runDialog.close();
     if (m !== "code" && gitReviewDialog.open) gitReviewDialog.close();
     if (m !== "code" && gitPushDialog.open) gitPushDialog.close();
+    if (m !== "code" && gitWorkflowDialog.open) gitWorkflowDialog.close();
     if (changed) setTimeout(() => W.dispatchEvent(new Event("strata:mode")), 0);
     for (const b of sw.children) b.setAttribute("aria-checked", String(b.dataset.mode === m));
     chat.hidden = m === "code";
@@ -142,6 +147,7 @@
       project = next;
       if (changed && gitReviewDialog.open) gitReviewDialog.close();
       if (changed && gitPushDialog.open) gitPushDialog.close();
+      if (changed && gitWorkflowDialog.open) gitWorkflowDialog.close();
       if (changed) W.dispatchEvent(new Event("strata:project-changed"));
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
@@ -801,6 +807,9 @@
     const {gitFile, gitDiscard: discard, review, name, wtDiff: diff, wtMerge: merge, wtRemove: remove} = button.dataset;
     if (button.hasAttribute("data-git-refresh")) gitLoad();
     else if (button.hasAttribute("data-git-fetch")) fetchGit();
+    else if (button.dataset.gitWorkflow) openGitWorkflow(button.dataset.gitWorkflow, button);
+    else if (button.dataset.gitMergeAction) mergeAction(button);
+    else if (button.hasAttribute("data-git-merge-test")) openRunDialog();
     else if (button.hasAttribute("data-git-review")) openGitReview(button);
     else if (button.hasAttribute("data-git-push-review")) openPushReview(button);
     else if (button.hasAttribute("data-git-branch")) gitBranch();
@@ -870,6 +879,7 @@
       gitEl.querySelector(".rt-git__log").innerHTML = "";
       gitEl.querySelector(".rt-git__pushlog").innerHTML = "";
       drawGitSync(null);
+      drawGitActions(null, null);
     }
     try {
       const d = await api(`/agent/git/status?project=${encodeURIComponent(root)}`);
@@ -879,23 +889,25 @@
       gitEl.querySelector(".rt-git__branch").textContent = "⎇ " + (d.branch || "?");
       gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
       drawGitSync(d.sync);
+      drawGitActions(d.sync, d.merge);
       gitEl.querySelector(".rt-git__files").innerHTML = d.files.map((f) => {
         const k = (f.code.trim()[0] || "?");
-        return `<div class="rt-git__file"><input type="checkbox" data-git-select="${E(f.path)}" aria-label="Select ${E(f.path)}"${gitSelected.has(f.path) ? " checked" : ""}>
+        return `<div class="rt-git__file"><input type="checkbox" data-git-select="${E(f.path)}" aria-label="Select ${E(f.path)}"${gitSelected.has(f.path) ? " checked" : ""}${d.merge ? " disabled" : ""}>
           <span class="rt-git__code rt-git__code--${E(k === "?" ? "new" : k)}">${E(CODE[k] || f.code)}</span>
           <button type="button" class="rt-git__path" data-git-file="${E(f.path)}">${E(f.path)}</button>
-          ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
+          ${k !== "?" && !d.merge ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
       }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
       drawCommitHistory(d.commits, d.test_recipe);
       drawPushHistory(d.pushes);
-      reviewButton.disabled = !d.files.length || reviewPending || commitPending;
-      gitReviewHint.hidden = !d.files.length || gitSelected.size > 0;
+      reviewButton.disabled = !d.files.length || !!d.merge || reviewPending || commitPending;
+      gitReviewHint.hidden = !d.files.length || !!d.merge || gitSelected.size > 0;
       wtLoad();
     } catch (e) {
       if (project?.root !== root || request !== gitRequest) return;
       reviewButton.disabled = true;
       gitReviewHint.hidden = true;
       drawGitSync(null);
+      drawGitActions(null, null);
       gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`;
     }
   }
@@ -1157,7 +1169,7 @@
   const pushCommits = gitPushDialog.querySelector("[data-push-commits]");
   const pushConfirm = gitPushDialog.querySelector("[data-push-confirm]");
   const pushPreview = gitPushDialog.querySelector("[data-push-preview]");
-  let pushProject = null, pushTargets = null, pushReview = null, pushPending = false;
+  let pushProject = null, pushTargets = null, pushReview = null, pushPending = false, recentGitPush = null;
 
   function clearPushReview() {
     pushReview = null;
@@ -1229,6 +1241,7 @@
     pushStatus.textContent = "Pushing the reviewed commits…";
     try {
       const result = await api("/agent/git/push", {project: root, review: {remote, branch, tip, token}});
+      recentGitPush = {root, remote, branch, head: result.head};
       gitPushDialog.close();
       const title = result.status === "up_to_date" ? "Branch already up to date" : "Push complete";
       say("success", title, `${result.head.slice(0, 10)} · ${result.remote}/${result.branch}`);
@@ -1248,6 +1261,182 @@
     try { await api("/agent/git/branch", {project: project.root, name}); gitEl.querySelector(".rt-git__newbranch").value = ""; gitLoad(); openProject(project.root, true); }
     catch (e) { say("warn", "Could not create the branch", e.message); }
   }
+
+  let gitMerge = null, mergePending = false;
+  function drawGitActions(sync, merge) {
+    gitMerge = merge;
+    const upstream = gitEl.querySelector('[data-git-workflow="upstream"]');
+    upstream.hidden = !sync || !(sync.target || sync.state === "untracked") || !!merge;
+    upstream.textContent = sync?.target ? "Change upstream" : recentGitPush?.root === gitRoot ? "Track this branch" : "Set upstream";
+    gitEl.querySelector('[data-git-workflow="incoming"]').hidden = !sync?.behind || !!merge;
+    gitEl.querySelector('[data-git-workflow="pr"]').disabled = !!merge;
+    gitEl.querySelector("[data-git-push-review]").disabled = !!merge;
+    gitEl.querySelector("[data-git-branch]").disabled = !!merge;
+    const panel = gitEl.querySelector(".rt-git__merge");
+    panel.hidden = !merge;
+    if (!merge) { panel.replaceChildren(); return; }
+    const conflicts = Object.entries(merge.conflicts);
+    const action = (kind, label, path = "") => `<button type="button" class="rt-code__btn" data-git-merge-action="${kind}"
+      data-path="${E(path)}"${mergePending ? " disabled" : ""}>${label}</button>`;
+    panel.innerHTML = `<b>Merge in progress</b>${conflicts.length ? `<p>Review each file. Choose a version, or edit the file and mark it resolved.</p>
+      <div class="rt-git__merge-files">${conflicts.map(([path, stages]) => `<div>
+        <button type="button" class="rt-git__path" data-git-file="${E(path)}" title="Show conflict diff">${E(path)}</button>
+        <div class="rt-git-review__actions">${stages.includes(2) ? action("current", "Keep current", path) : ""}
+          ${stages.includes(3) ? action("incoming", "Take incoming", path) : ""}${action("resolved", "Mark resolved", path)}</div></div>`).join("")}</div>` :
+      `<pre>${E(merge.summary || "No staged file changes")}</pre>`}
+      <div class="rt-git-review__actions">${!conflicts.length ? `<button type="button" class="rt-code__btn" data-git-merge-test>Run &amp; Test</button>
+        ${action("finish", "Commit merge")}` : ""}${action("abort", "Abort merge")}</div>`;
+  }
+
+  async function mergeAction(button) {
+    if (!gitMerge || mergePending || button.disabled) return;
+    const root = gitRoot, {gitMergeAction: action, path} = button.dataset;
+    const prompts = {current: `Replace the working version of ${path} with the current branch’s version?`,
+      incoming: `Replace the working version of ${path} with the incoming branch’s version?`,
+      finish: "Commit the staged merge shown in Changes?", abort: "Abort the merge and discard its conflict resolutions?"};
+    if (prompts[action] && !confirm(prompts[action])) return;
+    const {token, finish_token} = gitMerge;
+    mergePending = true;
+    drawGitActions(gitSync, gitMerge);
+    try { await api("/agent/git/merge-action", {project: root, action, path, token, finish_token}); }
+    catch (e) { say("warn", "Merge action could not finish", e.message); }
+    finally {
+      mergePending = false;
+      if (project?.root === root) await gitLoad();
+    }
+  }
+
+  const gitWorkflowDialog = document.createElement("dialog");
+  gitWorkflowDialog.className = "rt-pick rt-git-review";
+  gitWorkflowDialog.setAttribute("aria-labelledby", "rt-git-workflow-title");
+  gitWorkflowDialog.innerHTML = `<form class="rt-pick__inner">
+    <div class="rt-pick__head"><b id="rt-git-workflow-title"></b>
+      <button type="button" class="rt-code__btn" data-workflow-close aria-label="Close">✕</button></div>
+    <div data-workflow-branches>
+      <label>Remote <select class="st-input" name="remote"></select></label>
+      <label data-workflow-source>Remote branch <input class="st-input" name="branch" spellcheck="false"></label>
+      <label data-workflow-base hidden>Base branch <input class="st-input" name="base" spellcheck="false"></label>
+    </div>
+    <div data-workflow-details></div>
+    <div data-workflow-draft hidden>
+      <label>Title <input class="st-input" name="title" maxlength="256"></label>
+      <label>Description <textarea class="st-input" name="body" rows="10" maxlength="65000"></textarea></label>
+    </div>
+    <div data-workflow-status role="status"></div>
+    <div class="rt-git-review__actions"><button type="submit" class="st-btn st-btn--primary"></button></div>
+  </form>`;
+  document.body.append(gitWorkflowDialog);
+  const workflowForm = gitWorkflowDialog.querySelector("form");
+  const workflowFields = workflowForm.elements;
+  const workflowSubmit = workflowForm.querySelector('[type="submit"]');
+  const workflowStatus = workflowForm.querySelector("[data-workflow-status]");
+  const workflowDetails = workflowForm.querySelector("[data-workflow-details]");
+  const workflowDraft = workflowForm.querySelector("[data-workflow-draft]");
+  let workflow = null, workflowOpening = false;
+
+  async function openGitWorkflow(kind, button) {
+    if (workflowOpening || gitWorkflowDialog.open || !project) return;
+    if (running) return say("info", "Finish the current Code request", "Open this Git review once the current request is idle.");
+    workflowOpening = true;
+    button.disabled = true;
+    const root = gitRoot, startMode = mode;
+    try {
+      const incoming = kind === "incoming";
+      const data = incoming ? await api("/agent/git/incoming-review", {project: root}) :
+        await api(`/agent/git/push-targets?project=${encodeURIComponent(root)}`);
+      if (project?.root !== root || mode !== startMode) return;
+      workflow = {root, kind, data, draft: null, pending: false};
+      workflowStatus.textContent = "";
+      workflowDetails.replaceChildren();
+      workflowDraft.hidden = true;
+      workflowForm.querySelector("[data-workflow-branches]").hidden = incoming;
+      workflowForm.querySelector("[data-workflow-base]").hidden = kind !== "pr";
+      gitWorkflowDialog.querySelector("#rt-git-workflow-title").textContent =
+        {upstream: "Set upstream", incoming: "Review incoming changes", pr: "Draft pull request"}[kind];
+      workflowSubmit.hidden = false;
+      workflowSubmit.disabled = false;
+      if (incoming) {
+        workflowDetails.innerHTML = `<b>${E(data.upstream)}</b>
+          <ul class="rt-git-review__files">${data.commits.map((commit) => `<li><code title="${E(commit.hash)}">${E(commit.short)}</code> ${E(commit.subject)}</li>`).join("")}</ul>
+          <pre>${E(data.summary)}</pre>${data.diff ? `<details><summary>Incoming diff</summary>
+          <pre class="rt-git__diff">${gitDiffHtml(data.diff)}</pre></details>` : ""}
+          ${data.truncated ? `<div class="rt-vfy__detail">Diff preview truncated</div>` : ""}`;
+        workflowSubmit.textContent = data.mode === "fast_forward" ? "Fast-forward branch" : "Start merge";
+        workflowSubmit.disabled = !data.clean || !data.commits.length;
+        if (!data.clean) workflowStatus.textContent = "Commit or set aside your working changes first.";
+        else if (!data.commits.length) workflowStatus.textContent = "There are no incoming commits to apply.";
+        else if (data.mode === "merge") workflowStatus.textContent = "Review and test the merge before committing it.";
+      } else {
+        const pushed = recentGitPush?.root === root && recentGitPush.head === data.head ? recentGitPush : null;
+        workflowFields.remote.replaceChildren(...data.remotes.map((remote) => new Option(remote, remote)));
+        workflowFields.remote.value = pushed?.remote || data.remote;
+        workflowFields.branch.value = pushed?.branch || data.branch;
+        workflowFields.base.value = "main";
+        workflowSubmit.textContent = kind === "pr" ? "Review draft" : "Set upstream";
+        if (kind === "pr") workflowStatus.textContent = "Use a published branch on GitHub.com. Creating the draft requires a signed-in GitHub CLI.";
+      }
+      gitWorkflowDialog.showModal();
+    } catch (e) { say("warn", "Could not open review", e.message); }
+    finally { button.disabled = false; workflowOpening = false; }
+  }
+
+  workflowForm.querySelector("[data-workflow-close]").addEventListener("click", () => gitWorkflowDialog.close());
+  workflowForm.querySelector("[data-workflow-branches]").addEventListener("input", () => {
+    if (workflow?.kind !== "pr") return;
+    workflow.draft = null;
+    workflowDraft.hidden = true;
+    workflowDetails.replaceChildren();
+    workflowStatus.textContent = "";
+    workflowSubmit.textContent = "Review draft";
+  });
+  workflowForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const active = workflow;
+    if (!gitWorkflowDialog.open || !active || active.pending || active.root !== project?.root || workflowSubmit.disabled) return;
+    if (running) { workflowStatus.textContent = "Finish the current Code request first."; return; }
+    const {root, data, kind, draft} = active;
+    const {remote, branch, base, title, body} = workflowFields;
+    const params = {project: root, remote: remote.value, head: branch.value.trim(), base: base.value.trim()};
+    const endpoint = kind === "upstream" ? "upstream" : kind === "incoming" ? "incoming-apply" : draft ? "pr-create" : "pr-review";
+    const payload = {upstream: {project: root, local_branch: data.local_branch, remote: remote.value, branch: params.head},
+      "incoming-apply": {project: root, token: data.token}, "pr-review": params,
+      "pr-create": {...params, token: draft?.token, title: title.value, body: body.value}}[endpoint];
+    active.pending = true;
+    for (const input of [remote, branch, base, title, body, workflowSubmit]) input.disabled = true;
+    workflowStatus.textContent = "Working…";
+    try {
+      const result = await api(`/agent/git/${endpoint}`, payload);
+      if (workflow !== active || !gitWorkflowDialog.open || project?.root !== root) return;
+      if (endpoint === "pr-review") {
+        active.draft = result;
+        title.value = result.title;
+        body.value = result.body;
+        workflowDraft.hidden = false;
+        workflowDetails.textContent = `${result.repository} · ${result.head} into ${result.base} · ${result.tip.slice(0, 10)}`;
+        workflowStatus.textContent = "Review the title and description before creating the draft on GitHub.";
+        workflowSubmit.textContent = "Create draft on GitHub";
+      } else if (endpoint === "pr-create") {
+        const link = document.createElement("a");
+        link.href = result.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "Open draft pull request on GitHub";
+        workflowStatus.replaceChildren(link);
+        workflowSubmit.hidden = true;
+        workflowDraft.hidden = true;
+        workflowForm.querySelector("[data-workflow-branches]").hidden = true;
+      } else {
+        gitWorkflowDialog.close();
+        say("success", kind === "upstream" ? "Upstream set" : result.state === "merging" ? "Merge started" : "Branch updated");
+      }
+    } catch (e) {
+      if (workflow === active) workflowStatus.textContent = e.message;
+    } finally {
+      active.pending = false;
+      if (workflow === active) for (const input of [remote, branch, base, title, body, workflowSubmit]) input.disabled = false;
+      if (project?.root === root && (kind === "incoming" || kind === "upstream")) gitLoad();
+    }
+  });
 
   // ------------------------------------------------------------------ project commands
   const runDialog = document.createElement("dialog");

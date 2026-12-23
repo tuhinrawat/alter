@@ -382,6 +382,51 @@ async function testBranchSync() {
   assert.equal(calls.at(-1), "refresh");
 }
 
+async function testGitWorkflow() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  const gitWorkflowDialog"), code.indexOf("  const runDialog"));
+  const node = () => ({value: "", replaceChildren() {}, addEventListener(event, handler) { this[event] = handler; }});
+  const selectors = new Map();
+  const form = {...node(), elements: Object.fromEntries(["remote", "branch", "base", "title", "body"].map((key) => [key, node()])),
+    querySelector(selector) {
+      if (!selectors.has(selector)) selectors.set(selector, node());
+      return selectors.get(selector);
+    }};
+  const dialog = {...node(), open: false, setAttribute() {}, querySelector: (selector) => selector === "form" ? form : node(),
+    showModal() { this.open = true; }, close() { this.open = false; }};
+  const calls = [];
+  const bind = new Function("document", "api", "E", "say", "gitLoad", "gitDiffHtml", "Option", `
+    const project = {root: "fixture"}, gitRoot = "fixture", mode = "code", running = false;
+    let recentGitPush = null;
+    ${source}
+    return openGitWorkflow;
+  `);
+  const open = bind({createElement: (tag) => tag === "dialog" ? dialog : node(), body: {append() {}}}, async (path, body) => {
+    calls.push([path, body]);
+    if (path.includes("push-targets")) return {remote: "origin", remotes: ["origin"], local_branch: "feature", branch: "feature"};
+    if (path.endsWith("incoming-review")) return {upstream: "origin/main", token: "incoming-token", commits: [{short: "old", subject: "Incoming"}],
+      clean: true, mode: "fast_forward", summary: "policy.txt", diff: "+New value"};
+    if (path.endsWith("incoming-apply")) return {state: "fast_forwarded"};
+    if (path.endsWith("pr-review")) return {repository: "test/project", head: "feature", base: "main", tip: "published",
+      token: "draft-token", title: "Draft title", body: "Recorded test results"};
+    return {url: "https://github.com/test/project/pull/1"};
+  }, (value) => value, () => {}, () => {}, (value) => value, function Option() {});
+  await open("incoming", {});
+  assert.equal(calls.length, 1);
+  assert.match(selectors.get("[data-workflow-details]").innerHTML, /Incoming[\s\S]*policy.txt[\s\S]*New value/);
+  await form.submit({preventDefault() {}});
+  assert.deepEqual(calls.at(-1), ["/agent/git/incoming-apply", {project: "fixture", token: "incoming-token"}]);
+  await open("pr", {});
+  await form.submit({preventDefault() {}});
+  assert.equal(calls.at(-1)[0], "/agent/git/pr-review");
+  assert.equal(form.elements.body.value, "Recorded test results");
+  form.elements.body.value = "Reviewed test results";
+  await form.submit({preventDefault() {}});
+  assert.deepEqual(calls.at(-1), ["/agent/git/pr-create", {project: "fixture", remote: "origin", head: "feature", base: "main",
+    token: "draft-token", title: "Draft title", body: "Reviewed test results"}]);
+  assert.equal(selectors.get('[type="submit"]').hidden, true);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
@@ -390,6 +435,7 @@ capsule().then(async () => {
   await testPushReview();
   testPushHistory();
   await testBranchSync();
-  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, push history, and branch sync checks passed.");
+  await testGitWorkflow();
+  console.log("Request status, prompt restore, Code resume, verification, and Changes panel workflow checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

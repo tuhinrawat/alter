@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from git_push import fingerprint, remote_address, remote_command, shown_url, transport
-from git_review import ReviewError, checked
+from git_review import ReviewError, checked, head
 from session_store import Checkpoint
 
 
@@ -64,6 +64,11 @@ def fetch(root, git, project_dir, expected):
     target, _ = upstream(root, git)
     if not target or expected != fingerprint(root, target, ""):
         raise ReviewError("The branch or its upstream changed. Refresh Changes and try Fetch again.", 409)
+    fetch_ref(git, target)
+    record_fetch(project_dir, target)
+
+
+def fetch_ref(git, target):
     tracking = target["tracking"]
     code, _ = git("symbolic-ref", "--quiet", tracking)
     if code == 0:
@@ -72,6 +77,9 @@ def fetch(root, git, project_dir, expected):
     remote_command(git, target["address"], *options, "fetch", "--atomic", "--no-tags", "--no-prune", "--no-prune-tags",
                    "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=",
                    alias, f"+{target['source']}:{tracking}", config=config)
+
+
+def record_fetch(project_dir, target):
     path = record_path(project_dir, target)
     checkpoint = Checkpoint()
     try:
@@ -79,3 +87,32 @@ def fetch(root, git, project_dir, expected):
         checkpoint.write(path, *checkpoint.snapshot(time.time()))
     except OSError as error:
         raise ReviewError("Fetched the upstream. Alter could not save the time of the check.", 500) from error
+
+
+def branch_ref(git, name):
+    if not isinstance(name, str) or not name or name.startswith("-") or "\0" in name or name.startswith("refs/"):
+        raise ReviewError("Enter a branch name.")
+    ref = "refs/heads/" + name
+    if git("check-ref-format", ref)[0]:
+        raise ReviewError("Enter a valid branch name.")
+    return ref
+
+
+def set_upstream(root, git, project_dir, local_branch, remote, branch):
+    current = head(git)
+    if not current["head"] or current["ref"] != branch_ref(git, local_branch):
+        raise ReviewError("The checked-out branch changed. Reopen Set upstream.", 409)
+    if not isinstance(remote, str) or remote not in checked(git, "remote").splitlines():
+        raise ReviewError("Select a configured remote.")
+    source = branch_ref(git, branch)
+    tracking = f"refs/remotes/{remote}/{branch}"
+    if git("check-ref-format", tracking)[0]:
+        raise ReviewError("This remote does not have a standard tracking name.")
+    url = checked(git, "remote", "get-url", "--", remote).rstrip("\r\n")
+    address = remote_address(root, url, "Set upstream")
+    target = {"branch": current["ref"], "tracking": tracking, "remote": remote, "source": source, "address": address}
+    fetch_ref(git, target)
+    if head(git)["ref"] != current["ref"]:
+        raise ReviewError("The checked-out branch changed. Reopen Set upstream.", 409)
+    checked(git, "branch", f"--set-upstream-to={tracking}", "--", local_branch)
+    record_fetch(project_dir, target)

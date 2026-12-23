@@ -331,6 +331,7 @@ push_history.record(sys.argv[2], {"remote": "origin", "branch": "main"}, [], lam
         ahead = self.status()["sync"]
         self.assertEqual((ahead["ahead"], ahead["behind"]), (1, 0))
         self.assertEqual(self.post("fetch", target=synced["target"])[0], 409)
+
         self.git("switch", "local")
 
         self.git("-C", str(peer), "-c", "user.name=Peer", "-c", "user.email=peer@example.test", "-c", "commit.gpgSign=false",
@@ -361,6 +362,133 @@ push_history.record(sys.argv[2], {"remote": "origin", "branch": "main"}, [], lam
         self.git("switch", "--detach")
         self.assertEqual(self.status()["sync"], {"state": "detached"})
         self.assertEqual(self.post("fetch", target=synced["target"])[0], 409)
+
+    def test_changes_tracks_reviews_fast_forwards_and_resolves_a_merge(self):
+        self.git("switch", "-C", "main")
+        self.write("policy.txt", "Baseline")
+        self.git("add", "policy.txt")
+        self.git("commit", "-qm", "Baseline")
+        remote = self.root.parent / "workflow.git"
+        peer = self.root.parent / "peer"
+        self.git("init", "--bare", str(remote))
+        self.git("remote", "add", "fixture", str(remote))
+        self.git("push", "fixture", "HEAD:published")
+        self.git("clone", "--branch", "published", str(remote), str(peer))
+        self.agent.remember(str(self.root))
+        link = {"local_branch": "main", "remote": "fixture", "branch": "published"}
+        self.assertEqual(self.status()["sync"]["state"], "untracked")
+        status, result = self.post("upstream", **link)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "@{upstream}").strip(), "fixture/published")
+
+        def advance_peer(text):
+            (peer / "policy.txt").write_text(text + "\n", encoding="utf-8")
+            self.git("-C", str(peer), "-c", "user.name=Peer", "-c", "user.email=peer@example.test", "-c", "commit.gpgSign=false",
+                     "commit", "-qam", text)
+            self.git("-C", str(peer), "push", "origin", "published")
+            code, output = self.post("fetch", target=self.status()["sync"]["target"])
+            self.assertEqual(code, 200, output)
+
+        advance_peer("Incoming first")
+        status, stale = self.post("incoming-review")
+        self.assertEqual(status, 200, stale)
+        self.assertEqual(stale["mode"], "fast_forward")
+        self.assertEqual([row["subject"] for row in stale["commits"]], ["Incoming first"])
+        self.assertIn("+Incoming first", stale["diff"])
+
+        advance_peer("Incoming second")
+        self.assertEqual(self.post("incoming-apply", token=stale["token"])[0], 409)
+        status, review = self.post("incoming-review")
+        self.assertEqual(status, 200, review)
+        self.write("policy.txt", "Local uncommitted edits")
+        self.assertEqual(self.post("incoming-apply", token=review["token"])[0], 409)
+        self.assertEqual((self.root / "policy.txt").read_text().strip(), "Local uncommitted edits")
+        self.git("restore", "policy.txt")
+        status, result = self.post("incoming-apply", token=review["token"])
+        self.assertEqual((status, result), (200, {"state": "fast_forwarded"}))
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), review["tip"])
+
+        self.write("policy.txt", "Current branch")
+        self.git("commit", "-qam", "Current branch change")
+        current = self.git("rev-parse", "HEAD").strip()
+        advance_peer("Incoming conflict")
+        status, diverged = self.post("incoming-review")
+        self.assertEqual(status, 200, diverged)
+        self.assertEqual(diverged["mode"], "merge")
+        for attempt in ("abort", "resolve"):
+            status, result = self.post("incoming-apply", token=diverged["token"])
+            self.assertEqual((status, result), (200, {"state": "merging"}))
+            merge = self.status()["merge"]
+            self.assertEqual(merge["conflicts"]["policy.txt"], [1, 2, 3])
+            self.assertEqual(self.post("merge-action", action="finish", token=merge["token"])[0], 409)
+            self.assertEqual(self.post("discard", path="policy.txt")[0], 409)
+            self.assertEqual(self.git("rev-parse", "HEAD").strip(), current)
+            if attempt == "abort":
+                self.assertEqual(self.post("merge-action", action="abort", token=merge["token"])[0], 200)
+                self.assertIsNone(self.status()["merge"])
+                self.assertEqual((self.root / "policy.txt").read_text().strip(), "Current branch")
+        self.assertEqual(self.post("merge-action", action="resolved", path="policy.txt", token=merge["token"])[0], 409)
+        status, result = self.post("merge-action", action="incoming", path="policy.txt", token=merge["token"])
+        self.assertEqual(status, 200, result)
+        self.assertEqual((self.root / "policy.txt").read_text().strip(), "Incoming conflict")
+        staged = self.status()["merge"]
+        self.assertEqual(staged["conflicts"], {})
+        self.write("policy.txt", "Edited after reviewing the staged merge")
+        self.git("add", "policy.txt")
+        self.assertEqual(self.post("merge-action", action="finish", token=staged["token"], finish_token=staged["finish_token"])[0], 409)
+        staged = self.status()["merge"]
+        status, result = self.post("merge-action", action="finish", token=staged["token"], finish_token=staged["finish_token"])
+        self.assertEqual(status, 200, result)
+        self.assertIsNone(self.status()["merge"])
+        self.assertEqual(self.git("show", "-s", "--format=%P", "HEAD").split(), [current, diverged["tip"]])
+
+    def test_github_draft_uses_reviewed_published_branch_and_recorded_tests(self):
+        service = self.agent.git_pr
+        self.git("switch", "-C", "main")
+        self.git("commit", "--allow-empty", "-qm", "Baseline")
+        base_hash = self.git("rev-parse", "HEAD").strip()
+        self.git("switch", "-c", "feature")
+        self.write("policy.txt", "New policy")
+        self.git("add", "policy.txt")
+        self.git("commit", "-qm", "Change the policy")
+        tip = self.git("rev-parse", "HEAD").strip()
+        self.git("remote", "add", "origin", "https://github.com/alter-fixture/policy.git")
+        self.agent.remember(str(self.root))
+        session = self.agent.Session(str(self.root))
+        self.agent.sessions[session.id] = session
+        self.addCleanup(self.agent.sessions.pop, session.id)
+        session.add(kind="tool", name="test_commit", commit_test=tip, project_command=True, status="done",
+                    args={"command": "python -B -m unittest -v", "cwd": str(self.root)},
+                    outcome={"exit_code": 0, "start_cwd": os.path.normcase(str(self.root)), "test_count": 2})
+        selection = {"remote": "origin", "head": "feature", "base": "main"}
+        real_run = service.subprocess.run
+        calls = []
+
+        def run(args, **kwargs):
+            if args[0] != "fixture-gh":
+                return real_run(args, **kwargs)
+            calls.append((args, kwargs["input"]))
+            return subprocess.CompletedProcess(args, 0, "https://github.com/alter-fixture/policy/pull/7\n", "")
+
+        with patch.object(service, "transport", return_value=([], "fixture-remote", {})), \
+                patch.object(service, "remote_command", return_value=f"{base_hash}\trefs/heads/main\n{tip}\trefs/heads/feature\n") as refs, \
+                patch.object(service.shutil, "which", return_value="fixture-gh"), patch.object(service.subprocess, "run", side_effect=run):
+            status, review = self.post("pr-review", **selection)
+            self.assertEqual(status, 200, review)
+            self.assertIn("policy.txt", review["body"])
+            self.assertIn("Passed (2 tests)", review["body"])
+            self.assertEqual(calls, [])
+            self.assertEqual(self.post("pr-create", **selection, token="stale", title="Test", body="test")[0], 409)
+            self.assertEqual(calls, [])
+            status, result = self.post("pr-create", **selection, token=review["token"], title=review["title"], body=review["body"])
+            self.assertEqual(status, 200, result)
+            self.assertTrue(result["url"].endswith("/pull/7"))
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--draft", calls[0][0])
+            self.assertIn("--head=feature", calls[0][0])
+            self.assertEqual(calls[0][1], review["body"])
+            refs.return_value = f"{base_hash}\trefs/heads/main\n{base_hash}\trefs/heads/feature\n"
+            self.assertEqual(self.post("pr-review", **selection)[0], 409)
 
     @unittest.skipIf(sys.platform == "win32", "uses an executable shell hook")
     def test_rejected_hook_does_not_mutate_the_real_index(self):

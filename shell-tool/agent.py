@@ -33,6 +33,8 @@ import editcheck                     # checks that run by themselves after every
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
 import project_commands
+import git_incoming
+import git_pr
 import git_review
 import git_push
 import git_sync
@@ -2051,18 +2053,57 @@ def recorded_commit_test(records, commit):
     return result
 
 
+CHANGE_ACTIONS = {"upstream", "incoming-review", "incoming-apply", "merge-action", "pr-review", "pr-create"}
+GIT_WRITES = {"upstream", "incoming-apply", "merge-action", "pr-create", "fetch", "push", "commit", "discard", "branch"}
+git_writes = set()
+
+
+def change_action(action, root, run_git, body):
+    if action == "upstream":
+        git_sync.set_upstream(root, run_git, pdir(root), body.get("local_branch"), body.get("remote"), body.get("branch"))
+    elif action == "incoming-review":
+        return git_incoming.preview(root, run_git)
+    elif action == "incoming-apply":
+        return git_incoming.start(root, run_git, body.get("token"))
+    elif action == "merge-action":
+        git_incoming.merge_action(root, run_git, body)
+    elif action == "pr-review":
+        records = project_test_records(root)
+        return git_pr.preview(root, run_git, body, lambda commit: recorded_commit_test(records, commit))
+    elif action == "pr-create":
+        return git_pr.create(root, run_git, body, H.NO_WINDOW)
+    return {"ok": True}
+
+
 def git_api(method, path, one, body):
     project = str(body.get("project") or one("project") or "")
     root = os.path.realpath(project)
+    action = path.rsplit("/", 1)[-1]
+    if method != "POST" or action not in GIT_WRITES:
+        return git_route(method, path, one, body, project, root, action)
+    key = os.path.normcase(root)
+    with lock:
+        if key in git_writes:
+            return 409, {"error": "Another Git action is running for this project."}
+        git_writes.add(key)
+    try:
+        return git_route(method, path, one, body, project, root, action)
+    finally:
+        with lock:
+            git_writes.discard(key)
+
+
+def git_route(method, path, one, body, project, root, action):
     if not os.path.exists(os.path.join(root, ".git")):
         return 400, {"error": "this project is not a git repository"}
-    if path in ("/agent/git/push-targets", "/agent/git/push-review", "/agent/git/push", "/agent/git/fetch") and (
+    if (action in CHANGE_ACTIONS or action in ("push-targets", "push-review", "push", "fetch")) and (
             not os.path.isabs(project) or not any(os.path.normcase(row["root"]) == os.path.normcase(root) for row in recent())):
         return 403, {"error": "Open this Git folder as a Code project first."}
     run_git = lambda *args, **kwargs: git(root, *args, **kwargs)
     if path == "/agent/git/status":
         try:
             branch, files = git_review.status(run_git)
+            merge = git_incoming.merge_status(root, run_git, include_summary=True)
         except git_review.ReviewError as error:
             return error.status, {"error": str(error)}
         log_code, log_out = git(root, "log", "-8", "-z", "--format=%H%x00%h%x00%s")
@@ -2076,12 +2117,12 @@ def git_api(method, path, one, body):
         _, branches = git(root, "branch", "--format=%(refname:short)")
         project_dir = pdir(root)
         return 200, {"branch": branch, "files": files[:500], "branches": branches.split(), "commits": commits,
-                     "pushes": push_history.recent(project_dir), "sync": git_sync.status(root, run_git, project_dir),
+                     "pushes": push_history.recent(project_dir), "sync": git_sync.status(root, run_git, project_dir), "merge": merge,
                      "test_recipe": {"id": recipe["id"], "command": recipe["args"]["command"]} if recipe else None}
     if path == "/agent/git/diff":
         f = one("path")
         T.resolve(root, f)                                   # stays inside the project
-        code, out = git(root, "diff", "HEAD", "--", f)
+        code, out = git(root, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", f)
         if not out.strip():                                  # new, untracked file: show it as added
             try:
                 text, _ = T.read_text(os.path.join(root, f))
@@ -2096,6 +2137,11 @@ def git_api(method, path, one, body):
             return getattr(error, "status", 400), {"error": str(error)}
     if method != "POST":
         return 404, {"error": "not found"}
+    if action in CHANGE_ACTIONS:
+        try:
+            return 200, change_action(action, root, run_git, body)
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
     if path == "/agent/git/fetch":
         try:
             git_sync.fetch(root, run_git, pdir(root), body.get("target"))
@@ -2161,6 +2207,8 @@ def git_api(method, path, one, body):
             return 400, {"error": out.strip()[-800:]}
         return 200, {"ok": True}
     if path == "/agent/git/discard":
+        if git_review.git_path(root, run_git, "MERGE_HEAD").is_file():
+            return 409, {"error": "Use the merge controls to resolve or abort this merge."}
         f = str(body.get("path") or "")
         T.resolve(root, f)
         code, out = git(root, "ls-files", "--error-unmatch", "--", f)

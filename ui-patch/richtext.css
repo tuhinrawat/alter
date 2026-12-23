@@ -406,6 +406,15 @@
 .rt-git__sync { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--st-fs-sm); }
 .rt-git__sync[hidden] { display: none; }
 .rt-git__sync [role="status"] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rt-git__merge { border: 1px solid var(--st-line); border-radius: var(--st-r-md); padding: 10px; font-size: var(--st-fs-sm); }
+.rt-git__merge p { margin: 4px 0 8px; }
+.rt-git__merge-files { display: grid; gap: 8px; margin-block: 8px; }
+.rt-git__merge-files .rt-git__path { white-space: normal; overflow-wrap: anywhere; padding: 0 0 4px; }
+.rt-git__merge pre, .rt-git-review [data-workflow-details] > pre { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rt-git-review [data-workflow-branches], .rt-git-review [data-workflow-draft] { display: grid; gap: 8px; }
+.rt-git-review [data-workflow-draft] textarea { width: 100%; min-height: 140px; resize: vertical; }
+.rt-git-review [data-workflow-branches][hidden], .rt-git-review [data-workflow-branches] label[hidden],
+.rt-git-review [data-workflow-draft][hidden] { display: none; }
 .rt-git__files { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
 .rt-git__file { display: flex; gap: 8px; align-items: center; font-size: var(--st-fs-sm); }
 .rt-git__code { flex: none; width: 70px; font: 600 10px var(--st-font); text-transform: uppercase; letter-spacing: .04em; color: var(--st-ink-muted); }

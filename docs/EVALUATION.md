@@ -446,6 +446,62 @@ $beforeFetch = git -C $syncProject rev-parse HEAD
 (git -C $syncProject rev-parse HEAD) -eq $beforeFetch
 ```
 
+## Verify the complete Changes workflow on Windows
+
+Deploy the updated UI and host. Use a disposable remote for the upstream, incoming change and merge checks.
+
+```powershell
+$work = Join-Path $env:TEMP ('alter-changes-' + [guid]::NewGuid().ToString('N'))
+$peer = "$work-peer"
+$remote = "$work.git"
+git init -b main $peer
+git -C $peer config user.name 'Alter Test'
+git -C $peer config user.email 'alter@example.test'
+git -C $peer config commit.gpgSign false
+'Baseline' | Set-Content -Encoding ASCII (Join-Path $peer 'policy.txt')
+@'
+from pathlib import Path
+from unittest import TestCase
+
+class PolicyTest(TestCase):
+    def test_incoming_policy(self):
+        self.assertEqual(Path('policy.txt').read_text().strip(), 'Remote revision')
+'@ | Set-Content -Encoding ASCII (Join-Path $peer 'test_policy.py')
+git -C $peer add policy.txt test_policy.py
+git -C $peer commit -m 'Baseline'
+git init --bare $remote
+git -C $peer push $remote main
+git clone --branch main $remote $work
+git -C $work branch --unset-upstream
+git -C $work config user.name 'Alter Test'
+git -C $work config user.email 'alter@example.test'
+git -C $work config commit.gpgSign false
+$work
+```
+
+1. Open the printed folder in **Code → Changes**. Click **Set upstream**, select `origin` and enter `main`. Confirm that **Fetch** appears.
+2. Advance the peer and push into the disposable remote.
+
+```powershell
+'Incoming revision' | Set-Content -Encoding ASCII (Join-Path $peer 'policy.txt')
+git -C $peer commit -am 'Incoming revision'
+git -C $peer push $remote main
+```
+
+3. Click **Fetch → Review incoming**. Check that `policy.txt` and the incoming commit are shown. Click **Fast-forward branch** and verify Changes reports **Up to date**.
+4. Make conflicting commits in the two checkouts.
+
+```powershell
+'Local revision' | Set-Content -Encoding ASCII (Join-Path $work 'policy.txt')
+git -C $work commit -am 'Local revision'
+'Remote revision' | Set-Content -Encoding ASCII (Join-Path $peer 'policy.txt')
+git -C $peer commit -am 'Remote revision'
+git -C $peer push $remote main
+```
+
+5. Click **Fetch → Review incoming → Start merge**. Refresh Changes and confirm the conflict is still visible. Select **Take incoming**. Open **Run & Test**, choose **Python tests**, approve the command and expect one passing test. Return to Changes, select **Commit merge** and confirm. `git -C $work show -s --format=%P HEAD` should print two parent commits.
+6. For the GitHub-only check, use a test repository with a published feature branch and a different base branch. Sign in with `gh auth login` and ensure the running Alter host can find `gh`. Open the feature checkout in Changes, select **Draft pull request**, enter the remote, published feature branch and base, then choose **Review draft**. Verify the destination, changed files and recorded test results. Select **Create draft on GitHub** when you want the draft created in that test repository.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.
