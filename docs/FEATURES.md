@@ -59,6 +59,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Test this commit:** in **Changes → Recent commits**, approve the project's latest recorded foreground test command against a temporary checkout of an exact commit. Results appear beside the commit hash. [Windows verification](EVALUATION.md#verify-test-this-commit-on-windows)
 - **Review push:** choose a configured Git remote and destination branch, then inspect the commits the destination branch would gain and each recorded commit test result. **Push** confirms the reviewed update to that branch. [Windows verification](EVALUATION.md#verify-review-push-on-windows)
 - **Recent pushes:** expand an Alter push in **Changes** to see its destination, time, outcome, reviewed commits, and the commit test results recorded at the time. The history is saved per project and is available after restarting Alter.
+- **Branch sync:** **Changes** compares the current branch with its configured upstream and shows commits ahead or behind. **Fetch** updates that remote-tracking ref and records the time without touching the checkout. [Windows verification](EVALUATION.md#verify-branch-sync-on-windows)
 
 ## Frontier supervision
 

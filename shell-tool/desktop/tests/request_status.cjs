@@ -345,6 +345,43 @@ function testPushHistory() {
   assert.match(log.innerHTML, /data-push-id="older" open>[\s\S]*Pushed[\s\S]*1 commit[\s\S]*short-hash[\s\S]*&lt;Change[\s\S]*passed · 1 test/);
 }
 
+async function testBranchSync() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  function drawGitSync("), code.indexOf("  async function gitLoad("));
+  const controls = new Map();
+  const row = {querySelector(selector) {
+    if (!controls.has(selector)) controls.set(selector, {});
+    return controls.get(selector);
+  }};
+  const calls = [];
+  let complete;
+  const bind = new Function("gitEl", "api", "gitLoad", "say", `
+    let gitRoot = "fixture", gitSync;
+    const project = {root: gitRoot}, gitFetches = new Set();
+    ${source}
+    return {drawGitSync, fetchGit};
+  `);
+  const {drawGitSync, fetchGit} = bind({querySelector: () => row}, (path, body) => {
+    calls.push([path, body]);
+    return new Promise((resolve) => { complete = resolve; });
+  }, () => { calls.push("refresh"); }, () => {});
+  drawGitSync({state: "untracked"});
+  const button = controls.get("[data-git-fetch]");
+  assert.equal(controls.get("[data-git-sync-status]").textContent, "No remote branch tracked");
+  assert.equal(button.hidden, true);
+  assert.equal(calls.length, 0);
+  drawGitSync({state: "tracked", target: "current", upstream: "origin/main", ahead: 1, behind: 2, last_checked: 1798023600});
+  assert.match(controls.get("[data-git-sync-status]").textContent, /origin\/main · 1 ahead · 2 behind/);
+  assert.match(controls.get("[data-git-sync-time]").textContent, /Last fetched in Alter/);
+  const pending = fetchGit();
+  await fetchGit();
+  assert.equal(button.disabled, true);
+  assert.deepEqual(calls, [["/agent/git/fetch", {project: "fixture", target: "current"}]]);
+  complete({ok: true});
+  await pending;
+  assert.equal(calls.at(-1), "refresh");
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
@@ -352,6 +389,7 @@ capsule().then(async () => {
   await testCommitHistory();
   await testPushReview();
   testPushHistory();
-  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, and push history checks passed.");
+  await testBranchSync();
+  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, push history, and branch sync checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

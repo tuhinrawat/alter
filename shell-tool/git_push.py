@@ -53,6 +53,16 @@ def shown_url(address):
     return f"{parts.scheme}://{host}{parts.path}"
 
 
+def remote_address(root, address, action):
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*::", address) or (
+            "://" in address and address.partition("://")[0].lower() not in PROTOCOLS):
+        raise ReviewError(f"This remote uses a transport that {action} does not support.")
+    scp_address = not os.path.splitdrive(address)[0] and re.match(r"^(?:[^@/:]+@)?(?:\[[^\]]+\]|[^/\\:]+):", address)
+    if "://" not in address and not scp_address:
+        return os.path.abspath(os.path.join(root, address))
+    return address
+
+
 def destination(root, git, remote, branch):
     if not isinstance(remote, str) or remote not in checked(git, "remote").splitlines():
         raise ReviewError("Select a configured Git remote.")
@@ -65,13 +75,7 @@ def destination(root, git, remote, branch):
     urls = checked(git, "remote", "get-url", "--push", "--all", "--", remote).splitlines()
     if len(urls) != 1 or not urls[0]:
         raise ReviewError("Choose a remote with a single push destination.", 409)
-    address = urls[0]
-    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*::", address) or (
-            "://" in address and address.partition("://")[0].lower() not in PROTOCOLS):
-        raise ReviewError("This remote uses a transport that Review push does not support.")
-    scp_address = not os.path.splitdrive(address)[0] and re.match(r"^(?:[^@/:]+@)?(?:\[[^\]]+\]|[^/\\:]+):", address)
-    if "://" not in address and not scp_address:
-        address = os.path.abspath(os.path.join(root, address))
+    address = remote_address(root, urls[0], "Review push")
     current = head(git)
     if not current["ref"].startswith("refs/heads/") or not OID.fullmatch(current["head"]):
         raise ReviewError("Check out a local branch with a commit before reviewing a push.", 409)

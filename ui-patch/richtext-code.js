@@ -58,6 +58,10 @@
         <span class="rt-git__acts"><input class="st-input rt-git__newbranch" placeholder="new-branch-name" spellcheck="false">
         <button type="button" class="rt-code__btn" data-git-branch>Create branch</button>
         <button type="button" class="rt-code__btn" data-git-refresh title="Refresh">⟳</button></span></div>
+      <div class="rt-git__sync" hidden>
+        <div role="status"><div data-git-sync-status></div><div class="rt-vfy__detail" data-git-sync-time></div></div>
+        <button type="button" class="rt-code__btn" data-git-fetch hidden title="Check the configured upstream branch">Fetch</button>
+      </div>
       <div class="rt-git__files"></div>
       <pre class="rt-git__diff" hidden></pre>
       <div class="rt-git__commit">
@@ -783,8 +787,9 @@
 
   // ------------------------------------------------------------------ git panel
   const CODE = {"M": "modified", "A": "added", "D": "deleted", "R": "renamed", "?": "new", "U": "conflict"};
-  let gitRoot = null, gitRequest = 0;
+  let gitRoot = null, gitRequest = 0, gitSync = null;
   const gitSelected = new Set();
+  const gitFetches = new Set();
   const reviewButton = gitEl.querySelector("[data-git-review]");
   const gitReviewHint = gitEl.querySelector("[data-git-review-hint]");
   W.addEventListener("strata:project-changed", () => {
@@ -795,6 +800,7 @@
     if (!button || project?.root !== gitRoot) return;
     const {gitFile, gitDiscard: discard, review, name, wtDiff: diff, wtMerge: merge, wtRemove: remove} = button.dataset;
     if (button.hasAttribute("data-git-refresh")) gitLoad();
+    else if (button.hasAttribute("data-git-fetch")) fetchGit();
     else if (button.hasAttribute("data-git-review")) openGitReview(button);
     else if (button.hasAttribute("data-git-push-review")) openPushReview(button);
     else if (button.hasAttribute("data-git-branch")) gitBranch();
@@ -814,6 +820,43 @@
     else gitSelected.delete(path);
     gitReviewHint.hidden = gitSelected.size > 0;
   });
+  function drawGitSync(sync) {
+    gitSync = sync;
+    const row = gitEl.querySelector(".rt-git__sync");
+    row.hidden = !sync;
+    if (!sync) return;
+    const button = row.querySelector("[data-git-fetch]");
+    const pending = gitFetches.has(gitRoot);
+    button.hidden = !sync.target;
+    button.disabled = pending;
+    button.textContent = pending ? "Fetching…" : "Fetch";
+    const messages = {detached: "Check out a branch to see sync status", unborn: "Make a first commit to see sync status",
+      untracked: "No remote branch tracked", waiting: "Fetch to compare with the upstream", unavailable: "Branch comparison unavailable"};
+    let message = messages[sync.state];
+    if (sync.state === "tracked") {
+      if (sync.ahead && sync.behind) message = `${sync.ahead} ahead · ${sync.behind} behind`;
+      else if (sync.ahead) message = `${sync.ahead} ahead`;
+      else if (sync.behind) message = `${sync.behind} behind`;
+      else message = "Up to date";
+    }
+    row.querySelector("[data-git-sync-status]").textContent = sync.upstream ? `${sync.upstream} · ${message}` : message;
+    row.querySelector("[data-git-sync-time]").textContent = sync.last_checked ?
+      `Last fetched in Alter ${new Date(sync.last_checked * 1000).toLocaleString()}` :
+      sync.target && sync.state === "tracked" ? "Based on local tracking data" : "";
+  }
+  async function fetchGit() {
+    const root = project?.root, target = gitSync?.target;
+    if (!root || root !== gitRoot || !target || gitFetches.has(root)) return;
+    gitFetches.add(root);
+    drawGitSync(gitSync);
+    try {
+      await api("/agent/git/fetch", {project: root, target});
+    } catch (e) { say("warn", "Fetch failed", e.message); }
+    finally {
+      gitFetches.delete(root);
+      if (project?.root === root) await gitLoad();
+    }
+  }
   async function gitLoad() {
     if (!project) return;
     const root = project.root, request = ++gitRequest;
@@ -826,6 +869,7 @@
       gitEl.querySelector(".rt-git__diff").hidden = true;
       gitEl.querySelector(".rt-git__log").innerHTML = "";
       gitEl.querySelector(".rt-git__pushlog").innerHTML = "";
+      drawGitSync(null);
     }
     try {
       const d = await api(`/agent/git/status?project=${encodeURIComponent(root)}`);
@@ -834,6 +878,7 @@
       for (const path of gitSelected) if (!available.has(path)) gitSelected.delete(path);
       gitEl.querySelector(".rt-git__branch").textContent = "⎇ " + (d.branch || "?");
       gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
+      drawGitSync(d.sync);
       gitEl.querySelector(".rt-git__files").innerHTML = d.files.map((f) => {
         const k = (f.code.trim()[0] || "?");
         return `<div class="rt-git__file"><input type="checkbox" data-git-select="${E(f.path)}" aria-label="Select ${E(f.path)}"${gitSelected.has(f.path) ? " checked" : ""}>
@@ -850,6 +895,7 @@
       if (project?.root !== root || request !== gitRequest) return;
       reviewButton.disabled = true;
       gitReviewHint.hidden = true;
+      drawGitSync(null);
       gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`;
     }
   }

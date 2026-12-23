@@ -42,10 +42,13 @@ class GitReview(unittest.TestCase):
     def post(self, command, **body):
         return self.agent.handle("POST", f"/agent/git/{command}", {}, {"project": str(self.root), **body})
 
-    def pushes(self):
+    def status(self):
         status, result = self.agent.handle("GET", "/agent/git/status", {"project": [str(self.root)]}, {})
         self.assertEqual(status, 200, result)
-        return result["pushes"]
+        return result
+
+    def pushes(self):
+        return self.status()["pushes"]
 
     def preview(self, files):
         status, result = self.post("commit-review", files=files)
@@ -300,6 +303,64 @@ push_history.record(sys.argv[2], {"remote": "origin", "branch": "main"}, [], lam
         self.assertEqual(result.returncode, 17, result.stderr)
         receipt, = self.pushes()
         self.assertEqual((receipt["status"], receipt["remote"], receipt["branch"]), ("unknown", "origin", "main"))
+
+    def test_sync_compares_cached_upstream_until_explicit_fetch(self):
+        self.assertEqual(self.status()["sync"], {"state": "unborn"})
+        self.git("switch", "-C", "local")
+        self.write("policy.json", "Baseline")
+        self.git("add", "policy.json")
+        self.git("commit", "-qm", "Baseline")
+        self.assertEqual(self.status()["sync"], {"state": "untracked"})
+
+        remote = self.root.parent / "sync remote.git"
+        peer = self.root.parent / "peer"
+        self.git("init", "--bare", str(remote))
+        self.git("remote", "add", "fixture", str(remote))
+        self.git("push", "-u", "fixture", "HEAD:published")
+        self.git("clone", "--branch", "published", str(remote), str(peer))
+        synced = self.status()["sync"]
+        self.assertEqual((synced["ahead"], synced["behind"], synced["upstream"], synced["last_checked"]),
+                         (0, 0, "fixture/published", None))
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 403)
+        self.agent.remember(str(self.root))
+        self.git("update-ref", "-d", "refs/remotes/fixture/published")
+        self.assertEqual(self.status()["sync"]["state"], "waiting")
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 200)
+        self.git("switch", "-c", "ahead", "--track", "fixture/published")
+        self.git("commit", "--allow-empty", "-qm", "Ahead of remote")
+        ahead = self.status()["sync"]
+        self.assertEqual((ahead["ahead"], ahead["behind"]), (1, 0))
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 409)
+        self.git("switch", "local")
+
+        self.git("-C", str(peer), "-c", "user.name=Peer", "-c", "user.email=peer@example.test", "-c", "commit.gpgSign=false",
+                 "commit", "--allow-empty", "-qm", "Remote change")
+        self.git("-C", str(peer), "tag", "peer-tag")
+        self.git("-C", str(peer), "push", "origin", "HEAD:published", "HEAD:other", "peer-tag")
+        self.assertEqual(self.status()["sync"]["behind"], 0)
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 200)
+        behind = self.status()["sync"]
+        self.assertEqual((behind["ahead"], behind["behind"]), (0, 1))
+        self.assertGreater(behind["last_checked"], 0)
+        self.assertEqual(self.git("for-each-ref", "refs/tags", "refs/remotes/fixture/other"), "")
+
+        self.git("commit", "--allow-empty", "-qm", "Local change")
+        self.write("policy.json", "Staged edit")
+        self.git("add", "policy.json")
+        self.write("policy.json", "Unstaged edit")
+        before = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("show", ":policy.json")
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 200)
+        diverged = self.status()["sync"]
+        self.assertEqual((diverged["ahead"], diverged["behind"]), (1, 1))
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("show", ":policy.json")), before)
+        self.assertEqual((self.root / "policy.json").read_text().strip(), "Unstaged edit")
+
+        self.git("-C", str(peer), "push", "origin", ":published")
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 409)
+        self.assertEqual(self.status()["sync"], diverged)
+        self.git("switch", "--detach")
+        self.assertEqual(self.status()["sync"], {"state": "detached"})
+        self.assertEqual(self.post("fetch", target=synced["target"])[0], 409)
 
     @unittest.skipIf(sys.platform == "win32", "uses an executable shell hook")
     def test_rejected_hook_does_not_mutate_the_real_index(self):

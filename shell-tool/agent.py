@@ -35,6 +35,7 @@ import metrics as usage                # the Analytics records; not metrics(), C
 import project_commands
 import git_review
 import git_push
+import git_sync
 import push_history
 import task_state
 import tool_observations as observations
@@ -2055,7 +2056,7 @@ def git_api(method, path, one, body):
     root = os.path.realpath(project)
     if not os.path.exists(os.path.join(root, ".git")):
         return 400, {"error": "this project is not a git repository"}
-    if path in ("/agent/git/push-targets", "/agent/git/push-review", "/agent/git/push") and (
+    if path in ("/agent/git/push-targets", "/agent/git/push-review", "/agent/git/push", "/agent/git/fetch") and (
             not os.path.isabs(project) or not any(os.path.normcase(row["root"]) == os.path.normcase(root) for row in recent())):
         return 403, {"error": "Open this Git folder as a Code project first."}
     run_git = lambda *args, **kwargs: git(root, *args, **kwargs)
@@ -2073,8 +2074,9 @@ def git_api(method, path, one, body):
             commits.append({"hash": commit, "short": short_hash, "subject": subject,
                             "test": recorded_commit_test(records, commit)})
         _, branches = git(root, "branch", "--format=%(refname:short)")
+        project_dir = pdir(root)
         return 200, {"branch": branch, "files": files[:500], "branches": branches.split(), "commits": commits,
-                     "pushes": push_history.recent(pdir(root)),
+                     "pushes": push_history.recent(project_dir), "sync": git_sync.status(root, run_git, project_dir),
                      "test_recipe": {"id": recipe["id"], "command": recipe["args"]["command"]} if recipe else None}
     if path == "/agent/git/diff":
         f = one("path")
@@ -2094,6 +2096,12 @@ def git_api(method, path, one, body):
             return getattr(error, "status", 400), {"error": str(error)}
     if method != "POST":
         return 404, {"error": "not found"}
+    if path == "/agent/git/fetch":
+        try:
+            git_sync.fetch(root, run_git, pdir(root), body.get("target"))
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
+        return 200, {"ok": True}
     if path == "/agent/git/push-review":
         try:
             review = git_push.preview(root, run_git, body.get("remote"), body.get("branch"))

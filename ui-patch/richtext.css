@@ -403,6 +403,9 @@
 .rt-git__acts { display: flex; gap: 6px; align-items: center; }
 .rt-git__acts input, .rt-git__commit input { height: 30px; font-size: var(--st-fs-xs); }
 .rt-git__acts input { width: 160px; font-family: var(--st-font-mono); }
+.rt-git__sync { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--st-fs-sm); }
+.rt-git__sync[hidden] { display: none; }
+.rt-git__sync [role="status"] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .rt-git__files { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
 .rt-git__file { display: flex; gap: 8px; align-items: center; font-size: var(--st-fs-sm); }
 .rt-git__code { flex: none; width: 70px; font: 600 10px var(--st-font); text-transform: uppercase; letter-spacing: .04em; color: var(--st-ink-muted); }

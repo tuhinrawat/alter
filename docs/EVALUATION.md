@@ -414,6 +414,38 @@ git -C $pushRemote rev-parse refs/heads/main
 
 The review reads the destination directly. A move of the local branch, a change to the push URL, or a destination branch that advanced after review requires a new review. If the remote branch includes work absent locally, fetch and reconcile it in Git first.
 
+## Verify branch sync on Windows
+
+Deploy the updated UI and terminal host, then paste this into PowerShell to create a disposable project and remote.
+
+```powershell
+$syncProject = Join-Path $env:TEMP ('alter-sync-' + [guid]::NewGuid().ToString('N'))
+$syncPeer = "$syncProject-peer"
+$syncRemote = "$syncProject.git"
+git init -b main $syncPeer
+git -C $syncPeer -c 'user.name=Alter Test' -c 'user.email=alter@example.test' -c commit.gpgSign=false commit --allow-empty -m 'Baseline'
+git init --bare $syncRemote
+git -C $syncPeer push $syncRemote main
+git clone --branch main $syncRemote $syncProject
+$syncProject
+```
+
+1. Open the printed folder in **Code → Changes**. Expect **origin/main · Up to date**.
+2. Advance the remote from the other checkout. Add an uncommitted file to the Alter project and save its current commit hash for comparison.
+
+```powershell
+git -C $syncPeer -c 'user.name=Alter Test' -c 'user.email=alter@example.test' -c commit.gpgSign=false commit --allow-empty -m 'Remote advance'
+git -C $syncPeer push $syncRemote main
+'Keep this project edit' | Set-Content -Encoding ASCII (Join-Path $syncProject 'notes.txt')
+$beforeFetch = git -C $syncProject rev-parse HEAD
+```
+
+3. Click **Fetch** in Changes. Expect **origin/main · 1 behind**, a **Last fetched in Alter** time, and `notes.txt` still in Changes. Refresh Alter and verify the timestamp persists. The following command should return `True`.
+
+```powershell
+(git -C $syncProject rev-parse HEAD) -eq $beforeFetch
+```
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.
