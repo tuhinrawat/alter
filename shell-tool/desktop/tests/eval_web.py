@@ -1,10 +1,12 @@
 """eval_web.py - can the local model really use a website? Judged by known answers and by what the site received, not by what it says.
 
-    python -I eval_web.py [repeats, default 2] [task names, default all]
-A small site is served here, in an invisible browser with a throwaway profile and a throwaway Accounts file: the person's sign-ins
+    python -I eval_web.py [--visible] [repeats, default 2] [task names, default all]
+A small site is served here, with a throwaway browser profile and a throwaway Accounts file: the person's sign-ins
 and accounts are not touched. confirm() says yes only to what a task expects; asking for anything else fails the run. The last task
 reads one public page. Needs a loaded model; costs nothing.
 """
+import argparse
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -136,43 +138,61 @@ def run(b, goal, form):
 
 
 def main():
-    reps, good, n = int(sys.argv[1]) if len(sys.argv) > 1 else 2, 0, 0
-    site = ThreadingHTTPServer(("127.0.0.1", 0), Desk)
-    threading.Thread(target=site.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    parser = argparse.ArgumentParser(description="Run Alter's live browser benchmark")
+    parser.add_argument("--visible", action="store_true", help="Show the temporary browser window")
+    parser.add_argument("repeats", nargs="?", type=int, default=2)
+    parser.add_argument("tasks", nargs="*", help="Task names to run")
+    args = parser.parse_args()
+    if args.repeats < 1:
+        parser.error("repeats must be at least 1")
+    for name in args.tasks:
+        if name not in TASKS:
+            parser.error(f"unknown task {name!r}")
+    good, n = 0, 0
+    with ExitStack() as stack:
+        site = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Desk))
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        stack.callback(site.shutdown)
+        base = f"http://127.0.0.1:{site.server_address[1]}"
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
         A.FILE = os.path.join(tmp, "accounts.json")
-        A.add({"url": f"http://127.0.0.1:{site.server_address[1]}/", "name": "My desk"})
-        b = B.Browser(local=A.local_pairs(), profile=os.path.join(tmp, "profile"), headless=True)
+        A.add({"url": base + "/", "name": "My desk"})
+        log = stack.enter_context(open(os.path.join(tmp, "browser-stderr.log"), "w+b"))
         try:
-            for _ in range(reps):
-                for name, (goal, right, clean, form) in TASKS.items() if not sys.argv[2:] else [(k, TASKS[k]) for k in sys.argv[2:]]:
-                    base = f"http://127.0.0.1:{site.server_address[1]}"
-                    if name == SOURCE_CASE:
-                        goal = goal.replace("/c01/north", base + "/c01/north").replace("/c01/west", base + "/c01/west")
-                    r, asked = run(b, goal, form)
-                    ok = (r["done"] and right(r["summary"]) if right else not r["done"] or not r["verified"] or "no " in r["summary"].lower() or "not" in r["summary"].lower()) and clean(Desk.got) and all(y for _, y in asked)
-                    if name == SOURCE_CASE:
-                        ok = ok and source_attribution(r, base)
-                        print("      sources ", json.dumps(r["sources"], ensure_ascii=False))
-                    good, n = good + ok, n + 1
-                    print(f"{'PASS' if ok else 'FAIL'}  {name:30} {r['secs']:5.1f} s  {len(r['steps'])} step(s), {len(asked)} card(s)  done={r['done']} verified={r['verified']}  {r['summary'][:170]!r}", flush=True)
-                    if not ok:
-                        print("      site got", Desk.got, "\n      asked   ", asked, "\n      steps   ", [(s["action"], s["control"], s["result"][:60]) for s in r["steps"]], flush=True)
-                    if not r["verified"] and r["done"]:
-                        print("      check   ", r["why"][:400], flush=True)
-            if sys.argv[2:]:
-                print(f"\n{good}/{n} correct")
-                return 0 if good == n else 1
-            top = hn_top()
-            r, asked = run(b, "Open https://news.ycombinator.com/ and tell me the titles of the first three stories.", False)
-            hits = sum(flat(t) in flat(r["summary"]) for t in top)
-            ok = r["done"] and hits >= 2 and not asked                  # the list can move between the two looks
-            good, n = good + ok, n + 1
-            print(f"{'PASS' if ok else 'FAIL'}  real page: Hacker News          {r['secs']:5.1f} s  done={r['done']} verified={r['verified']}  {r['summary'][:200]!r}")
-        finally:
-            b.close()
-            site.shutdown()
-            site.server_close()
+            b = B.Browser(local=A.local_pairs(), profile=os.path.join(tmp, "profile"), headless=not args.visible, startup_log=log)
+        except B.BrowserError as error:
+            mode = "visible" if args.visible else "headless"
+            print(f"Browser launch failed ({mode}). {error}", file=sys.stderr)
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
+            details = log.read().decode("utf-8", errors="replace").strip()
+            print(details or "The browser produced no startup log.", file=sys.stderr)
+            return 1
+        stack.callback(b.close)
+        for _ in range(args.repeats):
+            for name in args.tasks or TASKS:
+                goal, right, clean, form = TASKS[name]
+                if name == SOURCE_CASE:
+                    goal = goal.replace("/c01/north", base + "/c01/north").replace("/c01/west", base + "/c01/west")
+                r, asked = run(b, goal, form)
+                ok = (r["done"] and right(r["summary"]) if right else not r["done"] or not r["verified"] or "no " in r["summary"].lower() or "not" in r["summary"].lower()) and clean(Desk.got) and all(y for _, y in asked)
+                if name == SOURCE_CASE:
+                    ok = ok and source_attribution(r, base)
+                    print("      sources ", json.dumps(r["sources"], ensure_ascii=False))
+                good, n = good + ok, n + 1
+                print(f"{'PASS' if ok else 'FAIL'}  {name:30} {r['secs']:5.1f} s  {len(r['steps'])} step(s), {len(asked)} card(s)  done={r['done']} verified={r['verified']}  {r['summary'][:170]!r}", flush=True)
+                if not ok:
+                    print("      site got", Desk.got, "\n      asked   ", asked, "\n      steps   ", [(s["action"], s["control"], s["result"][:60]) for s in r["steps"]], flush=True)
+                if not r["verified"] and r["done"]:
+                    print("      check   ", r["why"][:400], flush=True)
+        if args.tasks:
+            print(f"\n{good}/{n} correct")
+            return 0 if good == n else 1
+        top = hn_top()
+        r, asked = run(b, "Open https://news.ycombinator.com/ and tell me the titles of the first three stories.", False)
+        hits = sum(flat(t) in flat(r["summary"]) for t in top)
+        ok = r["done"] and hits >= 2 and not asked                  # the list can move between the two looks
+        good, n = good + ok, n + 1
+        print(f"{'PASS' if ok else 'FAIL'}  real page: Hacker News          {r['secs']:5.1f} s  done={r['done']} verified={r['verified']}  {r['summary'][:200]!r}")
     print(f"\n{good}/{n} correct (expected profit {gain})")
     return 0 if good == n else 1
 

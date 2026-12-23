@@ -157,6 +157,12 @@ python -I -B .\shell-tool\desktop\tests\eval_web.py 1 'browser source attributio
 
 The live benchmark opens two loopback pages with the same title in a temporary browser profile. It checks the structured result for **12** from `/c01/north` and **18** from `/c01/west`, with a supporting quote for each value. The expected terminal result is `PASS` and `1/1 correct`. The regression fixture separately covers an unread source and a navigation that changes during a read.
 
+If the browser fails to launch, the benchmark prints the startup stage, the browser exit code when available, and the end of its startup log. Retry the same case with a visible window and a new temporary profile.
+
+```powershell
+python -I -B .\shell-tool\desktop\tests\eval_web.py --visible 1 'browser source attribution'
+```
+
 ### See the result in Alter
 
 In a separate PowerShell window, run the following. Keep the server window open during the check.

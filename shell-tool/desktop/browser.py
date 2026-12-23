@@ -128,36 +128,55 @@ def ask_to_close(p):
 
 
 class Browser:
-    def __init__(self, local=(), profile=None, headless=False, minimized=False):
+    def __init__(self, local=(), profile=None, headless=False, minimized=False, startup_log=None):
         self.local, self.ids, self.waiting, self.lock = tuple(local), itertools.count(1), {}, threading.Lock()
         self.session = self.target = None
         self.refs, self.snap, self.refused, self.dialog = {}, 0, "", ""
-        r1, w1 = os.pipe()                                         # Alter -> browser
-        r2, w2 = os.pipe()                                         # browser -> Alter
-        theirs = [msvcrt.get_osfhandle(r1), msvcrt.get_osfhandle(w2)]
-        for h in theirs:
-            os.set_handle_inheritable(h, True)
-        si = subprocess.STARTUPINFO(lpAttributeList={"handle_list": theirs})
         args = common_args()
         if profile:
             args[1] = f"--user-data-dir={profile}"
-        self.p = subprocess.Popen([*args, "--remote-debugging-pipe", f"--remote-debugging-io-pipes={theirs[0]},{theirs[1]}",
-                                   *(["--headless=new"] if headless else []), "--no-startup-window" if minimized else "about:blank", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"], startupinfo=si, close_fds=True)
-        os.close(r1)
-        os.close(w2)
+        if startup_log is not None:
+            args.append("--enable-logging=stderr")
+        r1, w1 = os.pipe()                                         # Alter -> browser
+        r2, w2 = os.pipe()                                         # browser -> Alter
+        executable = os.path.basename(args[0])
+        try:
+            theirs = [msvcrt.get_osfhandle(r1), msvcrt.get_osfhandle(w2)]
+            for h in theirs:
+                os.set_handle_inheritable(h, True)
+            si = subprocess.STARTUPINFO(lpAttributeList={"handle_list": theirs})
+            self.p = subprocess.Popen([*args, "--remote-debugging-pipe", f"--remote-debugging-io-pipes={theirs[0]},{theirs[1]}",
+                                       *(["--headless=new"] if headless else []), "--no-startup-window" if minimized else "about:blank", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"], startupinfo=si, close_fds=True, stderr=startup_log)
+        except OSError as error:
+            os.close(w1)
+            os.close(r2)
+            raise BrowserError("start", f"Could not launch {executable}: {error}") from error
+        finally:
+            os.close(r1)
+            os.close(w2)
         self.out, self.inp = os.fdopen(w1, "wb", 0), os.fdopen(r2, "rb", 0)
         self.todo = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._handle, daemon=True).start()
+        stage = "DevTools handshake"
         try:
             self.call("Browser.getVersion", timeout=30)
+            stage = "tab setup"
             self.call("Browser.setDownloadBehavior", behavior="deny")
             # minimized: no window at the start, then one that is already minimized, so it never comes to the front
             self._attach(self.call("Target.createTarget", url="about:blank", **({"newWindow": True, "background": True, "windowState": "minimized"} if minimized else {}))["targetId"])
             self.tidy()
-        except BrowserError:
+        except BrowserError as error:
+            exit_code = self.p.poll()
+            if exit_code is None and error.code == "closed":
+                try:
+                    exit_code = self.p.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
             self.close()
-            raise BrowserError("start", "Alter's browser did not start; if its sign-in window is open, close that first")
+            process = f" (exit code {exit_code})" if exit_code is not None else ""
+            hint = " If Alter's sign-in window is open, close it first." if not profile else ""
+            raise BrowserError("start", f"{executable} failed during {stage}{process}: {error}.{hint}") from error
 
     # ---------------------------------------------------------------- the pipe
     def _read(self):
@@ -539,12 +558,13 @@ class Browser:
                 self.page("Page.navigate", 5, url="about:blank")    # what is open now is what the next start brings back
         except BrowserError:
             pass
-        try:
-            self.call("Browser.close", timeout=5)                   # the proper way out: the sign-ins are written to disk
-            self.p.wait(10)
-        except (BrowserError, subprocess.TimeoutExpired):
-            self.p.kill()
-            self.p.wait(10)
+        if self.p.poll() is None:
+            try:
+                self.call("Browser.close", timeout=5)               # the proper way out: the sign-ins are written to disk
+                self.p.wait(10)
+            except (BrowserError, subprocess.TimeoutExpired):
+                self.p.kill()
+                self.p.wait(10)
         for f in (self.out, self.inp):
             try:
                 f.close()
