@@ -34,6 +34,7 @@ import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
 import project_commands
 import git_review
+import git_push
 import task_state
 import tool_observations as observations
 import verification
@@ -84,7 +85,8 @@ def terminal(root):
 # ---------------------------------------------------------------- recent projects
 def recent():
     try:
-        return json.load(open(os.path.join(DATA, "recent.json"), encoding="utf-8"))
+        with open(os.path.join(DATA, "recent.json"), encoding="utf-8") as file:
+            return json.load(file)
     except (OSError, ValueError):
         return []
 
@@ -2020,10 +2022,16 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
 
 
 # ---------------------------------------------------------------- git (the page's Git panel; the person clicks every action)
-def git(root, *args, timeout=60, index=None, binary=False):
+def git(root, *args, timeout=60, index=None, binary=False, config=None):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
+    if config:
+        offset = int(env.get("GIT_CONFIG_COUNT") or "0")
+        env["GIT_CONFIG_COUNT"] = str(offset + len(config))
+        for i, (key, value) in enumerate(config.items(), offset):
+            env[f"GIT_CONFIG_KEY_{i}"] = key
+            env[f"GIT_CONFIG_VALUE_{i}"] = value
     encoding = {} if binary else {"encoding": "utf-8", "errors": "replace"}
     p = subprocess.run(["git", "-C", root, *args], capture_output=True,
                        timeout=timeout, creationflags=H.NO_WINDOW, env=env, **encoding)
@@ -2032,10 +2040,23 @@ def git(root, *args, timeout=60, index=None, binary=False):
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
+def recorded_commit_test(records, commit):
+    attempt = max((r["commits"][commit] for r in records if commit in r["commits"]),
+                  key=lambda entry: entry["time"], default=None)
+    result = verification.commit_test_result(attempt) if attempt else None
+    if result and result.get("transcript") and not H.transcript.available(result["transcript"]):
+        result.pop("transcript")
+    return result
+
+
 def git_api(method, path, one, body):
-    root = os.path.realpath(str(body.get("project") or one("project") or ""))
+    project = str(body.get("project") or one("project") or "")
+    root = os.path.realpath(project)
     if not os.path.exists(os.path.join(root, ".git")):
         return 400, {"error": "this project is not a git repository"}
+    if path in ("/agent/git/push-targets", "/agent/git/push-review", "/agent/git/push") and (
+            not os.path.isabs(project) or not any(os.path.normcase(row["root"]) == os.path.normcase(root) for row in recent())):
+        return 403, {"error": "Open this Git folder as a Code project first."}
     run_git = lambda *args, **kwargs: git(root, *args, **kwargs)
     if path == "/agent/git/status":
         try:
@@ -2048,12 +2069,8 @@ def git_api(method, path, one, body):
         recipe = latest_test_recipe(records)
         commits = []
         for commit, short_hash, subject in zip(history[::3], history[1::3], history[2::3]):
-            attempt = max((r["commits"][commit] for r in records if commit in r["commits"]),
-                          key=lambda entry: entry["time"], default=None)
-            result = verification.commit_test_result(attempt) if attempt else None
-            if result and result.get("transcript") and not H.transcript.available(result["transcript"]):
-                result.pop("transcript")
-            commits.append({"hash": commit, "short": short_hash, "subject": subject, "test": result})
+            commits.append({"hash": commit, "short": short_hash, "subject": subject,
+                            "test": recorded_commit_test(records, commit)})
         _, branches = git(root, "branch", "--format=%(refname:short)")
         return 200, {"branch": branch, "files": files[:500], "branches": branches.split(), "commits": commits,
                      "test_recipe": {"id": recipe["id"], "command": recipe["args"]["command"]} if recipe else None}
@@ -2068,8 +2085,29 @@ def git_api(method, path, one, body):
             except (T.ToolError, OSError) as e:
                 out = f"(cannot show: {e})"
         return 200, {"diff": out[:200000]}
+    if path == "/agent/git/push-targets" and method == "GET":
+        try:
+            return 200, git_push.targets(run_git)
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
     if method != "POST":
         return 404, {"error": "not found"}
+    if path == "/agent/git/push-review":
+        try:
+            review = git_push.preview(root, run_git, body.get("remote"), body.get("branch"))
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
+        records = project_test_records(root)
+        for commit in review["commits"]:
+            commit["test"] = recorded_commit_test(records, commit["hash"])
+        return 200, review
+    if path == "/agent/git/push":
+        try:
+            result = git_push.push(root, run_git, body.get("review"))
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
+        H.log(f"pushed {result['head']} from {root} to {result['remote']}/{result['branch']}")
+        return 200, result
     if path == "/agent/git/commit-review":
         files = body.get("files")
         latest = latest_project_test(root) if isinstance(files, list) else None

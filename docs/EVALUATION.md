@@ -391,6 +391,27 @@ $commitProject
 
 Alter runs the recorded command in a fresh terminal from the temporary checkout. The checkout contains the selected commit's files. Project environments or dependencies stored outside those committed files can affect whether the command runs successfully.
 
+## Verify Review push on Windows
+
+Deploy the updated UI and terminal host and confirm **Update verified**. Use a disposable project that already contains a local commit, such as the `$commitProject` fixture from [Test this commit](#verify-test-this-commit-on-windows). Create a local bare repository as the destination.
+
+```powershell
+$pushRemote = Join-Path $env:TEMP ('alter-push-remote-' + [guid]::NewGuid().ToString('N') + '.git')
+git init --bare $pushRemote
+git -C $commitProject remote add review-test $pushRemote
+```
+
+1. Open that project in **Code → Changes** and click **Review push**. Select **review-test**, enter `main` as the destination branch, and click **Review commits**.
+2. Check that the displayed destination is the local path printed by `$pushRemote`. The list shows each outgoing commit and its recorded commit test status. Before confirming, `git -C $pushRemote for-each-ref` should print an empty list.
+3. Click **Push** in the review. These commands should print the same full commit hash.
+
+```powershell
+git -C $commitProject rev-parse HEAD
+git -C $pushRemote rev-parse refs/heads/main
+```
+
+The review reads the destination directly. A move of the local branch, a change to the push URL, or a destination branch that advanced after review requires a new review. If the remote branch includes work absent locally, fetch and reconcile it in Git first.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

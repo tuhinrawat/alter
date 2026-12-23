@@ -62,6 +62,7 @@
       <pre class="rt-git__diff" hidden></pre>
       <div class="rt-git__commit">
         <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
+        <button type="button" class="rt-code__btn" data-git-push-review>Review push</button>
         <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
         <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
       <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
@@ -102,6 +103,7 @@
     mode = m; ls.set("mode", m);
     if (m !== "code" && runDialog.open) runDialog.close();
     if (m !== "code" && gitReviewDialog.open) gitReviewDialog.close();
+    if (m !== "code" && gitPushDialog.open) gitPushDialog.close();
     if (changed) setTimeout(() => W.dispatchEvent(new Event("strata:mode")), 0);
     for (const b of sw.children) b.setAttribute("aria-checked", String(b.dataset.mode === m));
     chat.hidden = m === "code";
@@ -134,6 +136,7 @@
       const changed = project?.root !== next.root;
       project = next;
       if (changed && gitReviewDialog.open) gitReviewDialog.close();
+      if (changed && gitPushDialog.open) gitPushDialog.close();
       if (changed) W.dispatchEvent(new Event("strata:project-changed"));
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
@@ -792,6 +795,7 @@
     const {gitFile, gitDiscard: discard, review, name, wtDiff: diff, wtMerge: merge, wtRemove: remove} = button.dataset;
     if (button.hasAttribute("data-git-refresh")) gitLoad();
     else if (button.hasAttribute("data-git-review")) openGitReview(button);
+    else if (button.hasAttribute("data-git-push-review")) openPushReview(button);
     else if (button.hasAttribute("data-git-branch")) gitBranch();
     else if (button.hasAttribute("data-git-test-commit")) testCommit(button);
     else if (button.dataset.codeTranscript) W.StrataTerminal?.download(button.dataset.codeTranscript);
@@ -1056,6 +1060,112 @@
       gitReviewRerun.disabled = !target.test?.can_run;
     }
   });
+  const gitPushDialog = document.createElement("dialog");
+  gitPushDialog.className = "rt-pick rt-git-review";
+  gitPushDialog.setAttribute("aria-labelledby", "rt-git-push-title");
+  gitPushDialog.innerHTML = `<div class="rt-pick__inner">
+    <div class="rt-pick__head"><b id="rt-git-push-title">Review push</b>
+      <button type="button" class="rt-code__btn" data-push-close aria-label="Close">✕</button></div>
+    <div data-push-source class="rt-vfy__detail"></div>
+    <label>Remote <select class="st-input" data-push-remote></select></label>
+    <label>Destination branch <input class="st-input" data-push-branch spellcheck="false"></label>
+    <div data-push-destination hidden></div>
+    <ul class="rt-git-review__files" data-push-commits aria-label="Outgoing commits" hidden></ul>
+    <div data-push-status role="status"></div>
+    <div class="rt-git-review__actions">
+      <button type="button" class="rt-code__btn" data-push-preview>Review commits</button>
+      <button type="button" class="st-btn st-btn--primary" data-push-confirm hidden>Push</button>
+    </div>
+  </div>`;
+  document.body.append(gitPushDialog);
+  const pushRemote = gitPushDialog.querySelector("[data-push-remote]");
+  const pushBranch = gitPushDialog.querySelector("[data-push-branch]");
+  const pushStatus = gitPushDialog.querySelector("[data-push-status]");
+  const pushDestination = gitPushDialog.querySelector("[data-push-destination]");
+  const pushCommits = gitPushDialog.querySelector("[data-push-commits]");
+  const pushConfirm = gitPushDialog.querySelector("[data-push-confirm]");
+  const pushPreview = gitPushDialog.querySelector("[data-push-preview]");
+  let pushProject = null, pushTargets = null, pushReview = null, pushPending = false;
+
+  function clearPushReview() {
+    pushReview = null;
+    pushStatus.textContent = "";
+    pushDestination.hidden = true;
+    pushCommits.hidden = true;
+    pushConfirm.hidden = true;
+  }
+
+  async function openPushReview(button) {
+    if (pushPending || gitPushDialog.open || project?.root !== gitRoot) return;
+    const root = gitRoot;
+    button.disabled = true;
+    try {
+      const data = await api(`/agent/git/push-targets?project=${encodeURIComponent(root)}`);
+      if (project?.root !== root || gitPushDialog.open) return;
+      pushProject = root;
+      pushTargets = data;
+      pushRemote.replaceChildren(...data.remotes.map((remote) => new Option(remote, remote)));
+      pushRemote.value = data.remote;
+      pushBranch.value = data.branch;
+      gitPushDialog.querySelector("[data-push-source]").textContent = `Local branch · ${data.local_branch}`;
+      clearPushReview();
+      gitPushDialog.showModal();
+    } catch (e) { say("warn", "Could not open push review", e.message); }
+    finally { button.disabled = false; }
+  }
+
+  function setPushPending(pending) {
+    pushPending = pending;
+    for (const control of [pushRemote, pushBranch, pushPreview, pushConfirm]) control.disabled = pending;
+  }
+
+  pushRemote.addEventListener("change", () => {
+    pushBranch.value = pushRemote.value === pushTargets.remote ? pushTargets.branch : pushTargets.local_branch;
+    clearPushReview();
+  });
+  pushBranch.addEventListener("input", clearPushReview);
+  gitPushDialog.querySelector("[data-push-close]").addEventListener("click", () => gitPushDialog.close());
+  pushPreview.addEventListener("click", async () => {
+    if (pushPending || !gitPushDialog.open || project?.root !== pushProject) return;
+    const root = pushProject, remote = pushRemote.value, branch = pushBranch.value.trim();
+    if (!branch) { pushBranch.focus(); return; }
+    clearPushReview();
+    setPushPending(true);
+    pushStatus.textContent = "Checking the remote branch…";
+    try {
+      const data = await api("/agent/git/push-review", {project: root, remote, branch});
+      if (project?.root !== root || !gitPushDialog.open) return;
+      if (data.local_branch !== pushTargets.local_branch) throw new Error("The local branch changed. Reopen Review push.");
+      pushReview = data;
+      gitPushDialog.querySelector("[data-push-source]").textContent = `Local branch · ${data.local_branch} · ${data.head.slice(0, 10)}`;
+      pushDestination.textContent = `${data.url} · ${data.branch}${data.tip ? "" : " · New remote branch"}`;
+      pushDestination.hidden = false;
+      pushCommits.innerHTML = data.commits.map((commit) => `<li><code title="${E(commit.hash)}">${E(commit.short)}</code>
+        ${E(commit.subject)} ${commit.test ? (commit.test.status === "waiting" || commit.test.status === "running" ?
+          "Commit test pending" : checkBadge(commit.test.status)) : '<span>No recorded commit test</span>'}</li>`).join("");
+      pushCommits.hidden = !data.commits.length;
+      pushConfirm.hidden = !data.commits.length;
+      pushConfirm.textContent = `Push ${data.commits.length} ${data.commits.length === 1 ? "commit" : "commits"}`;
+      pushStatus.textContent = data.commits.length ? "" : "This branch is up to date.";
+    } catch (e) { pushStatus.textContent = e.message; }
+    finally { setPushPending(false); }
+  });
+  pushConfirm.addEventListener("click", async () => {
+    if (pushPending || pushConfirm.hidden || !gitPushDialog.open || !pushReview?.commits.length || project?.root !== pushProject) return;
+    const root = pushProject, {remote, branch, tip, token} = pushReview;
+    setPushPending(true);
+    pushStatus.textContent = "Pushing the reviewed commits…";
+    try {
+      const result = await api("/agent/git/push", {project: root, review: {remote, branch, tip, token}});
+      gitPushDialog.close();
+      say("success", "Push complete", `${result.head.slice(0, 10)} · ${result.remote}/${result.branch}`);
+      if (project?.root === root) gitLoad();
+    } catch (e) {
+      clearPushReview();
+      pushStatus.textContent = e.message;
+    } finally { setPushPending(false); }
+  });
+
   async function gitBranch() {
     const name = gitEl.querySelector(".rt-git__newbranch").value.trim();
     if (!name) return;

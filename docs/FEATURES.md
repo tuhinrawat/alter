@@ -57,6 +57,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Interrupted Code tasks.** After a terminal host restart, an interrupted request shows its last recorded edit and any actions with an unknown outcome. **Resume task** asks Qwen to inspect the current project and continue the original request. Shell commands proposed during recovery each require approval. [Windows verification](EVALUATION.md#verify-interrupted-code-task-recovery-on-windows)
 - **Changes panel:** inspect Git status and diffs, create a branch, and select files for **Review and commit**. The review shows the selected diff and whether those working files match a recorded passing test. **Commit selected files** records the reviewed Git tree. [Windows verification](EVALUATION.md#verify-review-and-commit-on-windows)
 - **Test this commit:** in **Changes → Recent commits**, approve the project's latest recorded foreground test command against a temporary checkout of an exact commit. Results appear beside the commit hash. [Windows verification](EVALUATION.md#verify-test-this-commit-on-windows)
+- **Review push:** choose a configured Git remote and destination branch, then inspect the commits the destination branch would gain and each recorded commit test result. **Push** confirms the reviewed update to that branch. [Windows verification](EVALUATION.md#verify-review-push-on-windows)
 
 ## Frontier supervision
 

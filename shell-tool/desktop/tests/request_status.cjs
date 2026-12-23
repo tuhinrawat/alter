@@ -219,7 +219,7 @@ async function testOpenVerificationInOwningSession() {
 
 async function testCommitReview() {
   const code = asset("richtext-code.js");
-  const source = code.slice(code.indexOf("  const gitReviewDialog"), code.indexOf("  async function gitBranch("));
+  const source = code.slice(code.indexOf("  const gitReviewDialog"), code.indexOf("  const gitPushDialog"));
   const controls = new Map();
   const dialog = {open: false, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
     querySelector(selector) {
@@ -289,11 +289,53 @@ async function testCommitHistory() {
     commit: hash, test: "recorded-test"}]]);
 }
 
+async function testPushReview() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  const gitPushDialog"), code.indexOf("  async function gitBranch("));
+  const controls = new Map();
+  const dialog = {open: false, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
+    querySelector(selector) {
+      if (!controls.has(selector)) controls.set(selector, {value: "", replaceChildren() {},
+        addEventListener(type, action) { this[type] = action; }});
+      return controls.get(selector);
+    }};
+  const calls = [];
+  const bind = new Function("document", "api", "E", "checkBadge", "say", "gitLoad", "Option", `
+    const project = {root: "fixture"}, gitRoot = "fixture";
+    ${source}
+    return openPushReview;
+  `);
+  const open = bind({createElement: () => dialog, body: {append() {}}}, async (path, body) => {
+    calls.push([path, body]);
+    if (path.includes("push-targets")) return {remotes: ["origin"], remote: "origin", branch: "main", local_branch: "main"};
+    if (path.endsWith("-review")) return {url: "local-remote.git", remote: body.remote, branch: body.branch, local_branch: "main", head: "second",
+      token: "reviewed", tip: "old", commits: [{hash: "first", short: "first", subject: "First commit", test: null},
+        {hash: "second", short: "second", subject: "Second commit", test: {status: "passed"}}]};
+    return {head: "second", remote: "origin", branch: "main"};
+  }, (s) => s, (s) => s, () => {}, () => {}, function Option() {});
+  await open({});
+  assert.equal(dialog.open, true);
+  assert.equal(calls.length, 1);
+  await controls.get("[data-push-preview]").click();
+  assert.equal(calls.length, 2);
+  assert.match(controls.get("[data-push-commits]").innerHTML, /First commit[\s\S]*No recorded commit test[\s\S]*Second commit[\s\S]*passed/);
+  assert.equal(controls.get("[data-push-destination]").textContent, "local-remote.git · main");
+  controls.get("[data-push-branch]").input();
+  await controls.get("[data-push-confirm]").click();
+  assert.equal(calls.length, 2);
+  await controls.get("[data-push-preview]").click();
+  await controls.get("[data-push-confirm]").click();
+  assert.deepEqual(calls.at(-1), ["/agent/git/push", {project: "fixture", review: {remote: "origin", branch: "main",
+    tip: "old", token: "reviewed"}}]);
+  assert.equal(dialog.open, false);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
   await testCommitReview();
   await testCommitHistory();
-  console.log("Request status, prompt restore, Code resume, verification, commit review, and commit test checks passed.");
+  await testPushReview();
+  console.log("Request status, prompt restore, Code resume, verification, commit review, commit test, and push review checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

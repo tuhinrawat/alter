@@ -31,6 +31,7 @@ class GitReview(unittest.TestCase):
         self.agent = load_agent(directory)
         self.agent.H = SimpleNamespace(NO_WINDOW=0, log=lambda _: None)
         self.agent.DATA = str(directory / "sessions")
+        Path(self.agent.DATA).mkdir(exist_ok=True)
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout
@@ -196,6 +197,72 @@ class GitReview(unittest.TestCase):
         recovered.save()
         self.agent.sessions.pop(session.id)
         self.assertEqual(history()[passing]["status"], "incomplete")
+
+    def test_push_review_lists_commits_and_tests_and_updates_only_the_reviewed_branch(self):
+        fetch_repo, push_repo = self.root.parent / "fetch.git", self.root.parent / "push remote=fixture.git"
+        self.git("init", "--bare", str(fetch_repo))
+        self.git("init", "--bare", str(push_repo))
+        self.git("remote", "add", "origin", str(fetch_repo))
+        self.git("remote", "set-url", "--push", "origin", "review-fixture:destination")
+        self.git("config", f"url.{push_repo}.insteadOf", "review-fixture:destination")
+        self.git("config", f"url.{fetch_repo}.insteadOf", str(push_repo))
+        self.git("config", "remote.origin.mirror", "true")
+        self.git("config", "push.followTags", "true")
+        for number in range(2):
+            self.git("commit", "--allow-empty", "-qm", f"Commit {number + 1}")
+        first = self.git("rev-parse", "HEAD^").strip()
+        second = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", "-a", "local-tag", "-m", "Should stay local")
+        self.write("not committed.txt", "Retain the staged file")
+        self.git("add", "not committed.txt")
+        session = self.agent.Session(str(self.root))
+        self.agent.sessions[session.id] = session
+        self.agent.remember(str(self.root))
+        session.add(kind="tool", name="test_commit", commit_test=second, project_command=True, status="done",
+                    args={"command": "python -B -m unittest -v", "cwd": str(self.root)},
+                    outcome={"exit_code": 0, "start_cwd": os.path.normcase(str(self.root)), "test_count": 1})
+
+        targets, defaults = self.agent.handle("GET", "/agent/git/push-targets", {"project": [str(self.root)]}, {})
+        self.assertEqual(targets, 200)
+        self.assertEqual(defaults["remote"], "origin")
+        status, review = self.post("push-review", remote="origin", branch="published")
+        self.assertEqual(status, 200, review)
+        self.assertEqual(review["tip"], "")
+        self.assertEqual([item["hash"] for item in review["commits"]], [first, second])
+        self.assertIsNone(review["commits"][0]["test"])
+        self.assertEqual(review["commits"][1]["test"]["status"], "passed")
+        self.assertEqual(self.git("--git-dir=" + str(push_repo), "for-each-ref"), "")
+        confirmed, result = self.post("push", review={k: review[k] for k in ("remote", "branch", "tip", "token")})
+        self.assertEqual(confirmed, 200, result)
+        self.assertEqual(self.git("--git-dir=" + str(push_repo), "for-each-ref", "--format=%(refname) %(objectname)").strip(),
+                         "refs/heads/published " + second)
+        self.assertEqual(self.git("--git-dir=" + str(fetch_repo), "for-each-ref"), "")
+        self.assertEqual(self.git("diff", "--cached", "--name-only").strip(), "not committed.txt")
+        self.assertEqual(self.post("push-review", remote="origin", branch="published")[1]["commits"], [])
+
+    def test_push_refuses_stale_remote_and_local_reviews(self):
+        remote = self.root.parent / "publish.git"
+        self.git("init", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.agent.remember(str(self.root))
+        self.git("commit", "--allow-empty", "-qm", "Baseline")
+        self.git("push", str(remote), "HEAD:refs/heads/published")
+        self.git("commit", "--allow-empty", "-qm", "First change")
+        first = self.git("rev-parse", "HEAD").strip()
+        self.git("commit", "--allow-empty", "-qm", "Second change")
+        status, review = self.post("push-review", remote="origin", branch="published")
+        self.assertEqual(status, 200, review)
+        self.git("push", str(remote), first + ":refs/heads/published")
+        status, result = self.post("push", review=review)
+        self.assertEqual(status, 409, result)
+        self.assertEqual(self.git("--git-dir=" + str(remote), "rev-parse", "refs/heads/published").strip(), first)
+
+        status, review = self.post("push-review", remote="origin", branch="published")
+        self.assertEqual(status, 200, review)
+        self.assertEqual(len(review["commits"]), 1)
+        self.git("switch", "-c", "another-branch")
+        self.assertEqual(self.post("push", review=review)[0], 409)
+        self.assertEqual(self.git("--git-dir=" + str(remote), "rev-parse", "refs/heads/published").strip(), first)
 
     @unittest.skipIf(sys.platform == "win32", "uses an executable shell hook")
     def test_rejected_hook_does_not_mutate_the_real_index(self):
