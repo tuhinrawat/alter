@@ -286,7 +286,14 @@ The `browser_sources` regression fixture passed. The live two-page benchmark ran
 | `/c01/north` | 12 units | `North Dock: Reorder floor: 12 units.` |
 | `/c01/west` | 18 units | `West Dock: Reorder floor: 18 units.` |
 
-The elevated PowerShell attempts ended before the browser handshake in both launch modes. The benchmark passed when rerun from standard PowerShell. The interactive **Browser sources** panel check is pending. [Windows reproduction steps](EVALUATION.md#c01-browser-source-attribution-on-windows)
+The elevated PowerShell attempts ended before the browser handshake in both launch modes. The benchmark passed when rerun from standard PowerShell. In Alter, the comparison initially returned an answer without source rows because the running terminal host was older than the deployed UI. After the host restart, `/health` returned `browser_sources: true` and both panel checks passed.
+
+| UI check | Elapsed | Result |
+| --- | ---: | --- |
+| Both pages readable | 13.7 s | **2 of 2 pages read.** Two source cards with the same title correctly attributed 12 units to North and 18 units to West, each with its URL and supporting quote. |
+| West on a port outside Accounts | 7.9 s | **1 of 2 pages read.** North retained its 12-unit evidence. West showed **Unread**, the requested URL, and the reason access was refused. The overall task displayed **Not done**. |
+
+The structured source cards rendered in both runs. The comparison summary in the first run displayed the generated Markdown table as plain text. [Windows reproduction steps](EVALUATION.md#c01-browser-source-attribution-on-windows)
 
 ## Reproduce the checks
 
