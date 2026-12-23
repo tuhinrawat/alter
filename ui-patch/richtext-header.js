@@ -9,6 +9,77 @@
   if (!header) return;
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 
+  // Let Strata own its capsule when it updates normally. A stuck placeholder can
+  // read the same metrics directly, and gives control back on a native update.
+  const pillText = header.querySelector("#pill-text");
+  if (pillText) {
+    const pill = pillText.closest(".st-pill");
+    const connecting = (text) => /^connecting(?:[.…]*)$/i.test(text.trim());
+    const quantity = (value) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : "";
+    let owned = null, misses = 0, lastHealth = 0, loaded = null;
+
+    function capsule(live) {
+      const state = String(live.state || "").toLowerCase(), phase = String(live.phase || "").toLowerCase();
+      if (["reading", "prefill"].includes(state) || phase === "prefill" || phase === "reading") {
+        const read = quantity(live.prompt_read), total = quantity(live.prompt_total);
+        return ["reading", "Reading prompt" + (read && total ? ` · ${read}/${total}` : "")];
+      }
+      if (state === "generating") {
+        const rate = Number.isFinite(live.tok_s) && live.tok_s > 0 ? `${live.tok_s.toFixed(1)} tok/s` : "";
+        const count = quantity(live.generated);
+        return ["generating", "Generating" + (rate ? ` · ${rate}` : count ? ` · ${count} tokens` : "")];
+      }
+      if (live.queued > 0 || state === "queued") return ["queued", "Waiting for model"];
+      if (state === "idle") return [loaded === false ? "offline" : "idle", loaded === false ? "No model loaded" : "Idle"];
+      return ["working", "Model working"];
+    }
+
+    function shouldRead() {
+      return !document.hidden && (connecting(pillText.textContent) || owned === pillText.textContent);
+    }
+
+    function paint(state, text) {
+      if (!shouldRead()) return;
+      if (pill) pill.dataset.state = state;
+      if (pillText.textContent !== text) pillText.textContent = text;
+      owned = text;
+    }
+
+    async function readState() {
+      let delay = 1200;
+      if (shouldRead()) {
+        try {
+          const response = await fetch("/metrics", {cache: "no-store", signal: AbortSignal.timeout(2500)});
+          if (!response.ok) throw new Error(String(response.status));
+          const {live} = await response.json();
+          if (typeof live?.state !== "string" || !live.state) throw new Error("Missing model state");
+          misses = 0;
+          if (live.state === "idle" && Date.now() - lastHealth >= 8000) {
+            lastHealth = Date.now();
+            try {
+              const health = await fetch("/health", {cache: "no-store", signal: AbortSignal.timeout(1500)});
+              if (health.ok) {
+                const data = await health.json();
+                loaded = typeof data.loaded === "boolean" ? data.loaded : null;
+              }
+            } catch (err) { loaded = null; }
+          }
+          const [state, text] = capsule(live);
+          paint(state, text);
+          if (state === "generating" || state === "reading") delay = 600;
+        } catch (err) {
+          if (++misses >= 2) paint("offline", "Model status unavailable");
+          delay = 2200;
+        }
+      } else if (!document.hidden) {
+        owned = null;
+        misses = 0;
+      }
+      setTimeout(readState, delay);
+    }
+    setTimeout(readState, 1600);
+  }
+
   // ------------------------------------------------------------------ brand
   const brand = header.querySelector(".st-header__brand");
   if (brand) {
