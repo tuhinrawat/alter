@@ -305,7 +305,7 @@ The local JavaScript checks also exercised the stale-tab and jointly stale state
 
 ## Project file search and sidebar labels on Windows
 
-After deploying `c91bdfd` and restarting the terminal host, the Windows operator confirmed that **Files → Search project** found file contents and that the sidebar displayed labels alongside its icons. The local fixtures covered same-name files in different folders, filename search, and matching line numbers. The simulated page check also covered opening the matched line and clearing search results on a project switch. [Windows verification steps](EVALUATION.md#verify-files-search-and-sidebar-labels-on-windows)
+After deploying `c91bdfd` and restarting the terminal host, the Windows operator confirmed that **Files → Search project** found file contents and filenames, that results opened at the matching line, and that the sidebar displayed labels alongside its icons. The local fixtures also covered same-name files in different folders. The simulated page check covered clearing search results on a project switch. [Windows verification steps](EVALUATION.md#verify-files-search-and-sidebar-labels-on-windows)
 
 ## Reproduce the checks
 
