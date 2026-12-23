@@ -54,6 +54,7 @@ import workfolder                   # noqa: E402  the folder Chat works in, pick
 import autoapprove                  # noqa: E402  the person's switch that answers every card with yes
 import metrics                      # noqa: E402  what each request went through, for the Analytics panel  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
+import chapters                     # noqa: E402  chapter preview and file export
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import learned                      # noqa: E402  lessons from its own work
 import digest                       # noqa: E402  studies very long texts
@@ -527,6 +528,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reply(self, code, body=None):
         data = json.dumps(body if body is not None else {}).encode()
+        return self._reply_bytes(code, data, "application/json")
+
+    def _reply_bytes(self, code, data, content_type, download=None):
         self.send_response(code)
         origin = self.headers.get("Origin")
         if origin in PAGE_ORIGINS:
@@ -534,7 +538,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+            self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -666,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
             return self._reply(200, {"ok": True, "pid": os.getpid(), "host_revision": HOST_REVISION,
-                                     "code_context_budget": True, "managed_project_jobs": True, "staged_verification": True, "browser_sources": True})
+                                     "code_context_budget": True, "managed_project_jobs": True, "staged_verification": True, "browser_sources": True,
+                                     "chapter_export": True, "chapter_renderer_ready": bool(chapters.quarto_path())})
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         if u.path == "/pending":
@@ -703,10 +712,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(200, {"output": output})
         return self._reply(404, {"error": "not found"})
 
+    def _chapter(self):
+        if not self._page():
+            return self._reply(403, {"error": "not allowed"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._reply(400, {"error": "invalid request length"})
+        if not 0 < length <= chapters.MAX_BODY:
+            return self._reply(413, {"error": "The chapter request is empty or too large."})
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (UnicodeError, ValueError):
+            return self._reply(400, {"error": "bad json"})
+        try:
+            data = chapters.export(body)
+        except chapters.ExportError as error:
+            return self._reply(error.status, {"error": str(error)})
+        except (OSError, ValueError):
+            log("chapter export could not read or write its temporary files")
+            return self._reply(500, {"error": "Alter could not complete the chapter export. Try again."})
+        kind = body["format"]
+        title = body.get("title")
+        download = chapters.filename(title if isinstance(title, str) else "", kind) if kind != "html" else None
+        return self._reply_bytes(200, data, chapters.FORMATS[kind], download)
+
     def do_POST(self):
         u = urlparse(self.path)
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             return self._reply(403, {"error": "not allowed"})
+        if u.path == "/chapters/export":
+            return self._chapter()
         body = self._body()
         if body is None:
             return self._reply(400, {"error": "bad json"})

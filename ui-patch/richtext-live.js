@@ -245,8 +245,8 @@
   // ------------------------------------------------------------------ 4. mermaid
   const diagrams = new Map();          // theme + source -> Promise<{ok, src|error}>
   let mermaidSeq = 0, mermaidQueue = Promise.resolve();
-  function mermaidSvg(source) {
-    const theme = isDark() ? "dark" : "default", key = theme + "\u0000" + source;
+  function mermaidSvg(source, print = false) {
+    const theme = !print && isDark() ? "dark" : "default", key = theme + "\u0000" + source;
     if (diagrams.has(key)) return diagrams.get(key);
     if (diagrams.size > 100) diagrams.delete(diagrams.keys().next().value);
     const job = mermaidQueue.then(() => loadScript("web/rt-mermaid.min.js")).then(async () => {
@@ -412,6 +412,7 @@
     }
     contents(el, bubble, streaming);
     richButton(el, m, streaming);
+    W.AlterChapters?.attach(el, bubble, m, streaming);
     steps(el, bubble, m, streaming);
   }
   function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message

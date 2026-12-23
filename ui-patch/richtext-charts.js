@@ -11,8 +11,8 @@
     dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
   };
   const UPDOWN = {light: {up: "#008a17", down: "#d63a3b"}, dark: {up: "#0aac23", down: "#eb6263"}};
-  function theme() {
-    const dark = document.documentElement.dataset.theme === "dark", mode = dark ? "dark" : "light";
+  function theme(print = false) {
+    const dark = !print && document.documentElement.dataset.theme === "dark", mode = dark ? "dark" : "light";
     const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--rt-sans").trim()
       || '"Inter", system-ui, sans-serif';
     return {dark, fontFamily, pal: PAL[mode], up: UPDOWN[mode].up, down: UPDOWN[mode].down,
@@ -254,7 +254,7 @@
 
   // ------------------------------------------------------------------ drawing
   let echartsP = null;
-  const loadECharts = () => echartsP || (echartsP = new Promise((res, rej) => {
+  const loadECharts = () => W.echarts ? Promise.resolve() : echartsP || (echartsP = new Promise((res, rej) => {
     const s = document.createElement("script"); s.src = "web/rt-echarts.min.js";
     s.onload = res; s.onerror = () => { echartsP = null; s.remove(); rej(new Error("the chart library could not load")); };
     document.head.append(s);
@@ -340,6 +340,22 @@
     if (!show) { for (const x of live) if (x.el === ch) x.chart.resize(); }
   });
 
+  async function chapterFigure(kind, source) {
+    const spec = clean(parse(source));
+    const t = theme(true), config = kind === "chart" ? normalize(spec) : null;
+    const option = config ? build(config, t) : {color: t.pal, ...spec, textStyle: {fontFamily: t.fontFamily, ...spec.textStyle}};
+    const echarts = await loadECharts().then(() => W.echarts);
+    const chart = echarts.init(null, null, {renderer: "svg", ssr: true, width: 880, height: 380});
+    try {
+      chart.setOption({...option, backgroundColor: "#ffffff", animation: false});
+      const svg = chart.renderToSVGString();
+      const title = config?.title || (Array.isArray(spec.title) ? spec.title[0]?.text : spec.title?.text);
+      return {src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg), caption: typeof title === "string" ? title : "Chart"};
+    } finally {
+      chart.dispose();
+    }
+  }
+
   const LANGS = new Set(["chart", "echarts", "stats", "kpi"]);
-  W.StrataRichCharts = {handles: (l) => LANGS.has(l), render, normalize, build, statsHtml, theme, clean};
+  W.StrataRichCharts = {handles: (l) => LANGS.has(l), render, normalize, build, statsHtml, theme, clean, chapterFigure};
 })(window);

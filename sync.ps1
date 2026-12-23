@@ -56,7 +56,7 @@ function Stop-AlterProcess {
 
 function Assert-ServedAddons {
     param([string]$Page)
-    foreach ($name in 'richtext-code.js', 'richtext-context.js', 'richtext-analytics.js') {
+    foreach ($name in 'richtext-code.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js') {
         $tag = '<script\b[^>]*\bsrc=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
         $count = [regex]::Matches($Page, $tag, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
         if ($count -ne 1) { throw "The Strata page uses $name $count times. Expected one script tag." }
@@ -133,7 +133,7 @@ Write-Host '== verify ==' -ForegroundColor Cyan
 $page = try { (Invoke-WebRequest "$pageBase/" -UseBasicParsing -TimeoutSec 8).Content } catch { $null }
 if ($null -ne $page) {
     Assert-ServedAddons $page
-    'Strata is serving the updated Code, context and Analytics files.'
+    'Strata is serving the updated Code, context, Analytics, and chapter export files.'
 } else {
     'Strata page is down. Start the model, then refresh Alter.'
 }

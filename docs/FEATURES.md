@@ -4,6 +4,12 @@ Everything Alter adds to Strata, and how each piece works.
 
 ## Chat answers
 
+Use **Export chapter** under a finished Chat reply to preview that reply as a document. Choose **Download PDF** or
+**Download Word** in the preview. Headings, tables, equations, and code carry into both downloads. Rendered Mermaid
+diagrams and charts are embedded as figures. If a figure cannot render, its source stays visible. The exporter works
+locally and previews the selected reply, so it does not need another model call. Install Quarto on the PC running Alter
+before exporting a chapter. [Quarto for Windows](https://quarto.org/docs/get-started/)
+
 - **Markdown:** headings, nested and numbered lists, task lists, aligned tables with **Copy table** and **Copy CSV**,
   callouts (`> [!NOTE]`, `[!WARNING]` ...), strikethrough, links, and **Copy formatted** for a whole answer.
 - **Diagrams and math:** Mermaid diagrams and KaTeX formulas, rendered in the answer.
