@@ -230,7 +230,23 @@ window.StrataHostBase = (location.port === "8080" && /^(127\.0\.0\.1|localhost)$
     return html;
   }
 
-  // the same split as app.js: fenced code first (through app.js's codeBlock, so copy and preview keep working), the rest as blocks
+  function fencedCode(lang, code, done) {
+    const attrs = ` data-rt-lang="${E(lang.split(/\s/)[0].toLowerCase())}"${done ? ' data-rt-done="1"' : ""}`;
+    if (typeof root.codeBlock === "function") {
+      try {
+        const block = root.codeBlock(lang, code, done);
+        if (typeof block === "string" && block.includes('<div class="st-code"')) {
+          return block.replace('<div class="st-code"', '<div class="st-code"' + attrs);
+        }
+      } catch (err) {
+        // A native code block may fail while the surrounding Markdown is still usable.
+      }
+    }
+    const buttons = done ? `<div class="st-code__btns"><button class="st-btn" type="button" data-rt-copy-code>Copy</button></div>` : "";
+    return `<div class="st-code"${attrs}><div class="st-code__head"><span>${E(lang || "code")}</span>${buttons}</div><pre><code>${E(code)}</code></pre></div>`;
+  }
+
+  // Split fenced code from the blocks around it, including while the closing fence is still streaming.
   function markdown(text) {
     let html = "", rest = String(text || "");
     for (;;) {
@@ -241,11 +257,8 @@ window.StrataHostBase = (location.port === "8080" && /^(127\.0\.0\.1|localhost)$
       const close = new RegExp("(^|\\n)" + m[2][0] + "{" + m[2].length + ",}[ \\t]*(\\n|$)");
       const end = rest.match(close);
       const lang = m[3].trim();
-      const cb = typeof root.codeBlock === "function" ? root.codeBlock
-        : (lg, code) => `<div class="st-code"><div class="st-code__head"><span>${E(lg || "code")}</span></div><pre><code>${E(code)}</code></pre></div>`;
-      const tag = (h, done) => h.replace('<div class="st-code"', `<div class="st-code" data-rt-lang="${E(lang.split(/\s/)[0].toLowerCase())}"${done ? ' data-rt-done="1"' : ""}`);
-      if (!end) { html += tag(cb(lang, rest, false), false); break; }
-      html += tag(cb(lang, rest.slice(0, end.index), true), true);
+      if (!end) { html += fencedCode(lang, rest, false); break; }
+      html += fencedCode(lang, rest.slice(0, end.index), true);
       rest = rest.slice(end.index + end[0].length);
     }
     return html;
@@ -272,6 +285,19 @@ window.StrataHostBase = (location.port === "8080" && /^(127\.0\.0\.1|localhost)$
     if (typeof settings !== "undefined" && typeof store !== "undefined" && !store.get("richtext.mathDefault", false)) {
       settings.math = true; store.set("sampling", settings); store.set("richtext.mathDefault", true);
     }
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-rt-copy-code]");
+      const code = button?.closest(".st-code")?.querySelector(":scope > pre");
+      if (!code) return;
+      try {
+        if (typeof root.copyText === "function") await root.copyText(code.textContent, button);
+        else await navigator.clipboard.writeText(code.textContent);
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = "Copy"; }, 1200);
+      } catch (error) {
+        if (typeof root.toast === "function") root.toast("warn", "Could not copy code", String(error.message || error));
+      }
+    });
     const chat = document.getElementById("chat");
     if (chat) chat.addEventListener("click", (e) => {
       const b = e.target.closest("[data-rt-copy]");

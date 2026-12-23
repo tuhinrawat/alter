@@ -189,7 +189,18 @@
   }
 
   // ------------------------------------------------------------------ drawing what the agent does
-  const md = (t) => (typeof settings !== "undefined" && settings.math && W.StrataMath ? W.StrataMath.markdown(t, W.markdown) : W.markdown(t));
+  const mathRenderer = () => typeof settings !== "undefined" && settings.math ? W.StrataMath : null;
+  function md(text) {
+    const render = W.StrataRichText?.markdown || W.markdown;
+    const math = mathRenderer();
+    if (typeof math?.markdown === "function") {
+      try {
+        const formatted = math.markdown(text, render);
+        if (typeof formatted === "string") return formatted;
+      } catch (error) { console.warn("Alter Code could not format math", error); }
+    }
+    return render(text);
+  }
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], read_files: ["📚", "Read files"], search_files: ["🔎", "Search"], code_map: ["🗺", "Code map"], find_symbol: ["🎯", "Find uses"], edit_file: ["✏️", "Edit"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
@@ -217,7 +228,8 @@
       if (e.reasoning) { const d = el.querySelector("details"); d.open = !!wasOpen; d.lastChild.textContent = e.reasoning; }
       const b = el.querySelector(".rt-c__md");
       b.innerHTML = md(e.text || "");
-      if (typeof settings !== "undefined" && settings.math && W.StrataMath) W.StrataMath.hydrate(b);
+      try { mathRenderer()?.hydrate?.(b); }
+      catch (error) { console.warn("Alter Code could not display math", error); }
       if (W.StrataRichLive) { try { W.StrataRichLive.enhance(el, b, {text: e.text || ""}, e.status === "streaming"); } catch (err) {} }
     } else if (e.kind === "tool" && e.name === "delegate") {
       el.hidden = true;                                  // the helper's own card shows this step
@@ -283,8 +295,14 @@
         const el = nodes.get(entry.id);
         if (!el) continue;
         el.hidden = false;
-        el.className = "rt-c rt-c--note rt-c--plain";
-        el.textContent = entry.text || entry.reasoning || "This Code entry could not be displayed.";
+        const answer = entry.kind === "assistant" && el.querySelector(".rt-c__md");
+        if (answer) {
+          answer.classList.add("rt-c--plain");
+          answer.textContent = entry.text || "This reply could not be displayed.";
+        } else {
+          el.className = "rt-c rt-c--note rt-c--plain";
+          el.textContent = entry.text || "This Code entry could not be displayed.";
+        }
       }
     }
   }
