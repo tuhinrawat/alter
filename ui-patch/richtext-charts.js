@@ -345,12 +345,14 @@
     const t = theme(true), config = kind === "chart" ? normalize(spec) : null;
     const option = config ? build(config, t) : {color: t.pal, ...spec, textStyle: {fontFamily: t.fontFamily, ...spec.textStyle}};
     const echarts = await loadECharts().then(() => W.echarts);
-    const chart = echarts.init(null, null, {renderer: "svg", ssr: true, width: 880, height: 380});
+    const surface = document.createElement("canvas");
+    const chart = echarts.init(surface, null, {renderer: "canvas", width: 880, height: 380, devicePixelRatio: 1});
     try {
       chart.setOption({...option, backgroundColor: "#ffffff", animation: false});
-      const svg = chart.renderToSVGString();
+      const png = chart.getDataURL({type: "png", pixelRatio: 1.5, backgroundColor: "#ffffff"}).split(",")[1];
+      if (!png || png.length > 1200000) throw new Error("The chart is too large.");
       const title = config?.title || (Array.isArray(spec.title) ? spec.title[0]?.text : spec.title?.text);
-      return {src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg), caption: typeof title === "string" ? title : "Chart"};
+      return {png, caption: typeof title === "string" ? title : "Chart"};
     } finally {
       chart.dispose();
     }

@@ -552,7 +552,7 @@ def show(c, v):
     return "-" if v is None else f"{v * 100:.1f}%" if c["type"] == "percent" else f"{v:,.2f}"
 
 
-def tool(args, opener=os.startfile):
+def tool(args, opener=os.startfile, on_file=None):
     """make_report. -> (text for the model, failed)"""
     title = " ".join(str(args.get("title") or "").split())[:120]
     try:
@@ -585,6 +585,8 @@ def tool(args, opener=os.startfile):
             raise ReportError("give sheets for an Excel file, or markdown for a Word document")
     except ReportError as e:
         return f"error: {e}. Nothing was made.", True
+    if on_file:
+        on_file(path)
     opened = ""
     if args.get("open") is not False:
         try:

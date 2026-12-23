@@ -310,7 +310,10 @@
       b.innerHTML = md(e.text || "");
       try { mathRenderer()?.hydrate?.(b); }
       catch (error) { console.warn("Alter Code could not display math", error); }
-      if (W.StrataRichLive) { try { W.StrataRichLive.enhance(el, b, {text: e.text || ""}, e.status === "streaming"); } catch (err) {} }
+      if (W.StrataRichLive) { try { W.StrataRichLive.enhance(el, b, {text: e.text || "", rtFiles: e.files}, e.status === "streaming"); } catch (err) {} }
+    } else if (e.kind === "files") {
+      el.className = "rt-c";
+      W.StrataRichLive?.filesAtEnd?.(el, e.files);
     } else if (e.kind === "tool" && e.name === "delegate") {
       el.hidden = true;                                  // the helper's own card shows this step
     } else if (e.kind === "tool") {

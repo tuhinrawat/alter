@@ -23,6 +23,7 @@ TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8"
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
          ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf"}
 MAX_HTML = 4 << 20
+MAX_ASSET = 24 << 20
 shown, lock = [], threading.RLock()                                 # newest first: {id, title, path, device, by, at}
 
 
@@ -73,7 +74,7 @@ def save(title, html):
     return path
 
 
-def tool(args, by="chat", resolve=None, private=False):
+def tool(args, by="chat", resolve=None, private=False, on_file=None):
     """-> (text for the model, failed)"""
     title, html, path = str(args.get("title") or "").strip(), args.get("html"), str(args.get("path") or "").strip()
     try:
@@ -88,6 +89,8 @@ def tool(args, by="chat", resolve=None, private=False):
         else:
             return "error: give html (a complete page) or the path of an .html file", True
         e = show(path, title, str(args.get("device") or ""), by, private)
+        if on_file:
+            on_file(e)
     except (ValueError, OSError) as ex:
         return f"error: {ex}", True
     return (f"Shown live in the Preview panel next to the chat ({e['device']} size) and saved as {e['path']}. The person sees it now: do not open it in a browser or repeat its code. "
@@ -131,33 +134,51 @@ def listing():
     return out
 
 
+def content(path, remote=False):
+    parts = [unquote(x) for x in urlsplit(path).path.lstrip("/").split("/")]
+    with lock:
+        e = next((x for x in shown if parts and secrets.compare_digest(x["id"].encode(), parts[0].encode())), None)
+    if not e or len(parts) < 2 or any(not p or p in (".", "..") or "/" in p or "\\" in p for p in parts):
+        return None
+    base = os.path.dirname(e["path"])
+    full = os.path.realpath(os.path.join(base, *parts[1:]))
+    kind = TYPES.get(os.path.splitext(full)[1].lower())
+    if (not kind or not full.startswith(os.path.realpath(base) + os.sep)
+            or (kind.startswith("text/html") and full != e["path"])):
+        return None
+    try:
+        with open(full, "rb") as f:
+            data = f.read(MAX_ASSET + 1)
+    except (OSError, ValueError):
+        return None
+    if len(data) > MAX_ASSET:
+        return None
+    web = "" if e.get("private") else "https: "
+    policy = (f"default-src 'self' {web}data: blob: 'unsafe-inline' 'unsafe-eval'; "
+              "form-action 'none'; object-src 'none'; base-uri 'none'; ")
+    if remote:
+        # Preview HTML shares the gateway URL, so give it an opaque origin even in its own tab.
+        policy += "sandbox allow-scripts; connect-src 'none'; frame-ancestors 'self'; "
+    else:
+        policy += ("connect-src 'self'; frame-ancestors http://127.0.0.1:8080 http://localhost:8080 "
+                   f"{AP.SWITCHER_URL} http://localhost:{AP.SWITCHER_PORT} 'self'; ")
+    return data, kind, policy
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
             return self.send_error(403)
-        parts = [unquote(x) for x in urlsplit(self.path).path.split("/")[1:]]
-        with lock:
-            e = next((x for x in shown if parts and secrets.compare_digest(x["id"].encode(), parts[0].encode())), None)
-        if not e or len(parts) < 2:
+        found = content(self.path)
+        if not found:
             return self.send_error(404)
-        base = os.path.dirname(e["path"])
-        full = os.path.realpath(os.path.join(base, *parts[1:]))
-        kind = TYPES.get(os.path.splitext(full)[1].lower())
-        # its own folder only; of other pages in that folder, only the one shown
-        if not kind or not full.startswith(os.path.realpath(base) + os.sep) or not os.path.isfile(full) or (kind.startswith("text/html") and full != e["path"]):
-            return self.send_error(404)
-        with open(full, "rb") as f:
-            data = f.read()
+        data, kind, policy = found
         self.send_response(200)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        # styles, fonts, pictures and libraries from the web are fine; reading other addresses or sending forms is not
-        # a page from a chat that has read something private gets nothing from the web: an address can carry what was read
-        web = "" if e.get("private") else "https: "
-        self.send_header("Content-Security-Policy", f"default-src 'self' {web}data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; object-src 'none'; "
-                                                    f"frame-ancestors http://127.0.0.1:8080 http://localhost:8080 {AP.SWITCHER_URL} http://localhost:{AP.SWITCHER_PORT} 'self'")
+        self.send_header("Content-Security-Policy", policy)
         self.end_headers()
         self.wfile.write(data)
 

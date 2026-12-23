@@ -34,11 +34,22 @@ def init(host):
     H = host
 
 
+def add_files(rid, files):
+    if not rid:
+        return
+    with lock:
+        reply = next((r for r in replies.values() if r.rid == rid and not r.done), None)
+    if reply:
+        with reply.more:
+            reply.files.update((f["id"], f) for f in files if f)
+
+
 class Reply:
     def __init__(self, chat, user, body, key, goal):
         self.id, self.chat, self.user, self.body, self.key, self.goal = uuid.uuid4().hex[:12], chat, user, body, key, goal
         self.lines, self.more = [], threading.Condition()
         self.status, self.refusal, self.done, self.seen, self.rounds = 0, "", False, False, 1
+        self.files, self.rid = {}, None
         self.looked = False                                          # compared with the exact request once
         self.stop, self.at, self.read_at, self.conn = threading.Event(), time.time(), 0.0, None
 
@@ -201,6 +212,7 @@ def run_pinned(r):
     body, offset, rounds, idle, before = {**r.body, "stream": True}, 0, [], 0, set()
     body.pop("model", None)
     rid, how = metrics.begin("chat", goal=bool(r.goal), engine=r.engine.name), "error"
+    r.rid = rid
     try:
         while True:
             got = ask_model(r, body, offset)
@@ -281,13 +293,22 @@ def read(q):
         r.more.wait_for(lambda: len(r.lines) > n or r.done or (r.status and r.status != 200), WAIT_S)
         lines = r.lines[n:n + 4000]
         r.read_at = time.time()
-        return 200, {"status": r.status, "refusal": r.refusal, "lines": lines, "next": n + len(lines), "done": r.done and n + len(lines) >= len(r.lines)}
+        done = r.done and n + len(lines) >= len(r.lines)
+        return 200, {"status": r.status, "refusal": r.refusal, "lines": lines, "next": n + len(lines),
+                     "done": done, "files": list(r.files.values()) if done else []}
 
 
 def handle(method, path, q, body):
     p = path[len("/replies"):]
     if method == "POST" and p == "/start":
         return start(body)
+    if method == "GET" and p == "/context":
+        try:
+            with model_backend.using(model_backend.active()):
+                _, window = H.agent.model_info()
+        except RuntimeError:
+            window = None
+        return 200, {"window": window}
     if method == "GET" and p == "/read":
         return read(q)
     if method == "POST" and p in ("/stop", "/seen"):

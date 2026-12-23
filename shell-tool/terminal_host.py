@@ -54,6 +54,7 @@ import workfolder                   # noqa: E402  the folder Chat works in, pick
 import autoapprove                  # noqa: E402  the person's switch that answers every card with yes
 import metrics                      # noqa: E402  what each request went through, for the Analytics panel  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
+import artifacts                    # noqa: E402  approved output links
 import chapters                     # noqa: E402  chapter preview and file export
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import learned                      # noqa: E402  lessons from its own work
@@ -482,18 +483,30 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
                 evidence[key] = entry[key]
     outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner, evidence=evidence)
     project = (extra or {}).get("project")
-    if project and prepare is None and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:
-        start_folder = cwd or os.path.realpath((extra or {}).get("project_cwd") or project)
-        reported = managed_jobs.JobOutput(start_folder, project)
+    reported = None
+    if prepare is None and managed_jobs.ARTIFACT_MARKER in text:
+        start_folder = cwd or entry.get("start_cwd") or sess.cwd
+        reported = managed_jobs.JobOutput(start_folder, project or start_folder)
         for line in text.splitlines():
             if line.startswith(managed_jobs.ARTIFACT_MARKER):
                 reported.feed(line, final=True)
-        if reported.artifacts:
+        if project and not outcome["failed"] and reported.artifacts:
             jid = entry["id"]
             with lock:
                 jobs[jid] = {"id": jid, "command": command, "cwd": start_folder, "proc": None,
                              "exit": code, "log": None, "started": t0, "entry": entry, "owner": owner,
                              "branch": (extra or {}).get("branch"), "reported": reported}
+    files_made = {path: True for path in seen}
+    for path in reported.artifacts if reported else ():
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) >= t0 - 1:
+                files_made.setdefault(path, path.lower().endswith((".html", ".htm")))
+        except OSError:
+            continue
+    cards = [card for path, previewed in files_made.items()
+             if (card := artifacts.record(path, preview=previewed, private=outbound.holds_private()))]
+    if cards:
+        outcome["files"] = cards
     log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
     display = result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview)
     result = model_result(display, text, outcome, preview=preview) if owner is not None else display
@@ -530,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(body if body is not None else {}).encode()
         return self._reply_bytes(code, data, "application/json")
 
-    def _reply_bytes(self, code, data, content_type, download=None):
+    def _reply_bytes(self, code, data, content_type, download=None, policy=None):
         self.send_response(code)
         origin = self.headers.get("Origin")
         if origin in PAGE_ORIGINS:
@@ -540,6 +553,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Content-Type", content_type)
         self.send_header("X-Content-Type-Options", "nosniff")
+        if policy:
+            self.send_header("Content-Security-Policy", policy)
         if download:
             self.send_header("Content-Disposition", f'attachment; filename="{download}"')
             self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
@@ -668,6 +683,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=workfolder)
         if u.path.startswith("/replies/"):
             return self._notify("GET", u, mod=replies)
+        if u.path == "/artifacts/download":
+            if not self._page():
+                return self._reply(403, {"error": "not allowed"})
+            found = artifacts.download((parse_qs(u.query).get("id") or [""])[0])
+            if not found:
+                return self._reply(404, {"error": "This file is no longer available."})
+            data, name = found
+            name = re.sub(r"[^a-zA-Z0-9._-]", "_", name)[:180]
+            return self._reply_bytes(200, data, "application/octet-stream", name)
+        if u.path.startswith("/pages/content/"):
+            if not self._page() or not self.headers.get("X-Strata-Remote"):
+                return self._reply(403, {"error": "not allowed"})
+            found = pages.content(u.path[len("/pages/content"):], remote=True)
+            if not found:
+                return self._reply(404, {"error": "This preview file is unavailable."})
+            data, kind, policy = found
+            return self._reply_bytes(200, data, kind, policy=policy)
         if u.path.startswith("/pages/"):
             return self._notify("GET", u, mod=pages)
         if u.path.startswith("/chats/"):
@@ -734,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(500, {"error": "Alter could not complete the chapter export. Try again."})
         kind = body["format"]
         title = body.get("title")
-        download = chapters.filename(title if isinstance(title, str) else "", kind) if kind != "html" else None
+        download = chapters.filename(title if isinstance(title, str) else "", kind) if kind in ("docx", "pdf") else None
         return self._reply_bytes(200, data, chapters.FORMATS[kind], download)
 
     def do_POST(self):
@@ -746,6 +778,17 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return self._reply(400, {"error": "bad json"})
+        if u.path == "/artifacts/preview":
+            if not self._page():
+                return self._reply(403, {"error": "not allowed"})
+            item = artifacts.lookup(body.get("id")) if isinstance(body, dict) else None
+            if not item or not item["preview"]:
+                return self._reply(404, {"error": "This preview file is no longer available."})
+            try:
+                page = pages.show(item["path"], item["title"], private=item["private"])
+            except (ValueError, OSError):
+                return self._reply(404, {"error": "This preview file is no longer available."})
+            return self._reply(200, {"id": page["id"]})
         if u.path.startswith("/agent/"):
             return self._agent("POST", u, body)
         if u.path.startswith("/frontier/"):
@@ -852,7 +895,8 @@ class Handler(BaseHTTPRequestHandler):
             metrics.event(rid, "tool", name, secs=time.perf_counter() - began, ok=not err, result=metrics.result_of(text))
         if u.path == "/run":
             with metrics.attributed(rid):
-                text, err = run_tool(body.get("arguments") or {}, body.get("call_id"))
+                text, err, outcome = run_tool_with_outcome(body.get("arguments") or {}, body.get("call_id"))
+            replies.add_files(rid, (outcome or {}).get("files", []))
             jobplan.saw("run_command", text, err)
             done("run_command", text, err)
             return self._reply(200, {"text": text, "isError": err})
@@ -880,11 +924,14 @@ class Handler(BaseHTTPRequestHandler):
             done(body.get("name"), text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/report-tool":
-            text, err = reports.tool(body.get("arguments") or {})
+            text, err = reports.tool(body.get("arguments") or {},
+                                     on_file=lambda path: replies.add_files(rid, [artifacts.record(path)]))
             done("make_report", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/page-tool":
-            text, err = pages.tool(body.get("arguments") or {}, "chat", resolve=workfolder.resolve, private=outbound.holds_private())
+            text, err = pages.tool(body.get("arguments") or {}, "chat", resolve=workfolder.resolve, private=outbound.holds_private(),
+                                   on_file=lambda page: replies.add_files(rid, [artifacts.record(
+                                       page["path"], title=page["title"], preview=True, private=page["private"])]))
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/read":
             text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))

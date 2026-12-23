@@ -8,11 +8,11 @@
   dialog.setAttribute("aria-labelledby", "rt-chapter-title");
   dialog.innerHTML = `
     <header class="rt-chapter__bar">
-      <h2 id="rt-chapter-title">Chapter preview</h2>
+      <h2 id="rt-chapter-title">PDF preview</h2>
       <button type="button" class="st-btn" data-close aria-label="Close chapter preview">Close</button>
     </header>
     <div class="rt-chapter__status" role="status"></div>
-    <iframe title="Chapter document preview" sandbox loading="eager" hidden></iframe>
+    <div class="rt-chapter__pages" aria-label="PDF pages" tabindex="0" hidden></div>
     <footer class="rt-chapter__bar rt-chapter__actions">
       <button type="button" class="st-btn" data-retry hidden>Retry preview</button>
       <button type="button" class="st-btn" data-format="docx" disabled>Download Word</button>
@@ -20,7 +20,7 @@
     </footer>`;
   document.body.append(dialog);
   const status = dialog.querySelector("[role=status]");
-  const frame = dialog.querySelector("iframe");
+  const pages = dialog.querySelector(".rt-chapter__pages");
   const retry = dialog.querySelector("[data-retry]");
   const downloads = [...dialog.querySelectorAll("[data-format]")];
   let active;
@@ -62,7 +62,7 @@
           return {kind, source, caption: "Flow diagram", png: await png(rendered.src)};
         }
         const rendered = await W.StrataRichCharts.chapterFigure(kind, source);
-        return {kind, source, caption: rendered.caption, png: await png(rendered.src)};
+        return {kind, source, caption: rendered.caption, png: rendered.png};
       })());
       if (images.size >= MAX_FIGURES) break;
     }
@@ -70,14 +70,21 @@
     return settled.filter((v) => v.status === "fulfilled").map((v) => v.value);
   }
 
-  function safeHtml(html) {
-    const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-    return html.replace(/<head>/i, `<head><meta http-equiv="Content-Security-Policy" content="${csp}">`);
+  function showPages(result) {
+    pages.replaceChildren(...result.pages.map((data, i) => {
+      const page = document.createElement("img");
+      page.src = "data:image/png;base64," + data;
+      page.alt = "Page " + (i + 1);
+      page.loading = i === 0 ? "eager" : "lazy";
+      return page;
+    }));
+    pages.hidden = false;
+    pages.scrollTop = 0;
   }
 
   async function render(job, format) {
     buttonState(job, true);
-    const preview = format === "html";
+    const preview = format === "preview";
     status.textContent = preview ? "Preparing the chapter preview…" : `Creating the ${format === "pdf" ? "PDF" : "Word document"}…`;
     try {
       if (!job.figures) job.figures = await figures(job.blocks);
@@ -92,10 +99,11 @@
         throw new Error(failure.error || "The chapter exporter did not respond. Check that the Alter host is updated.");
       }
       if (preview) {
-        const html = await response.text();
+        const result = await response.json();
         if (active !== job) return;
-        frame.srcdoc = safeHtml(html);
-        frame.hidden = false;
+        if (!Array.isArray(result.pages) || !result.pages.length) throw new Error("No preview pages were returned.");
+        showPages(result);
+        job.limited = result.limited;
         job.ready = true;
       } else {
         const blob = await response.blob();
@@ -114,7 +122,8 @@
         const saved = preview ? "" : "Download started. ";
         const included = new Set(job.figures.map((figure) => figure.kind + "\n" + figure.source));
         const hasSource = job.blocks.some(({kind, source}) => !included.has(kind + "\n" + source));
-        status.textContent = saved + (hasSource ? "Some figures could not be rendered and appear as source text." : "");
+        status.textContent = saved + (job.limited ? "The preview shows the first pages. The PDF contains the full chapter. " : "") +
+          (hasSource ? "Some figures could not be rendered and appear as source text." : "");
       }
     } catch (error) {
       if (active === job) status.textContent = error?.message || "Chapter export failed.";
@@ -125,18 +134,18 @@
 
   function open(button, bubble, markdown) {
     if (active || dialog.open) return;
-    const heading = bubble.querySelector(":scope > h1, :scope > h2");
-    const title = heading?.textContent.trim() || "Alter chapter";
+    const heading = bubble.querySelector(":scope > h1, :scope > p:first-child > strong:first-child, :scope > h2");
+    const title = heading?.textContent.trim().replace(/\.$/, "") || "Alter chapter";
     const blocks = [...bubble.querySelectorAll(".st-code[data-rt-done='1']")]
       .filter((box) => KINDS.has(box.dataset.rtLang))
       .map((box) => ({kind: box.dataset.rtLang, source: box.querySelector(":scope > pre")?.textContent || ""}));
     const job = {button, title, markdown, blocks, abort: new AbortController(), ready: false};
     active = job;
     dialog.showModal();
-    render(job, "html");
+    render(job, "preview");
   }
   dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
-  retry.addEventListener("click", () => { if (active) render(active, "html"); });
+  retry.addEventListener("click", () => { if (active) render(active, "preview"); });
   for (const button of downloads) button.addEventListener("click", () => {
     if (active?.ready && !button.disabled) render(active, button.dataset.format);
   });
@@ -144,8 +153,8 @@
     const job = active;
     active = undefined;
     job?.abort.abort();
-    frame.removeAttribute("srcdoc");
-    frame.hidden = true;
+    pages.replaceChildren();
+    pages.hidden = true;
     status.textContent = "";
     if (job?.button.isConnected) job.button.focus();
   });

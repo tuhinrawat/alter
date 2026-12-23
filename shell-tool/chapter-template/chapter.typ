@@ -2,3 +2,5 @@
 #show heading: set text(fill: rgb("#126762"))
 #set text(fill: rgb("#172d3a"))
 #show table.cell: set par(justify: false)
+#set table(fill: (x, y) => if y == 0 { rgb("#e8f3f2") } else if calc.even(y) { rgb("#f6f9f9") }, inset: 8pt)
+#show table.header: set text(weight: "bold")

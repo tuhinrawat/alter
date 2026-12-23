@@ -277,6 +277,7 @@
   // ================================================================== Preview
   let url = null, job = null, opened = false, width = "full";
   const previewKey = "strata.preview.job";
+  const remote = new URL(BASE, location.href).pathname === "/th";
   const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?([/?#].*)?$/i;
   function savePreview(p) {
     try {
@@ -302,17 +303,37 @@
     });
     el.querySelector(".rt-pv__url").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(e.target.value.trim()); } });
   }});
-  W.StrataPreview = {open(id, address) { W.StrataSidebar.show("preview"); go(address, id); }};
-  function go(u, id = null) {
+  W.StrataPreview = {
+    open(id, address) { W.StrataSidebar.show("preview"); go(address, id); },
+    async openPage(id) {
+      try {
+        const page = (await api("/pages/list")).pages.find((p) => p.id === id);
+        if (!page) throw new Error("This preview file is unavailable.");
+        W.StrataSidebar.show("preview");
+        showPage(page);
+      } catch (error) { if (typeof toast === "function") toast("warn", "Preview unavailable", error.message); }
+    },
+  };
+  function go(u, id = null, generated = false) {
     if (!u) return;
+    if (!generated) shownPage = null;
     if (!/^https?:/i.test(u)) u = "http://" + u;
     if (!LOCAL.test(u)) { if (typeof toast === "function") toast("warn", "Local addresses only", "The preview shows apps running on this PC (localhost or 127.0.0.1)."); return; }
+    const box = prev.el.querySelector(".rt-pv__frame");
+    if (remote && !generated) {
+      url = job = null;
+      opened = true;
+      W.StrataSidebar.sub("");
+      box.textContent = "Open this local app preview on the Alter PC.";
+      return;
+    }
+    if (remote) u = BASE + "/pages/content" + new URL(u).pathname;
     url = u;
     job = id;
     opened = true;
     savePreview(id ? {job: id, url: u} : null);
-    const box = prev.el.querySelector(".rt-pv__frame");
-    box.innerHTML = `<iframe title="App preview" src="${E(u)}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals" referrerpolicy="no-referrer"></iframe>`;
+    const sandbox = remote ? "allow-scripts" : "allow-scripts allow-forms allow-same-origin allow-popups allow-modals";
+    box.innerHTML = `<iframe title="App preview" src="${E(u)}" sandbox="${sandbox}" referrerpolicy="no-referrer"></iframe>`;
     prev.el.querySelector(".rt-pv__url").value = u;
     W.StrataSidebar.sub(u);
   }
@@ -329,12 +350,12 @@
     const fresh = pages.find((p) => !old.has(p.id) || p.at > old.get(p.id).at);
     if (fresh) { if (!W.matchMedia("(max-width: 720px)").matches) W.StrataSidebar.show("preview"); return showPage(fresh); }
     const cur = pages.find((p) => p.id === shownPage);
-    if (cur && url === cur.url && cur.changed > shownAt) showPage(cur);                    // edited: show it again
+    if (cur && cur.changed > shownAt) showPage(cur);                    // edited: show it again
   }
   function showPage(p) {
     shownPage = p.id; shownAt = p.changed; width = p.device === "phone" ? "phone" : "full";
     prev.el.querySelector(".rt-pv__frame").classList.toggle("rt-pv--phone", width === "phone");
-    go(p.url); W.StrataSidebar.sub(p.title);
+    go(p.url, null, true); W.StrataSidebar.sub(p.title);
     prev.el.querySelectorAll("[data-pv-page]").forEach((b) => b.querySelector(".rt-dot").classList.toggle("rt-dot--on", b.dataset.pvPage === p.id));
   }
   setInterval(scanPages, 1500); scanPages();
@@ -364,7 +385,7 @@
         prev.el.querySelector(".rt-pv__frame").innerHTML = `<div class="rt-sb__empty">This job's preview is unavailable. Select an active preview above.</div>`;
         if (W.StrataSidebar.isOpen("preview")) W.StrataSidebar.sub("");
       }
-      if (!opened && active.length) {
+      if (!remote && !opened && active.length) {
         let saved;
         try { saved = JSON.parse(sessionStorage.getItem(previewKey)); } catch (err) {}
         const first = active.find((p) => p.job === saved?.job && p.url === saved.url) || active[0];

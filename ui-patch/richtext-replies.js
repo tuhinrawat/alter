@@ -42,6 +42,7 @@
     return viaHost(url, o);
   };
   async function viaHost(url, o) {
+    const message = busy?.msg;
     let id = attach; attach = "";
     if (!id) {
       const user = [...messages].reverse().find((m) => m.role === "user"), key = new Headers(o.headers || {}).get("Authorization") || "";
@@ -57,7 +58,10 @@
     let first; do { first = await it.next(); } while (!first.done && !first.value.status);
     if (first.done && o.signal && o.signal.aborted) throw gone();
     if (first.value && first.value.status !== 200) { post("/seen", {id}).catch(() => {}); return new Response(first.value.refusal || "{}", {status: first.value.status, headers: {"Content-Type": "application/json"}}); }
-    const lines = (d) => d && d.lines.length ? enc.encode(d.lines.join("\n") + "\n") : null;
+    const lines = (d) => {
+      if (message && d?.done && Array.isArray(d.files) && d.files.length) message.rtFiles = d.files;
+      return d?.lines.length ? enc.encode(d.lines.join("\n") + "\n") : null;
+    };
     return new Response(new ReadableStream({
       start(c) { const x = lines(first.value); if (x) c.enqueue(x); },
       async pull(c) {

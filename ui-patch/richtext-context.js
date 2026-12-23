@@ -1,22 +1,14 @@
-/* richtext-context.js - how full this chat is, and what happens before it is full (as Claude and ChatGPT show it).
-
-   The meter: next to the message box, "38K / 1M". Counted from what this chat sends to Qwen; after each reply it is set right by the engine's
-   own count of the prompt it read (one slot: the last request is this chat's). Amber from 70 %, red from 90 %.
-   Old tool output: in a chat whose tool results add up to a lot, results more than a few questions back go to Qwen cut down to their start and
-   end. It is done in steps of 5 questions, so most of the time what Qwen already read stays the same and is not read again.
-   Summary: when the chat passes 70 % of the context, the older part (all but the last 4 questions) is summarised once by Qwen, and from then on
-   Qwen gets the summary in place of that part. The chat on screen stays whole; a line marks where the summary begins.
-   Summaries are kept in this browser (localStorage), one per chat. */
+// Show the working prompt estimate, model window and separate Chat summary threshold.
 (function (W) {
   if (typeof apiMessages !== "function") return;
   const KEEP_TURNS = 3, STEP = 5, BIG = 40000, HEAD = 1000, TAIL = 200;          // old tool output
   const SUM_TOKENS = 256000, SUM_SHARE = 0.70, SUM_KEEP = 4;                       // summaries: at 256K (what Qwen was trained on), or 70% of a smaller window
-  const AMBER = 0.80, RED = 1.0;                                                    // of that point
+  const AMBER = 0.80;                                                    // of that point
   const limit = () => Math.min(SUM_TOKENS, Math.round(ctxSize * SUM_SHARE));
   const KEY = "alter.ctx.";
   const chatKey = () => { try { return typeof chatId !== "undefined" && chatId ? String(chatId) : "one"; } catch (e) { return "one"; } };
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(KEY + k + "." + chatKey())) || d; } catch (e) { return d; } };
-  const store = (k, v) => { try { localStorage.setItem(KEY + k + "." + chatKey(), JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } };
+  const store = (k, v, chat = chatKey()) => { try { localStorage.setItem(KEY + k + "." + chat, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } };
   const msgs = () => (typeof messages !== "undefined" && Array.isArray(messages) ? messages : []);
   const isBusy = () => { try { return typeof busy !== "undefined" && !!busy; } catch (e) { return false; } };
   let ctxSize = 0, summarising = false;
@@ -62,13 +54,12 @@
   async function summarise() {
     const all = msgs(), users = all.map((m, i) => (m.role === "user" ? i : -1)).filter((i) => i >= 0);
     if (users.length <= SUM_KEEP + 1) return;
-    const at = users[users.length - SUM_KEEP], old = summaryFor();
+    const key = chatKey(), at = users[users.length - SUM_KEEP], old = summaryFor();
     if (old && old.at >= at) return;
     summarising = true; draw();
     try {
-      const outAll = W.apiMessages();                                               // what Qwen got last time, so the engine reuses what it read
-      const firstKept = outAll.findIndex((m, i) => i > 0 && m.role === "user" && typeof m.content === "string" && m.content === (all[at].text || "")) ;
-      const prefix = firstKept > 0 ? outAll.slice(0, firstKept) : outAll.slice(0, -SUM_KEEP * 2);
+      let prefix;
+      try { messages = all.slice(0, at); prefix = W.apiMessages(); } finally { messages = all; }
       const r = await fetch("v1/chat/completions", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
         messages: [...prefix, {role: "user", content: "Write a summary of the conversation above so that it can replace it from now on. Keep: what I asked for and decided, every fact, number, name, " +
           "file path, link and result that a later answer may need, what was done and what is still open. Leave out greetings and tool output that is no longer needed. " +
@@ -77,7 +68,7 @@
       const d = await r.json();
       const text = d && d.choices && d.choices[0] && d.choices[0].message && (d.choices[0].message.content || "").trim();
       if (!r.ok || !text) throw new Error((d && d.error && (d.error.message || d.error)) || `HTTP ${r.status}`);
-      store("sum", {text, time: all[at].time, head: (all[at].text || "").slice(0, 80), made: Date.now()});
+      store("sum", {text, time: all[at].time, head: (all[at].text || "").slice(0, 80), made: Date.now()}, key);
       if (typeof toast === "function") toast("ok", "Chat summarised", "The older part of this chat is summarised for Qwen; you still see all of it.");
     } catch (e) {
       if (typeof toast === "function") toast("warn", "Could not summarise this chat", String(e.message || e).slice(0, 200));
@@ -86,13 +77,12 @@
 
   // ------------------------------------------------------------------ the meter
   const el = document.createElement("button"); el.type = "button"; el.className = "rt-ctx"; el.hidden = true;
-  const detail = document.createElement("div"); detail.className = "rt-ctx__detail"; detail.id = "alter-code-context"; detail.hidden = true;
+  const detail = document.createElement("div"); detail.className = "rt-ctx__detail"; detail.id = "alter-context-breakdown"; detail.hidden = true;
   const inCode = () => W.StrataCode?.mode() === "code";
   const fmtK = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "") + "M" : n >= 1000 ? Math.round(n / 1000) + "K" : String(n);
   let used = 0;
   function closeDetail() { detail.hidden = true; el.setAttribute("aria-expanded", "false"); }
   el.addEventListener("click", () => {
-    if (!inCode() || !W.StrataCode.budget?.()) return;
     detail.hidden = !detail.hidden;
     el.setAttribute("aria-expanded", String(!detail.hidden));
     if (!detail.hidden) draw();
@@ -103,11 +93,32 @@
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !detail.hidden) { closeDetail(); el.focus(); }
   });
-  function sizeNow() {
-    let chars = 0;
-    try { chars = JSON.stringify(W.apiMessages()).length; } catch (e) { return 0; }
-    const cal = load("cal", null);                                                  // characters per token, measured on this chat
-    return Math.round(chars / (cal && cal.ratio > 1 && cal.ratio < 8 ? cal.ratio : 3.2));
+  let chatBudget = {input: 0, system: 0, history: 0, tools: 0, images: 0, summary: 0};
+  const tokens = (n) => Math.round(n / 3.2);
+  function promptBudget() {
+    const sum = summaryFor();
+    const out = {system: 0, history: 0, tools: 0, images: 0, summary: 0};
+    for (const m of W.apiMessages()) {
+      const body = Array.isArray(m.content) ? m.content : [{type: "text", text: m.content}];
+      const text = body.reduce((n, part) => n + (typeof part?.text === "string" ? part.text.length : 0), 0);
+      out.images += body.filter((p) => p?.type === "image_url" || p?.type === "image").length;
+      out[m.role === "system" ? "system" : m.role === "tool" ? "tools" : "history"] += tokens(text) + 4;
+      if (m.tool_calls) out.tools += tokens(JSON.stringify(m.tool_calls).length);
+    }
+    out.summary = Math.min(out.system, tokens(sum?.text.length || 0));
+    out.system -= out.summary;
+    out.input = out.system + out.history + out.tools + out.summary;
+    return out;
+  }
+  function showRows(rows, notes = "") {
+    if (!detail.hidden) detail.innerHTML = '<dl>' + rows.map(([label, value]) =>
+      `<dt>${label}</dt><dd>${typeof value === "number" ? value.toLocaleString() : value}</dd>`).join("") + "</dl>" + notes;
+  }
+  function access(title) {
+    el.title = title;
+    el.setAttribute("aria-controls", detail.id);
+    el.setAttribute("aria-expanded", String(!detail.hidden));
+    el.setAttribute("aria-label", title + " Show context breakdown.");
   }
   function draw() {
     const code = inCode();
@@ -116,57 +127,63 @@
       used = budget.input;
       const fraction = Math.min(1, (budget.input + budget.reply_reserve) / budget.window);
       el.hidden = false;
-      el.removeAttribute("role");
-      el.tabIndex = 0;
-      el.setAttribute("aria-controls", detail.id);
-      el.setAttribute("aria-expanded", String(!detail.hidden));
       el.dataset.tone = budget.over_limit ? "red" : budget.input >= budget.summary_at ? "amber" : "";
       el.style.setProperty("--p", String(fraction));
       el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">~${fmtK(budget.input)} / ${fmtK(budget.window)}</span>`;
       const title = `${budget.over_limit ? "Code request over budget" : budget.preview ? "Code request preview" : "Latest Code request"} · estimated input ${budget.input.toLocaleString()} tokens · ${budget.reply_reserve.toLocaleString()} reserved for reply · ${budget.remaining.toLocaleString()} left`;
-      el.title = title;
-      el.setAttribute("aria-label", title + ". Show context breakdown.");
-      if (!detail.hidden) {
-        const rows = [["Estimated input", budget.input], ["System and project instructions", budget.system], ["Tool definitions", budget.tools],
-          ["Conversation and text files", budget.history], ["Images", budget.images], ["Reply reserve", budget.reply_reserve],
-          ["Free after reserve", budget.remaining], [budget.window_reported ? "Model window" : "Assumed window", budget.window]];
-        if (budget.engine_input != null) rows.push(["Engine-reported input", budget.engine_input]);
-        detail.innerHTML = `<dl>${rows.map(([label, value]) => `<dt>${label}</dt><dd>${value.toLocaleString()}</dd>`).join("")}</dl>` +
-          (budget.over_limit ? `<p>Estimated input exceeds the reply budget.</p>` : "");
-      }
+      access(title);
+      const rows = [["Estimated input", budget.input], ["System and project instructions", budget.system], ["Tool definitions", budget.tools],
+        ["Conversation and text files", budget.history], ["Images", budget.images], ["Reply reserve", budget.reply_reserve],
+        ["Free after reserve", budget.remaining], [budget.window_reported ? "Model window" : "Assumed window", budget.window]];
+      if (budget.engine_input != null) rows.push(["Engine-reported input", budget.engine_input]);
+      showRows(rows, budget.over_limit ? "<p>Estimated input exceeds the reply budget.</p>" : "");
       return;
     }
-    closeDetail();
-    el.removeAttribute("aria-controls");
-    el.removeAttribute("aria-expanded");
-    el.setAttribute("role", "img");
-    el.tabIndex = -1;
-    if (!ctxSize) { el.hidden = true; return; }
-    if (code) used = (W.StrataCode.used && W.StrataCode.used()) || 0;
-    else if (!msgs().length) used = 0;
+    used = code ? W.StrataCode.used?.() || 0 : chatBudget.input;
     el.hidden = false;
-    const p = Math.min(1, used / limit()), pct = Math.round(p * 100);
-    el.dataset.tone = p >= RED ? "red" : p >= AMBER ? "amber" : "";
-    el.style.setProperty("--p", String(p));
-    el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">${summarising ? "Summarising…" : `${fmtK(used)} / ${fmtK(limit())}`}</span>`;
-    const sum = code ? null : summaryFor();
-    const t = code ? `History-only estimate: ${used.toLocaleString()} tokens. Full Code context is unavailable from the running host. Sync Alter and refresh the page.` : `This chat uses about ${used.toLocaleString()} tokens of context (${pct}% of ${fmtK(limit())}).` +
-      (sum ? " The older part is summarised for Qwen; you still see all of it." : ` At ${fmtK(limit())} the older part is summarised so the chat stays in the range where Qwen is reliable (the window is ${fmtK(ctxSize)}).`);
-    el.title = t; el.setAttribute("aria-label", t);
+    const fraction = ctxSize ? Math.min(1, used / ctxSize) : 0;
+    el.dataset.tone = fraction >= 1 ? "red" : fraction >= AMBER || (!code && ctxSize && used >= limit()) ? "amber" : "";
+    el.style.setProperty("--p", String(fraction));
+    const label = !code && summarising ? "Summarising…" : `~${fmtK(used)}${ctxSize ? " / " + fmtK(ctxSize) : " tokens"}`;
+    el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">${label}</span>`;
+    const rows = [[code ? "Estimated Code history" : "Estimated working input", used],
+      ["Model window", ctxSize || "Unavailable"]];
+    let note = "";
+    if (code) {
+      note = "<p>The running host has not reported the full Code breakdown.</p>";
+    } else {
+      rows.push(["System instructions", chatBudget.system], ["Active conversation and text", chatBudget.history],
+        ["Tool calls and results", chatBudget.tools]);
+      if (chatBudget.summary) rows.push(["Summary of older messages", chatBudget.summary]);
+      if (chatBudget.images) rows.push(["Image attachments", chatBudget.images]);
+      if (ctxSize) rows.push(["Summary trigger", limit()]);
+      note = (ctxSize && used >= limit() ? "<p>At or above the summary trigger. Recent messages still count toward the working input.</p>" : "") +
+        (chatBudget.summary ? "<p>You can still read the full history. The model receives a summary of the older part.</p>" : "") +
+        (chatBudget.images ? "<p>Image tokens are excluded from this text estimate.</p>" : "");
+    }
+    access(`${code ? "Estimated Code history" : "Estimated working input"}: ${used.toLocaleString()} tokens` +
+      (ctxSize ? ` out of a ${ctxSize.toLocaleString()}-token model window.` : ". Model window unavailable."));
+    showRows(rows, note);
   }
-  function measure() { used = sizeNow(); draw(); }
-  async function calibrate(after) {                                                  // after a reply here: the engine's own count of the prompt it just read
+  function measure() {
+    if (!inCode()) {
+      try { chatBudget = promptBudget(); } catch (e) { return; }
+    }
+    draw();
+  }
+  async function refreshWindow() {
+    let size = 0;
     try {
-      const s = await (await fetch("slots", {cache: "no-store"})).json();
-      const slot = Array.isArray(s) ? s[0] : null;
-      if (slot && slot.n_ctx) ctxSize = slot.n_ctx;
-      const all = msgs(), last = all[all.length - 1];
-      if (after && slot && slot.n_prompt_tokens > 200 && last && last.role === "assistant") {
-        const sent = JSON.stringify(W.apiMessages()).length;
-        const tokens = slot.n_prompt_tokens + Math.round(((last.text || "").length) / 3.5);
-        store("cal", {ratio: sent / tokens});
-      }
-    } catch (e) { /* the server is restarting */ }
+      const response = await fetch(W.StrataHostBase + "/replies/context", {cache: "no-store"});
+      if (response.ok) size = Number((await response.json()).window) || 0;
+    } catch (e) { /* native Strata still exposes its model window through slots */ }
+    if (!size) {
+      try {
+        const slots = await (await fetch("slots", {cache: "no-store"})).json();
+        size = Number(Array.isArray(slots) ? slots[0]?.n_ctx : 0) || 0;
+      } catch (e) { /* backend is not available */ }
+    }
+    ctxSize = size;
     measure();
     if (!inCode() && ctxSize && used >= limit() && !summarising && !isBusy()) summarise();
   }
@@ -190,15 +207,20 @@
   let was = false, lastChat = "", lastLen = -1, lastMode = "";
   setInterval(() => {
     place();
-    const b = isBusy(), c = chatKey(), n = msgs().length;
-    if (was && !b) setTimeout(() => calibrate(true), 400);                                       // a reply just ended
-    else if (c !== lastChat || n !== lastLen || (W.StrataCode && W.StrataCode.mode && W.StrataCode.mode()) !== lastMode) { measure(); marks(); }
-    lastMode = W.StrataCode && W.StrataCode.mode && W.StrataCode.mode();
+    const b = isBusy(), c = chatKey(), n = msgs().length, mode = inCode() ? "code" : "chat";
+    if (was && !b) setTimeout(refreshWindow, 400);                                       // a reply just ended
+    else if (c !== lastChat || n !== lastLen || mode !== lastMode) {
+      if (c !== lastChat || mode !== lastMode) closeDetail();
+      measure();
+      marks();
+    }
+    lastMode = mode;
     if (lastMode === "code") draw();                                               // the Code session's size moves as it works
     was = b; lastChat = c; lastLen = n;
   }, 1500);
   const chat = document.getElementById("chat");
   if (chat) new MutationObserver(() => { if (!document.querySelector(".rt-ctx-mark") && summaryFor()) marks(); }).observe(chat, {childList: true});
-  calibrate();
+  refreshWindow();
+  setInterval(() => { if (!isBusy() && !document.hidden) refreshWindow(); }, 15000);
   W.AlterContext = {measure, summarise, trimOld, summaryFor, get used() { return used; }, get size() { return ctxSize; }};
 })(window);

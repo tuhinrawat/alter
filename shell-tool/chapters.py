@@ -21,6 +21,7 @@ MAX_FIGURES = 12
 MAX_IMAGE = 900_000
 FORMATS = {
     "html": "text/html; charset=utf-8",
+    "preview": "application/json",
     "pdf": "application/pdf",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
@@ -103,7 +104,7 @@ def heading_text(nodes):
     )
 
 
-def prepare_document(doc, title, figures, work):
+def prepare_document(doc, title, figures, work, *, print_layout=False):
     """Turn trusted, browser-rendered PNGs into figures and keep the rest as document content."""
     images = {}
     for item in figures:
@@ -147,6 +148,12 @@ def prepare_document(doc, title, figures, work):
                 allowed = False
             if not allowed:
                 return {"t": "Span", "c": [["", [], []], visit(body[1])]}
+        if print_layout and kind == "Table":
+            # Pipe tables with automatic widths otherwise shrink to the width of their contents.
+            columns = body[2]
+            if columns and all(width["t"] == "ColWidthDefault" for _, width in columns):
+                body[2] = [[{"t": "AlignLeft"} if align["t"] == "AlignDefault" else align,
+                            {"t": "ColWidth", "c": 1 / len(columns)}] for align, _ in columns]
         if kind == "RawBlock":
             return {"t": "Null"}
         if kind == "RawInline":
@@ -156,6 +163,10 @@ def prepare_document(doc, title, figures, work):
     blocks = doc["blocks"]
     if blocks and blocks[0]["t"] == "Header" and heading_text(blocks[0]["c"][2]).strip() == title:
         blocks = blocks[1:]
+    if blocks and blocks[0]["t"] == "Para":
+        opening = blocks[0]["c"]
+        if opening and opening[0]["t"] == "Strong" and heading_text(opening[0]["c"]).strip().rstrip(".") == title:
+            blocks[0]["c"] = opening[2:] if len(opening) > 1 and opening[1]["t"] == "Space" else opening[1:]
     doc["blocks"] = visit(blocks)
     doc["meta"] = {"title": {"t": "MetaString", "c": title}}
     return doc
@@ -186,8 +197,8 @@ def export(body):
             work = Path(folder)
             parsed = run(quarto, ["pandoc", "--sandbox", "--from", MARKDOWN, "--to", "json"],
                          work, markdown.encode("utf-8"))
-            doc = prepare_document(json.loads(parsed), title, figures, work)
-            if kind == "pdf":
+            doc = prepare_document(json.loads(parsed), title, figures, work, print_layout=kind in {"pdf", "preview"})
+            if kind in {"pdf", "preview"}:
                 margins = {"x": "20mm", "top": "15mm", "bottom": "17mm"}
                 doc["meta"]["margin"] = {"t": "MetaMap", "c": {
                     edge: {"t": "MetaString", "c": size} for edge, size in margins.items()
@@ -205,11 +216,27 @@ def export(body):
                 shutil.copyfile(TEMPLATE / "chapter.typ", work / "layout.typ")
                 run(quarto, common + ["--to=typst", "--include-in-header=layout.typ",
                                      "--variable=papersize:a4", "--output=chapter.typ"], work, data)
+                if kind == "preview":
+                    run(quarto, ["typst", "compile", "--root", ".", "--ppi", "112", "--pages", "1-30",
+                                 "chapter.typ", "page-{0p}.png"], work)
+                    return page_preview(work)
                 run(quarto, ["typst", "compile", "--root", ".", "chapter.typ", "chapter.pdf"], work)
             return (work / f"chapter.{kind}").read_bytes()
     finally:
         PROCESSES.release()
 
+
+def page_preview(work):
+    paths = sorted(work.glob("page-*.png"))
+    if not paths:
+        raise ExportError("Quarto did not produce any preview pages.", 422)
+    pages, size = [], 0
+    for path in paths:
+        size += path.stat().st_size
+        if size > 14 * 1024**2 and pages:
+            break
+        pages.append(base64.b64encode(path.read_bytes()).decode("ascii"))
+    return json.dumps({"pages": pages, "limited": len(pages) < len(paths) or len(paths) == 30}).encode()
 
 def filename(title, kind):
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", title).strip("-").lower()[:80].rstrip("-")

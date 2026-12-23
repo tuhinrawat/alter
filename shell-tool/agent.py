@@ -28,6 +28,7 @@ import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
 import code_compaction
 import code_lane
+import artifacts
 import model_backend
 import context_budget
 import editcheck                     # checks that run by themselves after every change
@@ -1198,6 +1199,8 @@ def record_change(s, ch):
     s.reads[ch["full"]] = T.file_revision(ch["full"], ch["new"]) if versioned else os.path.getmtime(ch["full"])
     record = {"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
               "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False}
+    if ch["created"] and not s.kind:
+        record["artifact"] = artifacts.record(ch["full"], preview=ch["full"].lower().endswith((".html", ".htm")), private=s.private)
     with lock:
         s.changes.append(record)
     s.last_change = cid
@@ -1397,7 +1400,11 @@ def do_tool(s, name, args, call_id, entry=None):
             if s.kind or s.mode == "plan":
                 return "error: not available to helpers or in plan mode.", False
             if name == "make_report":
-                text, err = H.reports.tool(args)
+                def report_file(path):
+                    card = artifacts.record(path, private=s.private)
+                    if card and entry is not None:
+                        s.upd(entry, files=[card])
+                text, err = H.reports.tool(args, on_file=report_file)
                 return text, not err
             if name == "price_data":
                 if s.private:
@@ -1409,7 +1416,11 @@ def do_tool(s, name, args, call_id, entry=None):
                 text, err = H.prices.tool(args)
                 return text, not err
             if name == "show_page":
-                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private)
+                def preview_file(page):
+                    card = artifacts.record(page["path"], title=page["title"], preview=True, private=page["private"])
+                    if card and entry is not None:
+                        s.upd(entry, files=[card])
+                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private, on_file=preview_file)
                 return text, not err
             asked = "\n".join(text_of(m) for m in s.messages if m["role"] == "user" and not text_of(m).startswith("["))[-6000:]
             text, err, private = H.pc_tool(name, args, "code") if name in H.PC_TOOLS else H.computer.tool(name, args, "code", f"code {s.id}", asked, tainted=s.private)
@@ -1979,6 +1990,17 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 se = locals().get("start_entry")
                 if se is not None:
                     ents, edits = s.entries[se:], s.changes[start_change:]
+                    collected = [c["artifact"] for c in edits if c.get("artifact") and not c.get("undone")]
+                    for tool in ents:
+                        if tool.get("kind") == "tool":
+                            collected.extend(tool.get("files") or (tool.get("outcome") or {}).get("files") or ())
+                    if collected:
+                        cards = list({card["id"]: card for card in collected}.values())
+                        answer = next((e for e in reversed(ents) if e["kind"] == "assistant" and e.get("text")), None)
+                        if answer:
+                            s.upd(answer, files=cards)
+                        else:
+                            s.add(kind="files", files=cards)
                     checked_at = request_review.pop("time", None)
                     if checked_at and (any(c["time"] > checked_at for c in edits)
                                        or any(e.get("kind") == "assistant" and e["time"] > checked_at for e in ents)):

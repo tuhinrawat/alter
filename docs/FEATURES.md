@@ -4,11 +4,16 @@ Everything Alter adds to Strata, and how each piece works.
 
 ## Chat answers
 
-Use **Export chapter** under a finished Chat reply to preview that reply as a document. Choose **Download PDF** or
+Use **Export chapter** under a finished Chat reply to see its paginated PDF preview. Choose **Download PDF** or
 **Download Word** in the preview. Headings, tables, equations, and code carry into both downloads. Rendered Mermaid
 diagrams and charts are embedded as figures. If a figure cannot render, its source stays visible. The exporter works
 locally and previews the selected reply, so it does not need another model call. Install Quarto on the PC running Alter
 before exporting a chapter. [Quarto for Windows](https://quarto.org/docs/get-started/)
+
+Click the context meter in Chat or Code to see its breakdown. In Chat, the meter compares the estimated working text
+against the model window and shows the separate summary trigger in the breakdown. Older messages remain visible after
+they have been summarized for the model. The **Created files** section below a reply links the outputs Alter recorded
+during that reply. Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relative/path`.
 
 - **Markdown:** headings, nested and numbered lists, task lists, aligned tables with **Copy table** and **Copy CSV**,
   callouts (`> [!NOTE]`, `[!WARNING]` ...), strikethrough, links, and **Copy formatted** for a whole answer.
@@ -408,6 +413,8 @@ One answer may use tools up to 60 times, so a job can go from research to a fini
 ## Alter Remote
 
 - **Private access** through Tailscale Serve: HTTPS with a real certificate, only on your tailnet, never Funnel.
+- **Generated previews** open on a phone through the authenticated Alter Remote address. The preview runs in a sandbox.
+  Live development servers use the host PC's loopback address and can be opened on that PC.
 - **The gateway** (`remote/gateway.py`) checks the Tailscale login on every request against `remote/allowed.json`, then
   passes it on as if it came from the PC. Strata, the host and the switcher stay on 127.0.0.1.
 - **One conversation everywhere:** chats are stored on the PC (`chats/`) and merged with each browser's copy (newest

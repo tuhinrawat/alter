@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import re
 from pathlib import Path
 import sys
@@ -79,6 +80,12 @@ class RealExports(unittest.TestCase):
             self.assertIn(b"<m:oMath>", content)
             self.assertIn(b"Prompt flow", content)
             self.assertIn(b"13.04", content)
+
+    def test_paginated_preview_contains_pages_from_the_pdf_layout(self):
+        preview = json.loads(chapters.export({**REQUEST, "format": "preview"}))
+        self.assertFalse(preview["limited"])
+        self.assertEqual(len(preview["pages"]), 1)
+        self.assertTrue(base64.b64decode(preview["pages"][0]).startswith(b"\x89PNG"))
 
     def test_plain_markdown_links_and_attachment_labels_survive(self):
         text = "![Cover description](cover.png)\n\n[Reference](https://example.org/reference)"

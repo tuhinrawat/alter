@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -127,9 +128,14 @@ def apply(web: Path, metadata=None) -> str:
     patch_monitor(web)
     if prepared == html:
         return "updated files"
-    pending = index.with_suffix(".alter.tmp")
-    pending.write_text(prepared, encoding="utf-8", newline="")
-    pending.replace(index)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=web,
+                                     prefix="index-alter-", suffix=".tmp", delete=False) as file:
+        pending = Path(file.name)
+        file.write(prepared)
+    try:
+        pending.replace(index)
+    finally:
+        pending.unlink(missing_ok=True)
     return "added" if base == html else "repaired"
 
 

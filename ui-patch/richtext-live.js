@@ -91,7 +91,7 @@
     return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief|read_long)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|STARTED task|error:)/.test(String(t.result))));
   }
   const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
-    "Do not write the file with a command, open a browser, or paste the code into the chat.";
+    "Do not write the page with a command, open a browser, or paste the code into the chat. If a command creates other deliverables, print one line per file as ALTER_ARTIFACT: followed by its path, so Alter can link it.";
   const CHAT_NOTE = " To read a WhatsApp chat or group (a summary, who said what, what each member is like): use use_browser on WhatsApp Web, open the chat and " +
     "let it collect the conversation, which keeps every message with its sender. Do not read that off WhatsApp Desktop with use_apps: it shows a sender's name only on " +
     "the first message of a run, so the rest would be guessed. When you describe a person, use only messages that carry their name.";
@@ -402,6 +402,51 @@
     return `<div style="font-family: 'Segoe UI', Calibri, sans-serif">${HTML.get.call(c)}</div>`;
   }
 
+  function filesAtEnd(el, files) {
+    let card = el.querySelector(":scope > .rt-created");
+    const rows = (files || []).filter((file) => file && /^[0-9a-f]{32}$/.test(file.id));
+    if (!rows.length) { if (card) card.remove(); return; }
+    const key = JSON.stringify(rows);
+    if (card?.dataset.files === key) return;
+    if (!card) {
+      card = document.createElement("section");
+      card.className = "rt-created";
+      card.setAttribute("aria-label", "Created files");
+      el.append(card);
+    }
+    card.dataset.files = key;
+    card.innerHTML = '<strong>Created files</strong><ul>' + rows.map((file) =>
+      `<li><a href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}">${E(file.name)}</a>` +
+      (file.preview ? `<button type="button" class="st-btn" data-rt-file-preview="${file.id}">Open preview</button>` : "") +
+      "</li>").join("") + "</ul>";
+    card.onclick = async (event) => {
+      const target = event.target.closest("[data-rt-file], [data-rt-file-preview]");
+      if (!target) return;
+      event.preventDefault();
+      try {
+        if (target.dataset.rtFilePreview) {
+          const r = await fetch(W.StrataHostBase + "/artifacts/preview", {method: "POST",
+            headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: target.dataset.rtFilePreview})});
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error);
+          await W.StrataPreview.openPage(data.id);
+          return;
+        }
+        const r = await fetch(target.href, {cache: "no-store"});
+        if (!r.ok) throw new Error("This file is no longer available.");
+        const link = document.createElement("a"), url = URL.createObjectURL(await r.blob());
+        link.href = url;
+        link.download = target.textContent;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      } catch (error) {
+        if (typeof toast === "function") toast("warn", "Could not open file", error.message);
+      }
+    };
+  }
+
   function enhance(el, bubble, m, streaming) {
     for (const box of bubble.querySelectorAll(".st-code")) {
       const done = box.dataset.rtDone === "1";                // the closing fence has arrived
@@ -414,6 +459,7 @@
     richButton(el, m, streaming);
     W.AlterChapters?.attach(el, bubble, m, streaming);
     steps(el, bubble, m, streaming);
+    filesAtEnd(el, streaming ? [] : m.rtFiles);
   }
   function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message
   // after highlight.js arrives: colour the blocks already on screen in place (a reply that is streaming keeps its element)
@@ -474,6 +520,6 @@
   new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
     .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  W.StrataRichLive = {morph, enhance, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
+  W.StrataRichLive = {morph, enhance, filesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
   redrawAll();
 })(window);
