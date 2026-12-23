@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report records Windows verification through E04 managed project jobs at `a3f337d`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report records Windows verification through E05 staged verification at `7f70c89` with the UI fix at `6524a96`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -24,6 +24,7 @@ This report records Windows verification through E04 managed project jobs at `a3
 | P06 · Compact verification in Code UI | Three paired Windows Code tasks with the same starting projects and acceptance checks. | All six final runs passed. Verification was faster on all three tasks. Active request time improved on two tasks and increased on the failing-test fix. | [`b0ee15e`](https://github.com/tuhinrawat/alter/commit/b0ee15e) |
 | E03 · Project Run & Test | Detects project commands, shows the command and working folder for approval, and reports the exit status and transcript in Code. | On Windows, the Python preset showed the expected failing test before repair and three passing tests after repair. A manual command confirmed the working folder after switching projects. | [`531460f`](https://github.com/tuhinrawat/alter/commit/531460f) |
 | E04 · Managed project jobs | Tasks associates jobs with their projects, logs, preview ports and reported build outputs. Preview restores the selected running job after a browser refresh. | The Windows operator reported completing the two-preview UI checks. The local regression also verified isolated stop, port conflicts, and artifact reporting. | [`a3f337d`](https://github.com/tuhinrawat/alter/commit/a3f337d) |
+| E05 · Staged verification | Code shows file checks, project test evidence and local request review in one card. | Windows confirmed a passing repair, a deliberate test failure and a denied run. The saved card became visible after the UI rendering fix. | [`7f70c89`](https://github.com/tuhinrawat/alter/commit/7f70c89), [`6524a96`](https://github.com/tuhinrawat/alter/commit/6524a96) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -262,6 +263,19 @@ The same Python preset showed both outcomes in the Code log. The working-folder 
 The Windows operator reported completing the two-preview UI procedure on `a3f337d`. The procedure covers opening both project previews, restoring the selected preview after a browser refresh, and stopping one job while the other stays available.
 
 The local `managed_jobs` fixture also ran two HTTP servers through Alter's approval and job APIs and checked their responses after stopping one server. It verified conflicting port claims, access to job logs after clearing the Terminal transcript, and artifact paths reported by a completed build. [Windows reproduction steps](EVALUATION.md#e04-two-project-previews-on-windows)
+
+## E05 staged verification on Windows
+
+The Windows trial used disposable `A-off` and `A-on` projects. The saved `A-off` run became visible after the Code UI was updated to `6524a96`.
+
+| Check | Result shown in Alter |
+| --- | --- |
+| `A-off` repair | Python syntax passed. The initial test run returned `Exit 1` with `test_partial_case_rounds_up` failing. After the edit, the test suite returned `Exit 0` with all three tests passing. The local review details opened. |
+| `A-on` deliberate defect | Python syntax passed. The test command after the edit returned `Exit 1`. The partial-case and whole-case tests failed, and the target-already-met test passed. |
+| `A-off` approved Run & Test rerun | The project tests card showed `Exit 0` and three passing tests. |
+| `A-off` denied Run & Test rerun | The project tests card showed **Not run**, displayed the denial reason, and left the exit code blank. |
+
+The `A-on` request review initially treated the failed test result as a command that never executed. The follow-up at `b1fdfc3` passed local regression with an actual `Exit 1` and a simulated reviewer that misclassified the run. Windows verification covers the recorded test and approval outcomes. [Windows reproduction steps](EVALUATION.md#e05-staged-verification-on-windows)
 
 ## Reproduce the checks
 
