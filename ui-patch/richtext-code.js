@@ -126,7 +126,9 @@
     try {
       const next = await api("/agent/open", {path});
       if (request !== projectRequest) return;
+      const changed = project?.root !== next.root;
       project = next;
+      if (changed) W.dispatchEvent(new Event("strata:project-changed"));
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
     view.querySelector(".rt-code__projname").textContent = project.name;

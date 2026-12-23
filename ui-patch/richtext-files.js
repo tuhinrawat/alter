@@ -1,5 +1,5 @@
 // richtext-files.js - M7: the Files and Preview panels of the right sidebar (local add-on).
-// Files: a read-only view of the open project - folders, a name filter, the file with line numbers and colours. Step
+// Files: a read-only view of the open project with folder browsing, search and a line-numbered viewer. Step
 //   cards in Code mode ("Read calc.py", "Edit test_calc.py") open the file here.
 // Preview: pages Qwen made (mockups, designs: shown the moment they are made, and again when they change), and your app running on this PC (a background job that serves http://localhost:PORT), shown in a sandboxed frame
 //   that can only load local addresses (Strata's page header allows nothing else). It opens by itself the first time a
@@ -22,24 +22,118 @@
                 kt: "kotlin", cs: "csharp", cpp: "cpp", c: "c", h: "c", rb: "ruby", php: "php", sql: "sql", lua: "lua", swift: "swift"};
 
   // ================================================================== Files
-  let cwd = ".", openPath = null;
+  let cwd = ".", openPath = null, filesRoot = null, fileView = "browse", fileRequest = 0, searchRequest = 0;
   const files = W.StrataSidebar.register({id: "files", icon: "▦", title: "Files", mount(el) {
-    el.innerHTML = `<div class="rt-files__bar"><input class="st-input rt-files__filter" placeholder="Filter this folder" spellcheck="false"></div>
+    el.innerHTML = `<div class="rt-files__modes" role="group" aria-label="Files view">
+        <button type="button" class="rt-f__btn" data-files-mode="browse" aria-pressed="true">Browse</button>
+        <button type="button" class="rt-f__btn" data-files-mode="search" aria-pressed="false">Search project</button>
+      </div>
+      <div class="rt-files__bar" data-files-browse><input class="st-input rt-files__filter" aria-label="Filter this folder" placeholder="Filter this folder" spellcheck="false"></div>
+      <form data-files-search hidden>
+        <div class="rt-files__bar"><input type="search" name="query" class="st-input" aria-label="Search project" placeholder="Search the project" maxlength="200" spellcheck="false" required></div>
+        <div class="rt-files__bar"><select name="mode" class="rt-f__sel" aria-label="Search in"><option value="text">Contents</option><option value="name">File names</option></select>
+          <button type="submit" class="rt-f__btn rt-f__btn--main">Search</button></div>
+      </form>
+      <div data-files-results hidden><div class="rt-files__meta" role="status" data-files-status></div><div data-files-matches></div></div>
       <div class="rt-files__crumbs"></div><div class="rt-files__list"></div><div class="rt-files__view"></div>`;
     el.querySelector(".rt-files__filter").addEventListener("input", (e) => {
       const q = e.target.value.toLowerCase();
       for (const b of el.querySelectorAll(".rt-files__list [data-name]")) b.hidden = q && !b.dataset.name.toLowerCase().includes(q);
     });
+    el.querySelector("[data-files-search]").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      searchProject(form.elements.query.value.trim(), form.elements.mode.value);
+    });
     el.addEventListener("click", (e) => {
+      const tab = e.target.closest("[data-files-mode]");
+      if (tab) return tab.dataset.filesMode === "search" ? showSearch(true) : listDir(cwd);
+      if (e.target.closest("[data-files-back]") && syncFilesProject()) return showSearch(true);
       const d = e.target.closest("[data-dir]"); if (d) return listDir(d.dataset.dir);
+      const match = e.target.closest("[data-files-match]");
+      if (match && proj()?.root === filesRoot) return openFile(match.dataset.filesMatch, Number(match.dataset.line) || null, true);
       const f = e.target.closest("[data-file]"); if (f) return openFile(f.dataset.file);
     });
-  }, show: () => { if (!openPath) listDir(cwd); }});
+  }, show: () => { syncFilesProject(); if (!openPath && fileView === "browse") listDir(cwd); }});
+
+  function syncFilesProject() {
+    const project = proj(), root = project?.root || null;
+    if (root === filesRoot) return project;
+    const el = files.el;
+    filesRoot = root;
+    cwd = ".";
+    openPath = null;
+    fileRequest++;
+    searchRequest++;
+    el.querySelector(".rt-files__filter").value = "";
+    el.querySelector("[data-files-search]").reset();
+    el.querySelector("[data-files-status]").textContent = "";
+    el.querySelector("[data-files-matches]").innerHTML = "";
+    el.querySelector(".rt-files__crumbs").innerHTML = "";
+    el.querySelector(".rt-files__list").innerHTML = "";
+    el.querySelector(".rt-files__view").innerHTML = "";
+    setFilesView("browse");
+    return project;
+  }
+  W.addEventListener("strata:project-changed", () => {
+    syncFilesProject();
+    if (W.StrataSidebar.isOpen("files")) listDir(cwd);
+  });
+
+  function setFilesView(mode, viewing = false) {
+    fileView = mode;
+    const el = files.el, browse = mode === "browse";
+    for (const b of el.querySelectorAll("[data-files-mode]")) b.setAttribute("aria-pressed", String(b.dataset.filesMode === mode));
+    el.querySelector("[data-files-browse]").hidden = !browse || viewing;
+    el.querySelector("[data-files-search]").hidden = browse;
+    el.querySelector("[data-files-results]").hidden = browse || viewing;
+    el.querySelector(".rt-files__crumbs").hidden = !browse && !viewing;
+    el.querySelector(".rt-files__list").hidden = !browse || viewing;
+    el.querySelector(".rt-files__view").hidden = !viewing;
+  }
+  function showSearch(focus = false) {
+    const project = syncFilesProject();
+    fileRequest++;
+    openPath = null;
+    setFilesView("search");
+    if (!project) files.el.querySelector("[data-files-status]").textContent = "Open a project in Code mode first.";
+    W.StrataSidebar.sub(project?.name || "");
+    if (focus) files.el.querySelector("[data-files-search] input").focus();
+  }
+  async function searchProject(query, mode) {
+    const project = syncFilesProject();
+    showSearch();
+    if (!project) return;
+    const el = files.el, status = el.querySelector("[data-files-status]"), matches = el.querySelector("[data-files-matches]");
+    matches.innerHTML = "";
+    const request = ++searchRequest;
+    if (!query) { status.textContent = "Enter a search term."; return; }
+    status.textContent = `Searching ${project.name}…`;
+    try {
+      const params = new URLSearchParams({project: project.root, query, mode});
+      const data = await api(`/agent/file-search?${params}`);
+      if (request !== searchRequest || proj()?.root !== project.root) return;
+      const n = data.matches.length;
+      status.textContent = [n ? `${n} ${n === 1 ? "match" : "matches"}` : "No matches found",
+        data.limit === "matches" ? "Stopped at 100 matches. Try a more specific search." : "",
+        data.limit === "time" ? "Search time limit reached. Results may be incomplete." : "",
+        data.shortened ? `${data.shortened} large ${data.shortened === 1 ? "file was" : "files were"} searched only up to 400 KB.` : "",
+        data.unreadable ? `${data.unreadable} items could not be read.` : ""].filter(Boolean).join(" · ");
+      matches.innerHTML = data.matches.map((hit) => `<button type="button" class="rt-files__match" data-files-match="${E(hit.path)}"${hit.line ? ` data-line="${E(hit.line)}"` : ""}>
+        <span class="rt-files__match-path">${E(hit.path)}${hit.line ? ` <small>Line ${E(hit.line)}</small>` : ""}</span>
+        ${hit.snippet ? `<span class="rt-files__match-text">${E(hit.snippet)}</span>` : ""}</button>`).join("");
+    } catch (e) {
+      if (request === searchRequest && proj()?.root === project.root) status.textContent = e.message;
+    }
+  }
   async function listDir(path) {
-    const p = proj(), el = files.el;
+    const p = syncFilesProject(), el = files.el, request = ++fileRequest;
+    openPath = null;
+    setFilesView("browse");
     if (!p) { el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">Open a project in Code mode to browse its files.</div>`; return; }
     try {
       const d = await api(`/agent/tree?project=${encodeURIComponent(p.root)}&path=${encodeURIComponent(path)}`);
+      if (request !== fileRequest || proj()?.root !== p.root) return;
       cwd = d.path;
       const parts = d.path === "." ? [] : d.path.split("/");
       el.querySelector(".rt-files__crumbs").innerHTML = `<button type="button" data-dir=".">${E(p.name)}</button>` +
@@ -48,17 +142,20 @@
       el.querySelector(".rt-files__list").innerHTML = up +
         d.dirs.map((n) => `<button type="button" class="rt-files__item" data-dir="${E((d.path === "." ? "" : d.path + "/") + n)}" data-name="${E(n)}">📁 ${E(n)}</button>`).join("") +
         d.files.map((f) => `<button type="button" class="rt-files__item" data-file="${E((d.path === "." ? "" : d.path + "/") + f.name)}" data-name="${E(f.name)}">📄 ${E(f.name)}<span>${f.size < 1024 ? f.size + " B" : Math.round(f.size / 1024) + " KB"}</span></button>`).join("");
-      el.querySelector(".rt-files__list").hidden = false;
-      el.querySelector(".rt-files__view").innerHTML = ""; openPath = null;
+      el.querySelector(".rt-files__filter").dispatchEvent(new Event("input"));
       W.StrataSidebar.sub(d.path === "." ? p.root : d.path);
-    } catch (e) { el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">${E(e.message)}</div>`; }
+    } catch (e) {
+      if (request === fileRequest && proj()?.root === p.root) el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">${E(e.message)}</div>`;
+    }
   }
-  async function openFile(path, line) {
-    const p = proj(), el = files.el;
+  async function openFile(path, line, fromSearch = false) {
+    const p = syncFilesProject(), el = files.el;
     if (!p) return;
     if (!W.StrataSidebar.isOpen("files")) W.StrataSidebar.show("files");
+    const request = ++fileRequest;
     try {
       const d = await api(`/agent/file?project=${encodeURIComponent(p.root)}&path=${encodeURIComponent(path)}`);
+      if (request !== fileRequest || proj()?.root !== p.root) return;
       openPath = d.path;
       const ext = (d.path.split(".").pop() || "").toLowerCase(), lang = LANG[ext];
       let html = E(d.text);
@@ -67,13 +164,26 @@
       }
       const lines = html.split("\n");
       const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) : ".";
-      el.querySelector(".rt-files__list").hidden = true;
-      el.querySelector(".rt-files__crumbs").innerHTML = `<button type="button" data-dir="${E(dir)}">⬅ ${E(dir === "." ? p.name : dir)}</button> / <b>${E(d.path.split("/").pop())}</b>`;
-      el.querySelector(".rt-files__view").innerHTML = `<div class="rt-files__meta">${E(d.path)} · ${lines.length} lines${d.cut ? " · only the first 400 KB" : ""} · read-only</div>
-        <pre class="rt-files__code hljs">${lines.map((l, i) => `<span class="rt-files__ln${line && i + 1 === line ? " rt-files__ln--hit" : ""}" data-line="${i + 1}"><i>${i + 1}</i>${l || " "}</span>`).join("\n")}</pre>`;
+      setFilesView(fromSearch ? "search" : "browse", true);
+      const back = fromSearch ? `<button type="button" data-files-back>← Back to search results</button>`
+        : `<button type="button" data-dir="${E(dir)}">← ${E(dir === "." ? p.name : dir)}</button>`;
+      el.querySelector(".rt-files__crumbs").innerHTML = `${back} / <b>${E(d.path.split("/").pop())}</b>`;
+      const viewer = el.querySelector(".rt-files__view");
+      const rows = lines.map((text, i) => {
+        const hit = i + 1 === line;
+        return `<span class="rt-files__ln${hit ? " rt-files__ln--hit" : ""}"${hit ? ' tabindex="-1"' : ""} data-line="${i + 1}"><i>${i + 1}</i>${text || " "}</span>`;
+      });
+      viewer.innerHTML = `<div class="rt-files__meta">${E(d.path)} · ${lines.length} lines${d.cut ? " · only the first 400 KB" : ""} · read-only</div>
+        <pre class="rt-files__code hljs">${rows.join("\n")}</pre>`;
       W.StrataSidebar.sub(d.path);
-      if (line) el.querySelector(`[data-line="${line}"]`)?.scrollIntoView({block: "center"});
-    } catch (e) { if (typeof toast === "function") toast("warn", "Could not open the file", e.message); }
+      const target = line && viewer.querySelector(`[data-line="${line}"]`);
+      if (target) {
+        target.scrollIntoView({block: "center"});
+        if (fromSearch) target.focus({preventScroll: true});
+      }
+    } catch (e) {
+      if (request === fileRequest && proj()?.root === p.root && typeof toast === "function") toast("warn", "Could not open the file", e.message);
+    }
   }
   // step cards link here: clicking the file name in "Read calc.py" or "Edit x.py" opens it
   document.addEventListener("click", (e) => {

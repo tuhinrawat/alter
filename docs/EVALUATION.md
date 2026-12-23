@@ -199,6 +199,25 @@ python -u -m http.server 18771 --bind 127.0.0.1
 2. Let active work finish. Use the [terminal host restart block](#update-and-check-the-active-host) with both `managed_project_jobs` checks changed to `host_revision`. Refresh Alter and look for **Update verified**.
 3. On a subsequent UI update, apply the UI patch while leaving the existing tab open. Click the header button to check immediately. **Refresh Alter** means the installed UI changed while the tab was open. Refreshing clears that status. A host update can independently show **Restart terminal host**.
 
+## Verify Files search and sidebar labels on Windows
+
+Deploy the updated page assets and terminal host. Confirm **Update verified** in Alter's header. Create a disposable project from PowerShell:
+
+```powershell
+$project = Join-Path $env:TEMP ('alter-files-search-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path (Join-Path $project 'north'), (Join-Path $project 'west') -Force | Out-Null
+Set-Content -Encoding UTF8 -LiteralPath (Join-Path $project 'north\policy.json') -Value '{', '  "reorder_floor": 12', '}'
+Set-Content -Encoding UTF8 -LiteralPath (Join-Path $project 'west\policy.json') -Value '{', '', '  "reorder_floor": 18', '}'
+$project
+```
+
+1. Open the printed project in Code mode. The right sidebar should show labels such as **Tasks**, **Terminal**, **Files**, and **Preview** beside their icons. Open **Files** by its label, then choose **Search project**.
+2. Search **Contents** for `reorder_floor`. Expect two rows, `north/policy.json` at line 2 with `12`, and `west/policy.json` at line 3 with `18`. Open each row and confirm the corresponding line is highlighted. Use **Back to search results** between them.
+3. Switch to **File names** and search for `policy.json`. Both paths should appear. Switch to **Browse** to check the folder tree and current-folder filter.
+4. Open a different Code project while Files is visible. Its Files panel should clear the old project's search results and show the new folder.
+
+Search skips hidden paths, links, and common dependency and build folders. The result status reports time or match limits and any large files that were read only up to the viewer's 400 KB limit.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

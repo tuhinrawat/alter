@@ -1,4 +1,4 @@
-// richtext-sidebar.js - the right sidebar of Strata's page (local add-on): an icon strip at the right edge and one panel at a
+// richtext-sidebar.js - the right sidebar of Strata's page (local add-on): labeled shortcuts at the right edge and one panel at a
 // time beside the conversation. Panels: Tasks (sessions, helpers, background jobs, GPU queue), Terminal, Changes (git),
 // Plan (task list, mode, file changes), System (GPU, memory, context). Other scripts add panels with StrataSidebar.register.
 // Approvals never live here: they stay above the message box so they cannot be missed.
@@ -32,7 +32,7 @@
     const b = document.createElement("button");
     b.type = "button"; b.className = "rt-sbstrip__btn"; b.dataset.pane = p.id;
     b.title = p.title; b.setAttribute("aria-label", p.title);
-    b.innerHTML = `<span aria-hidden="true">${p.icon}</span><span class="rt-sbstrip__badge" hidden></span>`;
+    b.innerHTML = `<span class="rt-sbstrip__icon" aria-hidden="true">${E(p.icon)}</span><span class="rt-sbstrip__label">${E(p.title)}</span><span class="rt-sbstrip__badge" hidden></span>`;
     strip.append(b);
     const entry = {...p, el, button: b};
     panels.set(p.id, entry);

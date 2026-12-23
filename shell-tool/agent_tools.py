@@ -10,7 +10,9 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
+import time
 from dataclasses import dataclass
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build",
@@ -165,6 +167,77 @@ def search(root, pattern, path=".", glob=None, max_hits=200):
     if not hits:
         return "(no matches)"
     return "\n".join(hits) + (f"\n[stopped at {max_hits} matches; narrow the search]" if len(hits) >= max_hits else "")
+
+
+def project_search(root, query, mode):
+    """Find literal matches the read-only Files viewer can open."""
+    query = query.strip()
+    if not query or len(query) > 200 or any(c in query for c in "\x00\r\n"):
+        raise ToolError("Enter a search term of 1 to 200 characters on one line.")
+    if mode not in ("name", "text"):
+        raise ToolError("Choose Contents or File names.")
+    root = os.path.realpath(root)
+    match = re.compile(re.escape(query), re.IGNORECASE).search
+    expires = time.monotonic() + 5
+    hits, errors = [], []
+    shortened = 0
+
+    def info(path):
+        try:
+            st = os.lstat(path)
+        except OSError as error:
+            errors.append(error)
+            return None
+        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+        return st
+
+    def result(limit=None):
+        return {"matches": hits, "limit": limit, "shortened": shortened, "unreadable": len(errors)}
+
+    for folder, dirs, names in os.walk(root, onerror=errors.append):
+        try:
+            resolve(root, folder)
+        except ToolError:
+            dirs.clear()
+            continue
+        if time.monotonic() >= expires:
+            return result("time")
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS and not name.startswith(".")
+                         and info(os.path.join(folder, name)) is not None)
+        for name in sorted(names):
+            if time.monotonic() >= expires:
+                return result("time")
+            if name.startswith(".") or (mode == "name" and not match(name)):
+                continue
+            full = os.path.join(folder, name)
+            st = info(full)
+            if st is None or not stat.S_ISREG(st.st_mode):
+                continue
+            path = rel(root, full)
+            if mode == "name":
+                hits.append({"path": path})
+            else:
+                try:
+                    text, cut = read_text(resolve(root, full))
+                except ToolError:
+                    continue
+                except OSError as error:
+                    errors.append(error)
+                    continue
+                shortened += cut
+                for i, line in enumerate(text.split("\n"), 1):
+                    found = match(line)
+                    if found:
+                        start = max(0, found.start() - 60)
+                        end = min(len(line), max(start + 250, found.end()))
+                        hits.append({"path": path, "line": i,
+                                     "snippet": ("…" if start else "") + line[start:end].strip() + ("…" if end < len(line) else "")})
+                        if len(hits) >= 100:
+                            break
+            if len(hits) >= 100:
+                return result("matches")
+    return result()
 
 
 # ---------------------------------------------------------------- changes (prepared here, applied after approval)

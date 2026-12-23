@@ -26,6 +26,7 @@ FIXTURES = {
         "Checks.test_a_check_never_breaks_the_edit",
     )),
     "project_search": ("test_codemap.py", ()),
+    "project_file_search": ("test_project_file_search.py", ()),
     "project_commands": ("test_project_commands.py", ()),
     "managed_jobs": ("test_managed_jobs.py", ()),
     "staged_verification": ("test_staged_verification.py", ()),

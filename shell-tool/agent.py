@@ -444,6 +444,17 @@ def handle(method, path, q, body):
         return H.job_api(method, one("job"))
     if path == "/agent/job-stop" and method == "POST":
         return H.job_api(method, str(body.get("job") or ""))
+    if path == "/agent/file-search" and method == "GET":
+        root = one("project")
+        if not root or not os.path.isdir(root):
+            return 400, {"error": "Open a project in Code mode first."}
+        root = os.path.realpath(root)
+        if not any(os.path.normcase(row["root"]) == os.path.normcase(root) for row in recent()):
+            return 403, {"error": "Open this folder as a Code project before searching it."}
+        try:
+            return 200, T.project_search(root, one("query"), one("mode") or "text")
+        except T.ToolError as e:
+            return 400, {"error": str(e)}
     if path == "/agent/tree" and method == "GET":            # M7 Files panel: one folder's entries, inside the project
         root = one("project")
         if not root or not os.path.isdir(root):
