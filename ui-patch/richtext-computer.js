@@ -58,9 +58,8 @@
     } catch (err) {}
     return E(address);
   }
-  function sourceCards(sources) {
-    if (!sources?.length) return "";
-    const read = sources.filter((s) => s.status === "read").length;
+  function sourceCards(sources, read) {
+    if (!sources.length) return "";
     return `<details class="rt-pc__sources"${sources.length > 1 ? " open" : ""}>
       <summary>Browser sources · ${read} of ${sources.length} pages read</summary>
       ${sources.map((s) => {
@@ -79,6 +78,17 @@
         </section>`;
       }).join("")}
     </details>`;
+  }
+  function browserSummary(text) {
+    const render = W.StrataRichText?.markdown;
+    if (typeof render === "function") {
+      try {
+        return `<div class="st-bubble rt-pc__summary">${render(text)}</div>`;
+      } catch (error) {
+        console.warn("Alter could not format the browser result", error);
+      }
+    }
+    return `<div>${E(text).replace(/\r\n?|\n/g, "<br>")}</div>`;
   }
   // a task Qwen started from the chat or Code box: what it is doing and a Stop button, right above the message box
   const strip = document.createElement("div"); strip.className = "rt-pclive"; strip.hidden = true; strip.setAttribute("role", "status");
@@ -108,13 +118,21 @@
     $('[data-pc="stop"]').hidden = !some; $('[data-pc="stop"]').textContent = some > 1 ? `Stop all ${some}` : "Stop now";
     W.StrataSidebar.badge("computer", some);
     if (!t) { $("[data-pc-out]").innerHTML = drawn = ""; return; }
-    const state = t.waiting ? ["wait", "Waiting its turn"] : run ? ["wait", "Working"] : t.done && t.verified ? ["ok", "Done, and checked"] : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"] : ["warn", "Not done"];
     const now = JSON.stringify(t); if (now === drawn) return;        // redrawing would close an opened "Evidence"
     drawn = now;
+    const sources = t.sources || [], read = sources.filter((s) => s.status === "read");
+    const partial = read.some((s) => s.excerpt || s.facts?.length) && sources.some((s) => s.status === "unread");
+    const state = t.waiting ? ["wait", "Waiting its turn"]
+      : run ? ["wait", "Working"]
+      : partial ? ["warn", `Partial result · ${read.length} of ${sources.length} pages read`]
+      : t.done && t.verified ? ["ok", "Done, and checked"]
+      : t.done ? ["warn", (t.parts || []).some((p) => p.state === "not met") ? "Says done, but something is not right" : "Done, but not all of it could be checked"]
+      : ["warn", "Not done"];
+    const summary = !t.summary ? "" : t.app === "Alter's browser" ? browserSummary(t.summary) : `<div>${E(t.summary)}</div>`;
     const html = `<div class="rt-ft__card"><div class="rt-ft__h">${E(t.app || "Apps of its choice")}${t.by ? ` · ${t.by === "brief" ? "for your morning brief" : `asked by Qwen in ${t.by === "code" ? "Code" : "Chat"}`}` : ""}</div><div>${E(t.goal)}</div>
       <div><span class="rt-int__pill rt-int__pill--${state[0]}">${state[1]}</span>${run ? "" : ` <small>${t.secs} s</small>`}</div>
       <ol class="rt-pc__steps">${t.steps.map(stepHtml).join("")}</ol>
-      ${t.summary ? `<div>${E(t.summary)}</div>` : ""}${sourceCards(t.sources)}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
+      ${summary}${sourceCards(sources, read.length)}${(t.parts || []).length ? `<div class="rt-f__lab">Checked part by part</div><ul class="rt-pc__parts">${t.parts.map(partHtml).join("")}</ul>` : ""}</div>`;
     const set = () => { $("[data-pc-out]").innerHTML = html; }; if ($("[data-ac]").open && $("[data-ac-find]")) steady(set); else set();
   }
   async function poll() {

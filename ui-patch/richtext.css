@@ -1519,6 +1519,8 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-vfy__review { margin-top: 4px; }
 .rt-vfy__review summary { cursor: pointer; }
 
+.rt-pc__summary { min-width: 0; overflow-wrap: anywhere; }
+.rt-pc__summary > p:first-child { margin-top: 0; }
 .rt-pc__sources summary { cursor: pointer; font-weight: 600; }
 .rt-pc__source { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--st-line); border-radius: 6px; overflow-wrap: anywhere; }
 .rt-pc__source small, .rt-pc__source-state { color: var(--st-ink-muted); font-size: var(--st-fs-xs); }

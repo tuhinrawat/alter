@@ -298,11 +298,11 @@ window.StrataHostBase = (location.port === "8080" && /^(127\.0\.0\.1|localhost)$
         if (typeof root.toast === "function") root.toast("warn", "Could not copy code", String(error.message || error));
       }
     });
-    const chat = document.getElementById("chat");
-    if (chat) chat.addEventListener("click", (e) => {
+    document.addEventListener("click", (e) => {
       const b = e.target.closest("[data-rt-copy]");
-      if (!b) return;
-      const t = b.closest(".rt-table").querySelector("table");
+      if (!b?.closest("#chat, .rt-pc__summary")) return;
+      const t = b.closest(".rt-table")?.querySelector("table");
+      if (!t) return;
       const text = tableText(t, b.dataset.rtCopy);
       if (typeof copyText === "function") copyText(text, b); else navigator.clipboard.writeText(text);
       const was = b.textContent; b.textContent = "Copied"; setTimeout(() => { b.textContent = was; }, 1200);

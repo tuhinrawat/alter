@@ -190,8 +190,8 @@ python -u -m http.server 18771 --bind 127.0.0.1
 
    > Compare the reorder floor at http://127.0.0.1:18771/north.html and http://127.0.0.1:18771/west.html. Gather the same field, Reorder floor, from both pages. Show each value with the exact source address and supporting text.
 
-3. Open **Browser sources** when the task finishes. Both rows should be titled **Reorder Policy**. Check that North Dock's URL is paired with **12** and West Dock's URL with **18**, each with its own supporting quote.
-4. Repeat with the same north URL and `http://127.0.0.1:18772/west.html` as the second URL. Leave port 18772 outside Accounts. North should still show **12**, and the second source should show **Unread**. Press **Ctrl+C** in the server window when finished.
+3. Check that a Markdown table in the comparison summary renders as a table. Open **Browser sources**. Both rows should be titled **Reorder Policy**. Check that North Dock's URL is paired with **12** and West Dock's URL with **18**, each with its own supporting quote.
+4. Repeat with the same north URL and `http://127.0.0.1:18772/west.html` as the second URL. Leave port 18772 outside Accounts. The task should show **Partial result · 1 of 2 pages read**. North should still show **12**, and the second source should show **Unread** with the reason. Press **Ctrl+C** in the server window when finished.
 
 ## Run the local regression baseline
 
