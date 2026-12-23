@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report records Windows verification through E05 staged verification at `7f70c89` with the UI fix at `6524a96`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report records Windows verification including the C01 browser source benchmark at `a5ff52c`, E05 staged verification with the UI fix at `6524a96`, P06 repair timings at `252359e`, and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -276,6 +276,17 @@ The Windows trial used disposable `A-off` and `A-on` projects. The saved `A-off`
 | `A-off` denied Run & Test rerun | The project tests card showed **Not run**, displayed the denial reason, and left the exit code blank. |
 
 The `A-on` request review initially treated the failed test result as a command that never executed. The follow-up at `b1fdfc3` passed local regression with an actual `Exit 1` and a simulated reviewer that misclassified the run. Windows verification covers the recorded test and approval outcomes. [Windows reproduction steps](EVALUATION.md#e05-staged-verification-on-windows)
+
+## C01 browser source attribution on Windows
+
+The `browser_sources` regression fixture passed. The live two-page benchmark ran on `a5ff52c` and returned `PASS` and `1/1 correct` in 35.7 seconds, with six steps, zero approval cards, and `verified=True`. Both pages used the title **Test desk**.
+
+| Page | Verified value | Supporting text |
+| --- | --- | --- |
+| `/c01/north` | 12 units | `North Dock: Reorder floor: 12 units.` |
+| `/c01/west` | 18 units | `West Dock: Reorder floor: 18 units.` |
+
+The elevated PowerShell attempts ended before the browser handshake in both launch modes. The benchmark passed when rerun from standard PowerShell. The interactive **Browser sources** panel check is pending. [Windows reproduction steps](EVALUATION.md#c01-browser-source-attribution-on-windows)
 
 ## Reproduce the checks
 

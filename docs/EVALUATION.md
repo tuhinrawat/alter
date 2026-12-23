@@ -147,7 +147,7 @@ Update both Alter checkouts and reapply the UI patch. Use the [terminal host res
 
 ### Run the two-page benchmark
 
-With the usual model loaded in Switcher, run:
+With the usual model loaded in Switcher, open PowerShell normally from Start and run:
 
 ```powershell
 Set-Location F:\alter
@@ -162,6 +162,15 @@ If the browser fails to launch, the benchmark prints the startup stage, the brow
 ```powershell
 python -I -B .\shell-tool\desktop\tests\eval_web.py --visible 1 'browser source attribution'
 ```
+
+If Chrome exits with code `0` during the handshake and produces no startup log, check the PowerShell session's privileges. The observed Windows failure cleared when the same benchmark was run from a standard session.
+
+```powershell
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+```
+
+The expected value is `False`. If it returns `True`, open PowerShell normally from Start and rerun the benchmark there.
 
 ### See the result in Alter
 
