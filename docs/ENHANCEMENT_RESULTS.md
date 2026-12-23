@@ -1,6 +1,6 @@
 # Alter enhancement results
 
-This report records Windows verification through E03 Run & Test at `531460f`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
+This report records Windows verification through E04 managed project jobs at `a3f337d`, including the P06 repair timings at `252359e` and the P05 release baseline at `e5bfca9`. The earlier Windows checks through `1130e09` were measured on 22 December 2026.
 
 ## Release summary
 
@@ -23,6 +23,7 @@ This report records Windows verification through E03 Run & Test at `531460f`, in
 | P06 · Compact verification pilot | Shorter local reviewer verdicts, with full-format fallback and a checklist coverage retry. | Both formats passed 12/12 fixed-input trials and 2/2 full repairs at 256K on Windows. Median verification time in the full repairs fell from 10.453 s to 6.199 s. | [`bdca095`](https://github.com/tuhinrawat/alter/commit/bdca095) |
 | P06 · Compact verification in Code UI | Three paired Windows Code tasks with the same starting projects and acceptance checks. | All six final runs passed. Verification was faster on all three tasks. Active request time improved on two tasks and increased on the failing-test fix. | [`b0ee15e`](https://github.com/tuhinrawat/alter/commit/b0ee15e) |
 | E03 · Project Run & Test | Detects project commands, shows the command and working folder for approval, and reports the exit status and transcript in Code. | On Windows, the Python preset showed the expected failing test before repair and three passing tests after repair. A manual command confirmed the working folder after switching projects. | [`531460f`](https://github.com/tuhinrawat/alter/commit/531460f) |
+| E04 · Managed project jobs | Tasks associates jobs with their projects, logs, preview ports and reported build outputs. Preview restores the selected running job after a browser refresh. | The Windows operator reported completing the two-preview UI checks. The local regression also verified isolated stop, port conflicts, and artifact reporting. | [`a3f337d`](https://github.com/tuhinrawat/alter/commit/a3f337d) |
 
 The Windows `sync.ps1` deployment helper was also used to pull both checkouts, refresh the UI patch and restart the running host before the live comparison. [Deployment commits](https://github.com/tuhinrawat/alter/compare/dc0d549...0093605) The M04 deployment follow-up added verification for both checkouts, the restarted host and served browser assets. The live screenshots confirm the full meter was running. [Deployment follow-up](https://github.com/tuhinrawat/alter/commit/1130e09)
 
@@ -255,6 +256,12 @@ The Windows Code UI trial used disposable `A-off` and `B-off` fixtures on `53146
 | `A-off` after repairing `orders.py` | `python -B -m unittest -v` | The Run & Test card showed `Exit 0`, all three tests passing, and the saved terminal transcript. |
 
 The same Python preset showed both outcomes in the Code log. The working-folder check used the manual command option. [Windows reproduction steps](EVALUATION.md#e03-project-run--test-on-windows)
+
+## E04 managed project jobs on Windows
+
+The Windows operator reported completing the two-preview UI procedure on `a3f337d`. The procedure covers opening both project previews, restoring the selected preview after a browser refresh, and stopping one job while the other stays available.
+
+The local `managed_jobs` fixture also ran two HTTP servers through Alter's approval and job APIs and checked their responses after stopping one server. It verified conflicting port claims, access to job logs after clearing the Terminal transcript, and artifact paths reported by a completed build. [Windows reproduction steps](EVALUATION.md#e04-two-project-previews-on-windows)
 
 ## Reproduce the checks
 
