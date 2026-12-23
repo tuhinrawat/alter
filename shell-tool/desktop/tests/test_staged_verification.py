@@ -225,6 +225,30 @@ class Verification(unittest.TestCase):
         self.assertNotIn("exit", denied)
         self.assertNotIn("transcript", denied)
 
+    def test_decline_blocks_a_repeat_only_in_the_same_code_session(self):
+        command = "python -B -m unittest -v"
+        seen = []
+
+        def decline_on_card(message):
+            if message.startswith("asked "):
+                card = host.pending[message.split()[1]]
+                seen.append(card["session"])
+                card["decision"] = "deny"
+                card["event"].set()
+
+        with patch.multiple(host, pending={}, denied={}, by_call={}, log=decline_on_card), \
+                patch.object(host.jobplan, "covers", return_value=False), \
+                patch.object(host.autoapprove, "on", return_value=False):
+            def ask(session, force=False):
+                return host.ask(command, "Verification tests", False, None, self.shell,
+                                {"session": session, "kind": "command", "require_approval": force})[0]
+
+            self.assertEqual(ask("first-session"), "deny")
+            self.assertEqual(ask("first-session"), "repeat")
+            self.assertEqual(ask("independent-session"), "deny")
+            self.assertEqual(ask("first-session", force=True), "deny")
+        self.assertEqual(seen, ["first-session", "independent-session", "first-session"])
+
     def test_review_distinguishes_a_failed_test_run_from_a_command_that_never_ran(self):
         self.edit("0")
         failed = self.check()

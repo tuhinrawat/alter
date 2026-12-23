@@ -354,7 +354,7 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
         log(f"covered by the plan: {command[:300]}")
         card_event(extra, "allow", 0, covered=True, rid=rid)
         return "allow", None if (extra or {}).get("kind") else transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd, description=description + " (in the plan you approved)", status="running")
-    key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
+    key = ((extra or {}).get("session"), key or " ".join(command.split()).lower())
     if not force and (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
         entry = transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
                                description=description + " (always allowed)", status="running")
