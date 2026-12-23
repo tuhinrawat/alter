@@ -129,6 +129,13 @@ class Session:
         log(f"terminal restarted: {why}")
         self.start()
 
+    def close(self):
+        with self.run_lock:
+            if self.p.poll() is None:
+                kill_tree(self.p.pid, timeout=8)
+                self.p.wait(timeout=5)
+            self.p.stdin.close()
+
     def run(self, command, timeout, entry, *, cwd=None, stopped=None, test_scope=None):
         with self.run_lock:
             if stopped is not None and stopped.is_set():
@@ -407,7 +414,7 @@ def run_tool(args, call_id, sess=None, extra=None):
     return text, failed
 
 
-def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, cwd=None, test_scope=None):
+def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, cwd=None, test_scope=None, prepare=None):
     global last_used
     sess = sess or session
     last_used = time.time()
@@ -433,6 +440,13 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
     if stopped is not None and stopped.is_set():
         transcript.update(entry, status="cancelled")
         return "Stopped before the command started.", True, {"execution": "not_run", "reason": "Stopped before the command started."}
+    if prepare is not None:
+        try:
+            sess = prepare()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            reason = f"Could not prepare the commit checkout: {error}"
+            transcript.update(entry, status="failed")
+            return reason, True, {"execution": "not_run", "reason": reason}
     if cwd and (not os.path.isdir(cwd) or os.path.normcase(os.path.realpath(cwd)) != os.path.normcase(cwd)):
         transcript.update(entry, status="cancelled")
         return ("The approved project folder changed. Open Run & Test again.", True,
@@ -454,7 +468,8 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
         opts["test_scope"] = test_scope
     text, code, errors, restarted, cwd_after = sess.run(command, timeout, entry, **opts)
     secs = time.time() - t0
-    seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
+    seen = [] if prepare is not None else pages.noticed(command + "\n" + text, t0,
+        "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())
     preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
     evidence = None
     if owner is not None and verification.test_runner(command):
@@ -465,7 +480,7 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
                 evidence[key] = entry[key]
     outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner, evidence=evidence)
     project = (extra or {}).get("project")
-    if project and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:
+    if project and prepare is None and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:
         start_folder = cwd or os.path.realpath((extra or {}).get("project_cwd") or project)
         reported = managed_jobs.JobOutput(start_folder, project)
         for line in text.splitlines():

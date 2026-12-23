@@ -43,6 +43,15 @@ def latest_tracked_test(entries):
     return None, None
 
 
+def commit_test_result(entry):
+    if entry["status"] in ("waiting", "running"):
+        return {"status": entry["status"]}
+    if entry.get("outcome_unknown"):
+        return {"status": "incomplete", "detail": "The terminal host stopped before recording the result."}
+    row = test_row(entry, entry["args"]["command"], 0, os.path.normcase(entry["args"]["cwd"]))
+    return {key: row[key] for key in ("status", "detail", "exit", "count", "transcript") if key in row}
+
+
 def current_test_files(project, entry, versions=None):
     outcome = entry["outcome"]
     before, after = outcome["test_files_start"], outcome["test_files_end"]

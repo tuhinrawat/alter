@@ -211,13 +211,14 @@
     return render(text);
   }
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], read_files: ["📚", "Read files"], search_files: ["🔎", "Search"], code_map: ["🗺", "Code map"], find_symbol: ["🎯", "Find uses"], edit_file: ["✏️", "Edit"],
-                write_file: ["📝", "Write"], run_command: ["⌨", "Run"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
+                write_file: ["📝", "Write"], run_command: ["⌨", "Run"], test_commit: ["⌨", "Test commit"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
                 show_page: ["▣", "Show a page"], price_data: ["📈", "Prices"], compare_options: ["⚖", "Compare options"], make_report: ["📊", "Make a file"], find_files: ["🔎", "Find files"], change_files: ["🗂", "Change files"], pc_settings: ["🎛", "Windows settings"], morning_brief: ["☀", "Morning brief"], read_long: ["📚", "Read a long text"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);
-    return a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || a.run_id || (a.todos ? `${a.todos.length} items` : "") || "";
+    return e.commit_test ? `${e.commit_test.slice(0, 10)} · ${a.command}` :
+      a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || a.run_id || (a.todos ? `${a.todos.length} items` : "") || "";
   }
   function draw(e) {
     let el = nodes.get(e.id);
@@ -571,7 +572,7 @@
       used = typeof d.used === "number" ? d.used : used;
       contextBudget = d.context_budget || null;
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));
-      if (wasRunning && !running && !gitEl.hidden) gitLoad();
+      if (!gitEl.hidden && ((wasRunning && !running) || d.entries.some((e) => e.commit_test && e.status === "running"))) gitLoad();
       empty.hidden = log.children.length > 0;
       const row = railList.querySelector(`[data-session="${CSS.escape(sid)}"]`);      // the session's node in the rail shows its live title
       if (row && d.title) { const t = row.querySelector(".rt-code__sessionrowname"); if (t.textContent.replace(/^● /, "") !== d.title) t.textContent = (d.running ? "● " : "") + d.title; }
@@ -790,6 +791,8 @@
     if (button.hasAttribute("data-git-refresh")) gitLoad();
     else if (button.hasAttribute("data-git-review")) openGitReview(button);
     else if (button.hasAttribute("data-git-branch")) gitBranch();
+    else if (button.hasAttribute("data-git-test-commit")) testCommit(button);
+    else if (button.dataset.codeTranscript) W.StrataTerminal?.download(button.dataset.codeTranscript);
     else if (gitFile) gitDiff(gitFile);
     else if (discard) gitDiscard(discard);
     else if (review) askReview(review, name);
@@ -828,13 +831,52 @@
           <button type="button" class="rt-git__path" data-git-file="${E(f.path)}">${E(f.path)}</button>
           ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
       }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
-      gitEl.querySelector(".rt-git__log").innerHTML = d.log.length ? `<div class="rt-git__logtitle">Recent commits</div>` + d.log.map((l) => `<div>${E(l)}</div>`).join("") : "";
+      drawCommitHistory(d.commits, d.test_recipe);
       reviewButton.disabled = !gitSelected.size;
       wtLoad();
     } catch (e) {
       if (project?.root !== root || request !== gitRequest) return;
       reviewButton.disabled = true;
       gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`;
+    }
+  }
+  let commitTestRequest = false;
+  function drawCommitHistory(commits, recipe) {
+    const log = gitEl.querySelector(".rt-git__log");
+    log.innerHTML = commits?.length ? `<div class="rt-git__logtitle">Recent commits</div>` + commits.map((commit) => {
+      const test = commit.test;
+      const pending = test?.status === "waiting" || test?.status === "running";
+      const badge = test ? (pending ? (test.status === "waiting" ? "Awaiting approval" : "Testing commit") : checkBadge(test.status)) : "";
+      const detail = test?.count ? `${test.count} ${test.count === 1 ? "test" : "tests"} · `
+        + `Exit ${test.exit}` : Number.isInteger(test?.exit) ? `Exit ${test.exit}` : "";
+      return `<div class="rt-git__commitrow">
+        <div><code title="${E(commit.hash)}">${E(commit.short)}</code> ${E(commit.subject)}</div>
+        ${badge ? `<div>${badge}${detail ? ` · ${E(detail)}` : ""}</div>` : ""}
+        ${test?.detail ? `<div class="rt-vfy__detail">${E(test.detail)}</div>` : ""}
+        <div class="rt-git__commitactions">
+          ${recipe ? `<button type="button" class="rt-code__btn" data-git-test-commit="${E(commit.hash)}" data-test-recipe="${E(recipe.id)}"
+            title="${E(recipe.command)}"${pending || running || commitTestRequest ? " disabled" : ""}>Test this commit</button>` : ""}
+          ${test?.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
+        </div></div>`;
+    }).join("") + (recipe ? "" : `<div class="rt-vfy__detail">Run a project test to enable testing a commit.</div>`) : "";
+  }
+  async function testCommit(button) {
+    if (commitTestRequest || running || !project || !sid || button.disabled) return;
+    const target = {project: project.root, session: sid, id: "test-commit",
+      commit: button.dataset.gitTestCommit, test: button.dataset.testRecipe};
+    if (mode !== "code") setMode("code");
+    commitTestRequest = true;
+    button.disabled = true;
+    try {
+      await api("/agent/project-commands", target);
+      if (sameRunTarget(target)) {
+        running = true;
+        poll();
+      }
+    } catch (e) { say("warn", "Could not request commit test", e.message); }
+    finally {
+      commitTestRequest = false;
+      if (project?.root === target.project) gitLoad();
     }
   }
   async function askReview(what, name) {

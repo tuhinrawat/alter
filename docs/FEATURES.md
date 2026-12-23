@@ -56,6 +56,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Resuming Code work.** When you reopen a saved session and send a message, Alter gives the local model a short record of earlier requests, edits, test results, and actions whose outcomes are unknown. The Code session shows a note when it loads that record. Alter also includes this record after summarising older conversation context.
 - **Interrupted Code tasks.** After a terminal host restart, an interrupted request shows its last recorded edit and any actions with an unknown outcome. **Resume task** asks Qwen to inspect the current project and continue the original request. Shell commands proposed during recovery each require approval. [Windows verification](EVALUATION.md#verify-interrupted-code-task-recovery-on-windows)
 - **Changes panel:** inspect Git status and diffs, create a branch, and select files for **Review and commit**. The review shows the selected diff and whether those working files match a recorded passing test. **Commit selected files** records the reviewed Git tree. [Windows verification](EVALUATION.md#verify-review-and-commit-on-windows)
+- **Test this commit:** in **Changes → Recent commits**, approve the project's latest recorded foreground test command against a temporary checkout of an exact commit. Results appear beside the commit hash. [Windows verification](EVALUATION.md#verify-test-this-commit-on-windows)
 
 ## Frontier supervision
 

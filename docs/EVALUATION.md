@@ -361,6 +361,36 @@ git -C $project status --short
 
 The review uses the selected working-file contents. Git hooks still run for the commit. A review must be refreshed if the branch or selected contents change before confirmation.
 
+## Verify Test this commit on Windows
+
+Deploy the updated UI and terminal host and confirm **Update verified**. In PowerShell, create a disposable repository with a test that needs a local marker.
+
+```powershell
+$commitProject = Join-Path $env:TEMP ('alter-commit-test-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $commitProject | Out-Null
+git -C $commitProject init -b main
+git -C $commitProject config user.name 'Alter test'
+git -C $commitProject config user.email 'alter-test@example.test'
+@'
+from pathlib import Path
+import unittest
+
+class CommitTest(unittest.TestCase):
+    def test_marker_is_present(self):
+        self.assertTrue(Path("marker.txt").is_file())
+'@ | Set-Content -Encoding ASCII (Join-Path $commitProject 'test_marker.py')
+git -C $commitProject add -- test_marker.py
+git -C $commitProject commit -m 'Add marker test'
+'Local marker' | Set-Content -Encoding ASCII (Join-Path $commitProject 'marker.txt')
+$commitProject
+```
+
+1. Open the printed project in **Code**. Choose **Run & Test → Python tests → Request approval**, then click **Run**. Expect one passing test in the working folder. This records the test command for later use.
+2. Open **Changes → Recent commits**. Click **Test this commit** beside **Add marker test**. Check that approval names that commit and shows a temporary checkout path. Click **Run**. The badge beside the hash should show **Failed**, and the output should show the missing marker assertion. The working folder still contains `marker.txt`.
+3. Select `marker.txt` in **Changes → Review and commit**. Commit it with the message `Add marker`. Click **Test this commit** on the new commit and approve **Run**. Expect **Passed · 1 test**, while the earlier commit retains its failed result.
+
+Alter runs the recorded command in a fresh terminal from the temporary checkout. The checkout contains the selected commit's files. Project environments or dependencies stored outside those committed files can affect whether the command runs successfully.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

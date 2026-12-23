@@ -423,6 +423,8 @@
 .rt-git-review [data-review-status] { color: var(--st-danger-text); }
 .rt-git__log { font: 400 11px var(--st-font-mono); color: var(--st-ink-muted); }
 .rt-git__logtitle { font: 600 10px var(--st-font); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 2px; }
+.rt-git__commitrow { padding: 6px 0; border-bottom: 1px solid var(--st-line-soft); overflow-wrap: anywhere; }
+.rt-git__commitactions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .rt-git__none { color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
 
 /* ---------------------------------------------------------------- Code mode, Phase 3 */

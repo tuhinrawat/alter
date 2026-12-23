@@ -257,10 +257,34 @@ async function testCommitReview() {
   assert.equal(dialog.open, false);
 }
 
+async function testCommitHistory() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  let commitTestRequest"), code.indexOf("  async function askReview("));
+  const log = {innerHTML: ""}, calls = [];
+  const bind = new Function("gitEl", "api", "E", "checkBadge", "poll", "gitLoad", "say", `
+    const project = {root: "fixture"}, sid = "session";
+    let running = false, mode = "code";
+    const sameRunTarget = (target) => target.session === sid;
+    ${source}
+    return {drawCommitHistory, testCommit};
+  `);
+  const history = bind({querySelector: () => log}, async (...args) => calls.push(args), (s) => String(s),
+    (s) => s, () => {}, () => {}, (...args) => assert.fail(args.join(" ")));
+  const hash = "a".repeat(40);
+  const commit = {hash, short: "aaaaaaaa", subject: "Commit", test: {status: "failed", count: 1, exit: 1, transcript: "t"}};
+  history.drawCommitHistory([commit], {id: "recorded-test", command: "python -B -m unittest -v"});
+  assert.match(log.innerHTML, /aaaaaaaa[\s\S]*failed[\s\S]*1 test · Exit 1[\s\S]*Test this commit[\s\S]*Download test output/);
+  assert.equal(calls.length, 0);
+  await history.testCommit({dataset: {gitTestCommit: hash, testRecipe: "recorded-test"}});
+  assert.deepEqual(calls, [["/agent/project-commands", {project: "fixture", session: "session", id: "test-commit",
+    commit: hash, test: "recorded-test"}]]);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
   await testCommitReview();
-  console.log("Request status, prompt restore, Code resume, verification, and commit review checks passed.");
+  await testCommitHistory();
+  console.log("Request status, prompt restore, Code resume, verification, commit review, and commit test checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

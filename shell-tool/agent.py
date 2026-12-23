@@ -15,12 +15,14 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 from functools import lru_cache
+from types import SimpleNamespace
 
 import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
@@ -280,11 +282,24 @@ def list_sessions(root):
     return out
 
 
-def session_test_record(sid, title, mode, running, entries):
+def session_test_records(sid, title, root, mode, running, entries):
     test, card = verification.latest_tracked_test(entries)
-    if test:
-        return {"session": sid, "title": title, "card": card, "busy": running, "can_run": mode != "plan", "test": test}
-    return None
+    tracked = {"session": sid, "title": title, "card": card, "busy": running, "can_run": mode != "plan", "test": test} if test else None
+    commits, recipe = {}, None
+    for entry in reversed(entries):
+        commit = entry.get("commit_test")
+        if commit and commit not in commits:
+            commits[commit] = ({**entry, "status": "stopped", "outcome_unknown": True}
+                               if not running and entry["status"] in ("waiting", "running") else entry)
+        if recipe is None and entry.get("name") == "run_command":
+            args, outcome = entry.get("args"), entry.get("outcome") or {}
+            if (isinstance(args, dict) and not args.get("background") and outcome.get("start_cwd") == root
+                    and type(outcome.get("exit_code")) is int and outcome.get("test_count") != 0
+                    and not outcome.get("interrupted") and not entry.get("outcome_unknown")
+                    and entry.get("status") in ("done", "error")
+                    and verification.test_runner(str(args.get("command") or ""))):
+                recipe = entry
+    return {"tracked": tracked, "commits": commits, "recipe": recipe}
 
 
 @lru_cache(maxsize=256)
@@ -294,16 +309,16 @@ def saved_test_record(path, _signature):
         with open(path, encoding="utf-8") as f:
             s = json.load(f)
         if not s.get("kind"):
-            return session_test_record(s["id"], s["title"], s.get("mode", "ask"), False, s["entries"])
+            return session_test_records(s["id"], s["title"], os.path.normcase(s["root"]), s.get("mode", "ask"), False, s["entries"])
     except (OSError, ValueError, KeyError):
         pass
     return None
 
 
-def latest_project_test(root):
+def project_test_records(root):
     normal = os.path.normcase(root)
     with lock:
-        live = {s.id: session_test_record(s.id, s.title, s.mode, s.running, s.entries)
+        live = {s.id: session_test_records(s.id, s.title, normal, s.mode, s.running, s.entries)
                 for s in sessions.values() if not s.kind and os.path.normcase(s.root) == normal}
     folder = os.path.join(pdir(root), "sessions")
     records = list(live.values())
@@ -316,7 +331,16 @@ def latest_project_test(root):
             records.append(saved_test_record(path, (stat.st_mtime_ns, stat.st_size, stat.st_ino)))
         except OSError:
             continue
-    return max((record for record in records if record), key=lambda record: record["test"]["time"], default=None)
+    return [record for record in records if record]
+
+
+def latest_project_test(root):
+    return max((r["tracked"] for r in project_test_records(root) if r["tracked"]),
+               key=lambda record: record["test"]["time"], default=None)
+
+
+def latest_test_recipe(records):
+    return max((r["recipe"] for r in records if r["recipe"]), key=lambda entry: entry["time"], default=None)
 
 
 def project_test_notice(root):
@@ -729,7 +753,23 @@ def project_command_api(method, one, body):
         return 200, {"cwd": root, "commands": project_commands.discover(root)}
 
     key = body.get("id")
-    if key != "rerun":
+    commit = None
+    if key == "test-commit":
+        commit = body.get("commit")
+        if not isinstance(commit, str) or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+            return 400, {"error": "Select a commit by its full Git hash."}
+        code, resolved = git(root, "rev-parse", "--verify", commit + "^{commit}")
+        if code or resolved.strip() != commit:
+            return 404, {"error": "That commit is unavailable in this project."}
+        recipe = latest_test_recipe(project_test_records(root))
+        if not recipe or recipe["id"] != body.get("test"):
+            return 409, {"error": "The recorded test command changed. Refresh Changes and choose the commit again."}
+        recorded = recipe["args"]
+        args = {"command": recorded["command"], "background": False}
+        if "timeout_s" in recorded:
+            args["timeout_s"] = recorded["timeout_s"]
+        label = f"Test commit {commit} in a clean checkout"
+    elif key != "rerun":
         command = body.get("command")
         if not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\x00" in command:
             return 400, {"error": "Enter a command of up to 8,000 characters."}
@@ -761,7 +801,9 @@ def project_command_api(method, one, body):
             label = "Re-run tests from Verification"
         stopped = s.project_command_stop = threading.Event()
         s.running, s.stop, s.phase = True, False, "waiting for command approval"
-        entry = s.add(kind="tool", name="run_command", args={**args, "cwd": root}, status="running", project_command=True)
+        entry = s.add(kind="tool", name="test_commit" if commit else "run_command", args={**args, "cwd": root},
+                      status="waiting" if commit else "running", project_command=True,
+                      **({"commit_test": commit} if commit else {}))
     threading.Thread(target=run_project_command, args=(s, root, args, label, entry, stopped, test_scope), daemon=True).start()
     return 200, {"ok": True}
 
@@ -770,6 +812,46 @@ def record_verification(s, entries, changes, review=None):
     root = os.path.normcase(os.path.realpath(s.root))
     if summary := verification.summarize(entries, changes, root, review):
         s.add(kind="verification", **summary)
+
+
+def run_commit_checkout(s, root, args, extra, entry, stopped):
+    folder = tempfile.TemporaryDirectory(prefix="ct-", dir=pdir(root), ignore_cleanup_errors=True)
+    checkout = os.path.realpath(os.path.join(folder.name, "checkout"))
+    hooks = os.path.join(folder.name, "hooks")
+    command_shell = None
+
+    def prepare():
+        nonlocal command_shell
+        s.upd(entry, status="running")
+        s.phase = "preparing clean commit checkout"
+        commit = entry["commit_test"]
+        os.mkdir(hooks)
+        try:
+            git_review.checked(lambda *a: git(root, *a, timeout=120), "clone", "--quiet", "--shared", "--no-checkout", "--", root, checkout)
+            git_review.checked(lambda *a: git(checkout, *a, timeout=120), "-c", f"core.hooksPath={hooks}",
+                               "checkout", "--detach", "--quiet", commit)
+            if git_review.checked(lambda *a: git(checkout, *a), "rev-parse", "HEAD").strip() != commit:
+                raise RuntimeError("Git did not check out the selected commit.")
+        except git_review.ReviewError as error:
+            raise RuntimeError(str(error)) from error
+        if stopped.is_set():
+            raise RuntimeError("Stopped before the test started.")
+        s.phase = "testing commit"
+        command_shell = H.Session(cwd=checkout)
+        return command_shell
+
+    try:
+        s.upd(entry, args={**entry["args"], "cwd": checkout})
+        s.save()
+        return H.run_tool_with_outcome(args, None, SimpleNamespace(cwd=root), extra, owner=s.id, cwd=checkout, prepare=prepare)
+    finally:
+        try:
+            if command_shell is not None:
+                command_shell.close()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            H.log(f"could not close commit test terminal: {error}")
+        finally:
+            folder.cleanup()
 
 
 def run_project_command(s, root, args, label, entry, stopped, test_scope=None):
@@ -781,9 +863,13 @@ def run_project_command(s, root, args, label, entry, stopped, test_scope=None):
         rid = usage.begin("code", stable_prefix=stable_prefix_enabled(), bounded_observations=observations.enabled())
         began = time.perf_counter()
         with usage.attributed(rid):
-            result, failed, outcome = H.run_tool_with_outcome({**args, "description": label}, None, terminal(root),
-                {"session": s.id, "project": root, "kind": "command", "require_approval": True, "stopped": stopped},
-                owner=s.id, cwd=root, test_scope=test_scope)
+            command = {**args, "description": label}
+            extra = {"session": s.id, "project": root, "kind": "command", "require_approval": True, "stopped": stopped}
+            if entry.get("commit_test"):
+                result, failed, outcome = run_commit_checkout(s, root, command, extra, entry, stopped)
+            else:
+                result, failed, outcome = H.run_tool_with_outcome(command, None, terminal(root), extra,
+                                                                 owner=s.id, cwd=root, test_scope=test_scope)
         status = "stopped" if stopped.is_set() else "error" if failed else "done"
         usage.event(rid, "tool", "run_command", secs=time.perf_counter() - began, ok=not failed,
                     result=usage.result_of(result) if not failed else status)
@@ -795,7 +881,8 @@ def run_project_command(s, root, args, label, entry, stopped, test_scope=None):
         try:
             if rid:
                 usage.end(rid, status, steps=1)
-            record_verification(s, [entry], [], {"status": "not_run", "detail": "Run & Test only runs the selected command."})
+            if not entry.get("commit_test"):
+                record_verification(s, [entry], [], {"status": "not_run", "detail": "Run & Test only runs the selected command."})
             s.save()
         finally:
             with lock:
@@ -1955,9 +2042,21 @@ def git_api(method, path, one, body):
             branch, files = git_review.status(run_git)
         except git_review.ReviewError as error:
             return error.status, {"error": str(error)}
-        _, log_out = git(root, "log", "--oneline", "-8")
+        log_code, log_out = git(root, "log", "-8", "-z", "--format=%H%x00%h%x00%s")
+        history = log_out.split("\0") if log_code == 0 else []
+        records = project_test_records(root)
+        recipe = latest_test_recipe(records)
+        commits = []
+        for commit, short_hash, subject in zip(history[::3], history[1::3], history[2::3]):
+            attempt = max((r["commits"][commit] for r in records if commit in r["commits"]),
+                          key=lambda entry: entry["time"], default=None)
+            result = verification.commit_test_result(attempt) if attempt else None
+            if result and result.get("transcript") and not H.transcript.available(result["transcript"]):
+                result.pop("transcript")
+            commits.append({"hash": commit, "short": short_hash, "subject": subject, "test": result})
         _, branches = git(root, "branch", "--format=%(refname:short)")
-        return 200, {"branch": branch, "files": files[:500], "log": log_out.strip().splitlines(), "branches": branches.split()}
+        return 200, {"branch": branch, "files": files[:500], "branches": branches.split(), "commits": commits,
+                     "test_recipe": {"id": recipe["id"], "command": recipe["args"]["command"]} if recipe else None}
     if path == "/agent/git/diff":
         f = one("path")
         T.resolve(root, f)                                   # stays inside the project

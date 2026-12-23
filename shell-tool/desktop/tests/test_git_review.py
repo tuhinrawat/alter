@@ -1,6 +1,8 @@
 """Review and commit selected working files through the real Code Git routes."""
 
 import shutil
+import shlex
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,8 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "research"))
+sys.path[:0] = [str(ROOT / "research"), str(Path(__file__).resolve().parent)]
 from benchmark_long_session import load_agent
+from test_managed_jobs import host
 
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")
@@ -114,6 +117,85 @@ class GitReview(unittest.TestCase):
         result = self.preview(["policy.json"])
         self.assertEqual(result["evidence"]["changed"], ["policy.json"])
         self.assertEqual(result["test"]["session"], recorded.id)
+
+    def test_commit_tests_use_the_approved_commit_and_keep_local_files_out(self):
+        self.write("test_policy.py", 'import unittest\nfrom pathlib import Path\n\nclass Policy(unittest.TestCase):\n'
+                   '    def test_marker(self):\n        self.assertTrue(Path("marker.txt").is_file())')
+        self.git("add", "test_policy.py")
+        self.git("commit", "-qm", "Test without marker")
+        missing = self.git("rev-parse", "HEAD").strip()
+        self.write("marker.txt", "Included in next commit")
+        self.git("add", "marker.txt")
+        self.git("commit", "-qm", "Add marker")
+        passing = self.git("rev-parse", "HEAD").strip()
+        self.write("notes.md", "Already staged")
+        self.git("add", "notes.md")
+        self.write("draft.txt", "Untracked")
+        project_status = self.git("status", "--porcelain")
+
+        session = self.agent.Session(str(self.root))
+        self.agent.sessions[session.id] = session
+        recorded = session.add(kind="tool", name="run_command", status="done", args={"command": "python -B -m unittest -v"},
+                               outcome={"start_cwd": os.path.normcase(str(self.root)), "exit_code": 0, "test_count": 1})
+        self.agent.H = host
+        self.enterContext(patch.multiple(host, transcript=host.Transcript(host.lock), log=lambda _: None))
+        self.addCleanup(host.transcript.clear)
+
+        if sys.platform != "win32":
+            def portable_shell(cwd):
+                def run(command, timeout, entry, **kwargs):
+                    result = subprocess.run([sys.executable, *shlex.split(command)[1:]], cwd=cwd, timeout=timeout,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+                    host.transcript.update(entry, start_cwd=os.path.normcase(cwd))
+                    return result.stdout, result.returncode, 0, False, cwd
+                return SimpleNamespace(cwd=cwd, run=run, close=lambda: None)
+            self.enterContext(patch.object(host, "Session", side_effect=portable_shell))
+
+        def history():
+            status, data = self.agent.handle("GET", "/agent/git/status", {"project": [str(self.root)]}, {})
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["test_recipe"]["id"], recorded["id"])
+            return {item["hash"]: item["test"] for item in data["commits"]}
+
+        self.assertIsNone(history()[missing])
+        for commit, decision, expected in ((missing, "deny", "not_run"), (missing, "allow", "failed"), (passing, "allow", "passed")):
+            request = {"project": str(self.root), "session": session.id, "id": "test-commit", "commit": commit,
+                       "test": recorded["id"], "command": "ignored browser override", "background": True}
+            with patch.object(self.agent.threading, "Thread") as worker:
+                self.assertEqual(self.agent.handle("POST", "/agent/project-commands", {}, request)[0], 200)
+                self.assertEqual(self.agent.handle("POST", "/agent/project-commands", {}, request)[0], 409)
+            self.assertEqual(history()[commit]["status"], "waiting")
+            entry = host.transcript.add(id=f"{commit}-{decision}", status="waiting")
+            folders = []
+
+            def approve(command, description, background, _call_id, _shell, extra):
+                checkout = Path(extra["cwd"])
+                folders.append(checkout)
+                self.assertIn(commit, description)
+                self.assertEqual(command, recorded["args"]["command"])
+                self.assertTrue(extra["require_approval"])
+                self.assertFalse(background)
+                self.assertNotEqual(checkout, self.root)
+                self.assertFalse(checkout.exists())
+                return decision, entry
+
+            with patch.object(host, "ask", side_effect=approve):
+                worker.call_args.kwargs["target"](*worker.call_args.kwargs["args"])
+            self.assertTrue(folders)
+            self.assertFalse(folders[0].exists())
+            self.assertEqual(history()[commit]["status"], expected)
+            self.assertEqual(self.git("status", "--porcelain"), project_status)
+            self.assertEqual(self.git("rev-parse", "HEAD").strip(), passing)
+        self.assertIn("FAILED", next(e["result"] for e in session.entries if e.get("commit_test") == missing and e.get("outcome", {}).get("exit_code") == 1))
+        self.assertEqual(history()[passing]["count"], 1)
+        self.agent.sessions.pop(session.id)
+        self.assertEqual(history()[passing]["status"], "passed")
+        recovered = self.agent.get_session(session.id, session.root)
+        recovered.add(kind="tool", name="test_commit", status="waiting", project_command=True, commit_test=passing,
+                      args={"command": recorded["args"]["command"], "cwd": str(self.root)})
+        recovered.save()
+        self.agent.sessions.pop(session.id)
+        self.assertEqual(history()[passing]["status"], "incomplete")
 
     @unittest.skipIf(sys.platform == "win32", "uses an executable shell hook")
     def test_rejected_hook_does_not_mutate_the_real_index(self):
