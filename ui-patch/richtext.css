@@ -601,6 +601,10 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .rt-turbo--warn .rt-turbo__dot { background: var(--st-warn); animation: rt-pulse 1.2s ease-in-out infinite; }
 
 /* ---------------------------------------------------------------- Files and Preview panels (M7) */
+.rt-files__test-notice { margin: 4px 0 10px; padding: 9px; border: 1px solid var(--st-line); border-radius: 8px;
+  background: var(--st-surface-2); font-size: var(--st-fs-sm); overflow-wrap: anywhere; }
+.rt-files__test-notice .rt-files__meta { margin-top: 4px; }
+.rt-files__test-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .rt-files__modes { display: flex; gap: 6px; margin: 6px 0; }
 .rt-files__modes [aria-pressed="true"] { background: var(--st-accent-tint); color: var(--st-accent-text); border-color: var(--st-accent); }
 .rt-files__bar, .rt-pv__bar { display: flex; gap: 6px; margin: 6px 0; }

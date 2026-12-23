@@ -154,7 +154,30 @@ class Verification(unittest.TestCase):
         os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         self.assertEqual(check_files()["changed"], ["orders.py"])
 
-        target = {"project": s.root, "session": s.id, "id": "rerun", "test": original["id"],
+        self.agent.remember(s.root)
+        project_query = {"project": [s.root]}
+        other = self.agent.Session(s.root, title="Independent Code session")
+        self.agent.sessions[other.id] = other
+        other.save()
+
+        def project_notice():
+            status, data = self.agent.handle("GET", "/agent/project-test-notice", project_query, {})
+            self.assertEqual(status, 200)
+            return data["notice"]
+
+        notice = project_notice()
+        self.assertEqual((notice["session"], notice["title"], notice["card"], notice["changed"]),
+                         (s.id, s.title, s.entries[-1]["id"], ["orders.py"]))
+        unrelated = self.root.parent / "Other project"
+        unrelated.mkdir()
+        self.agent.remember(str(unrelated))
+        self.assertEqual(self.agent.handle("GET", "/agent/project-test-notice", {"project": [str(unrelated)]}, {}),
+                         (200, {"notice": None}))
+        # A Code session that is closed in every browser can still own the result.
+        self.agent.sessions.pop(s.id)
+        self.assertEqual(project_notice(), notice)
+        s = self.agent.get_session(s.id, s.root)
+        target = {"project": s.root, "session": notice["session"], "id": "rerun", "test": notice["id"],
                   "command": "echo this submitted value is ignored", "background": True}
         for decision in ("deny", "allow"):
             with patch.object(self.agent.threading, "Thread") as worker:
@@ -179,7 +202,10 @@ class Verification(unittest.TestCase):
             if decision == "deny":
                 self.assertEqual(s.entries[-1]["tests"][0]["status"], "not_run")
                 self.assertEqual(check_files()["changed"], ["orders.py"])
+                self.assertEqual(project_notice(), notice)
         self.assertEqual(s.entries[-1]["tests"][0]["status"], "passed")
+        self.assertIsNone(project_notice())
+        self.assertFalse(other.entries)
         self.assertNotEqual(check_files()["id"], original["id"])
         self.assertEqual(check_files()["changed"], [])
         self.assertEqual(self.agent.handle("POST", "/agent/project-commands", {}, target)[0], 409)

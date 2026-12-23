@@ -192,7 +192,7 @@
     failedRequest = false;
     used = contextBudget = null;
     markRail();                                    // the rail marks this session under its project
-    poll();
+    return poll();
   }
 
   // ------------------------------------------------------------------ drawing what the agent does
@@ -578,21 +578,47 @@
   }
 
   // ------------------------------------------------------------------ sending (the message box, in Code mode)
+  async function requestTestRerun(target) {
+    await api("/agent/project-commands", {...target, id: "rerun"});
+    if (target.session === sid && mode === "code") {
+      running = true;
+      poll();
+    }
+  }
+
   async function rerunTests(button) {
     if (running || button.disabled || mode !== "code" || !project || !sid) return;
-    const session = sid;
     button.dataset.requesting = "1";
     button.disabled = true;
     try {
-      await api("/agent/project-commands", {session, project: project.root, id: "rerun", test: button.dataset.codeRerun});
-      if (session === sid && mode === "code") {
-        running = true;
-        poll();
-      }
+      await requestTestRerun({session: sid, project: project.root, test: button.dataset.codeRerun});
     } catch (e) {
       say("warn", "Could not request approval", e.message);
       button.disabled = false;
     } finally { delete button.dataset.requesting; }
+  }
+
+  async function selectVerificationSession(target) {
+    if (project?.root !== target.project) throw new Error("The open project has changed.");
+    if (mode !== "code") setMode("code");
+    if (sid !== target.session) await loadSession(target.session);
+    if (!sameRunTarget(target)) throw new Error("The open Code session has changed.");
+  }
+
+  async function openVerification(target) {
+    await selectVerificationSession(target);
+    if (!nodes.has(target.card)) await poll();
+    const card = nodes.get(target.card);
+    if (!card || !sameRunTarget(target)) throw new Error("The Verification card could not be found in this session.");
+    W.StrataSidebar?.hide();
+    card.tabIndex = -1;
+    card.focus({preventScroll: true});
+    card.scrollIntoView({block: "center"});
+  }
+
+  async function rerunVerification(target) {
+    await selectVerificationSession(target);
+    await requestTestRerun({project: target.project, session: target.session, test: target.test});
   }
 
   async function resumeTask(button) {
@@ -985,7 +1011,8 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, addFileReference, gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
+    project: () => project, addFileReference, openVerification, rerunVerification,
+    gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
     used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),
     state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),

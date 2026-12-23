@@ -23,9 +23,11 @@
 
   // ================================================================== Files
   let cwd = ".", openPath = null, filesRoot = null, fileView = "browse", fileRequest = 0, searchRequest = 0;
+  let testNotice = null, noticeRequest = 0, pendingNotice = null;
   const canAddReference = () => W.StrataCode?.mode() === "code" && typeof W.StrataCode.addFileReference === "function";
   const files = W.StrataSidebar.register({id: "files", icon: "▦", title: "Files", mount(el) {
-    el.innerHTML = `<div class="rt-files__modes" role="group" aria-label="Files view">
+    el.innerHTML = `<div class="rt-files__test-notice" data-files-test-notice hidden></div>
+      <div class="rt-files__modes" role="group" aria-label="Files view">
         <button type="button" class="rt-f__btn" data-files-mode="browse" aria-pressed="true">Browse</button>
         <button type="button" class="rt-f__btn" data-files-mode="search" aria-pressed="false">Search project</button>
       </div>
@@ -47,6 +49,8 @@
       searchProject(form.elements.query.value.trim(), form.elements.mode.value);
     });
     el.addEventListener("click", (e) => {
+      const test = e.target.closest("[data-files-verification]");
+      if (test) return actOnTestNotice(test.dataset.filesVerification);
       const tab = e.target.closest("[data-files-mode]");
       if (tab) return tab.dataset.filesMode === "search" ? showSearch(true) : listDir(cwd);
       if (e.target.closest("[data-files-back]") && syncFilesProject()) return showSearch(true);
@@ -59,7 +63,60 @@
       if (match && proj()?.root === filesRoot) return openFile(match.dataset.filesMatch, Number(match.dataset.line) || null, true);
       const f = e.target.closest("[data-file]"); if (f) return openFile(f.dataset.file);
     });
-  }, show: () => { syncFilesProject(); if (!openPath && fileView === "browse") listDir(cwd); }});
+  }, show: () => { syncFilesProject(); if (!openPath && fileView === "browse") listDir(cwd); refreshTestNotice(); }});
+
+  function drawTestNotice() {
+    const el = files.el.querySelector("[data-files-test-notice]");
+    const summary = JSON.stringify([testNotice, pendingNotice === testNotice?.session]);
+    if (el.dataset.summary === summary) return;
+    el.dataset.summary = summary;
+    el.hidden = !testNotice;
+    if (!testNotice) { el.innerHTML = ""; return; }
+    const names = (paths) => paths.map((path) => `<code>${E(path)}</code>`).join(", ");
+    const changed = testNotice.changed;
+    const title = changed.length ? "Files changed since this test passed" : "Files changed during this test";
+    const pending = pendingNotice === testNotice.session;
+    el.innerHTML = `<div><strong>${title}</strong><div>${names(changed.length ? changed : testNotice.during)}</div>
+      ${changed.length && testNotice.during.length ? `<div>Changed during the test · ${names(testNotice.during)}</div>` : ""}
+      <div class="rt-files__meta">Code session · ${E(testNotice.title)}</div></div>
+      <div class="rt-files__test-actions">
+        <button type="button" class="rt-f__btn rt-f__btn--main" data-files-verification="rerun"${pending || testNotice.busy || !testNotice.can_run ? " disabled" : ""}>Re-run tests</button>
+        <button type="button" class="rt-f__btn" data-files-verification="open"${pending ? " disabled" : ""}>Open verification</button>
+      </div>`;
+  }
+
+  async function refreshTestNotice() {
+    if (!filesRoot || !W.StrataSidebar.isOpen("files") || document.hidden) return;
+    const root = filesRoot, request = ++noticeRequest;
+    try {
+      const result = await api(`/agent/project-test-notice?project=${encodeURIComponent(root)}`);
+      if (request === noticeRequest && root === filesRoot) {
+        testNotice = result.notice;
+        drawTestNotice();
+      }
+    } catch (e) {
+      if (request === noticeRequest && root === filesRoot) { testNotice = null; drawTestNotice(); }
+    }
+  }
+
+  async function actOnTestNotice(action) {
+    if (!testNotice || pendingNotice || proj()?.root !== filesRoot) return;
+    if (action === "rerun" && (testNotice.busy || !testNotice.can_run)) return;
+    const target = {project: filesRoot, session: testNotice.session, test: testNotice.id, card: testNotice.card};
+    pendingNotice = target.session;
+    drawTestNotice();
+    try {
+      if (action === "open") await W.StrataCode.openVerification(target);
+      else await W.StrataCode.rerunVerification(target);
+    } catch (e) {
+      if (typeof toast === "function") toast("warn", action === "open" ? "Could not open Verification" : "Could not request approval", e.message);
+    } finally {
+      pendingNotice = null;
+      await refreshTestNotice();
+      drawTestNotice();
+    }
+  }
+  setInterval(refreshTestNotice, 3000);
 
   function syncFilesProject() {
     const project = proj(), root = project?.root || null;
@@ -70,6 +127,9 @@
     openPath = null;
     fileRequest++;
     searchRequest++;
+    noticeRequest++;
+    testNotice = null;
+    drawTestNotice();
     el.querySelector(".rt-files__filter").value = "";
     el.querySelector("[data-files-search]").reset();
     el.querySelector("[data-files-status]").textContent = "";
@@ -82,7 +142,7 @@
   }
   W.addEventListener("strata:project-changed", () => {
     syncFilesProject();
-    if (W.StrataSidebar.isOpen("files")) listDir(cwd);
+    if (W.StrataSidebar.isOpen("files")) { listDir(cwd); refreshTestNotice(); }
   });
   W.addEventListener("strata:mode", () => {
     const show = canAddReference();

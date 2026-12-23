@@ -333,6 +333,8 @@ $project
 
 The comparison covers up to 12 files Alter edited in the task. Files larger than 400,000 bytes and unreadable files can appear as **File comparison unavailable**. Existing test records without saved file versions still show their recorded result.
 
+To check the Files panel with the same fixture, change the route again in PowerShell after the passing re-run. Use **+** to open another Code session in the same project, then open **Files** in the right sidebar. The notice should name `policy.json` and the session that ran the tests. **Open verification** should take you to that session's passing result. Open **Files** again, click **Re-run tests**, review the original command and working folder, and approve **Run**. The notice clears after the new pass tracks the current file.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

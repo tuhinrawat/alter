@@ -34,11 +34,13 @@ def file_versions(project, paths):
 
 
 def latest_tracked_test(entries):
-    test_id = next((row["id"] for entry in reversed(entries) if entry.get("kind") == "verification"
-                    for row in reversed(entry["tests"]) if row.get("tracked")), None)
-    if test_id:
-        return next((entry for entry in reversed(entries) if entry["id"] == test_id), None)
-    return None
+    for card in reversed(entries):
+        if card.get("kind") == "verification":
+            test = next((row for row in reversed(card["tests"]) if row.get("tracked")), None)
+            if test:
+                entry = next((e for e in reversed(entries) if e["id"] == test["id"]), None)
+                return entry, card["id"]
+    return None, None
 
 
 def current_test_files(project, entry):

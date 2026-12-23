@@ -132,7 +132,7 @@ async function codeResume() {
 async function testFreshness() {
   const code = asset("richtext-code.js");
   const update = code.slice(code.indexOf("  function updateTestFiles("), code.indexOf("  // ------------------------------------------------------------------ steps folded"));
-  const rerun = code.slice(code.indexOf("  async function rerunTests("), code.indexOf("  async function resumeTask("));
+  const rerun = code.slice(code.indexOf("  async function requestTestRerun("), code.indexOf("  async function resumeTask("));
   const button = {disabled: false, dataset: {codeRerun: "test"}};
   const row = {dataset: {vfyFiles: "test"}, querySelector() { return this.innerHTML.includes("data-code-rerun") ? button : null; }};
   const calls = [];
@@ -155,8 +155,71 @@ async function testFreshness() {
   assert.equal(button.disabled, true);
 }
 
+async function testFilesNotice() {
+  const code = asset("richtext-files.js");
+  const source = code.slice(code.indexOf("  function drawTestNotice("), code.indexOf("  setInterval(refreshTestNotice"));
+  const el = {dataset: {}, hidden: true};
+  const calls = [];
+  const notice = {session: "original", card: "verification", id: "test", title: "<earlier>",
+    changed: ["<policy>.json"], during: [], can_run: true, busy: false};
+  let value = notice;
+  const window = {StrataSidebar: {isOpen: () => true}, StrataCode: {
+    openVerification: async (target) => calls.push(["open", target]),
+    rerunVerification: async (target) => calls.push(["rerun", target]),
+  }};
+  const bind = new Function("files", "W", "proj", "api", "E", "document", `
+    let testNotice = null, filesRoot = "fixture", pendingNotice = null, noticeRequest = 0;
+    ${source}
+    return {refreshTestNotice, actOnTestNotice};
+  `);
+  const panel = bind({el: {querySelector: () => el}}, window, () => ({root: "fixture"}), async (url) => {
+    assert.equal(url, "/agent/project-test-notice?project=fixture");
+    return {notice: value};
+  }, (text) => text.replaceAll("<", "&lt;"), {hidden: false});
+  await panel.refreshTestNotice();
+  assert.equal(el.hidden, false);
+  assert.match(el.innerHTML, /Files changed since this test passed[\s\S]*&lt;policy>\.json[\s\S]*&lt;earlier>[\s\S]*Re-run tests[\s\S]*Open verification/);
+  await panel.actOnTestNotice("open");
+  await panel.actOnTestNotice("rerun");
+  const target = {project: "fixture", session: "original", card: "verification", test: "test"};
+  assert.deepEqual(calls, [["open", target], ["rerun", target]]);
+  value = {...notice, busy: true};
+  await panel.refreshTestNotice();
+  assert.match(el.innerHTML, /data-files-verification="rerun" disabled/);
+  await panel.actOnTestNotice("rerun");
+  assert.equal(calls.length, 2);
+  value = null;
+  await panel.refreshTestNotice();
+  assert.equal(el.hidden, true);
+}
+
+async function testOpenVerificationInOwningSession() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  async function requestTestRerun("), code.indexOf("  async function resumeTask("));
+  const moves = [], requests = [];
+  const card = {focus() { moves.push("focus"); }, scrollIntoView() { moves.push("scroll"); }};
+  const bind = new Function("W", "card", "moves", "api", `
+    let mode = "chat", running = false, sid = "current", project = {root: "fixture"};
+    const nodes = new Map();
+    const sameRunTarget = (target) => target.session === sid && mode === "code" && target.project === project.root;
+    function setMode(next) { mode = next; moves.push(next); }
+    async function loadSession(id) { sid = id; moves.push(id); nodes.set("verification", card); }
+    function poll() {}
+    ${source}
+    return {openVerification, rerunVerification};
+  `);
+  const navigation = bind({StrataSidebar: {hide: () => moves.push("hide")}}, card, moves,
+    async (...args) => requests.push(args));
+  const target = {project: "fixture", session: "original", card: "verification", test: "test"};
+  await navigation.openVerification(target);
+  assert.deepEqual(moves, ["code", "original", "hide", "focus", "scroll"]);
+  await navigation.rerunVerification(target);
+  assert.deepEqual(requests, [["/agent/project-commands", {project: "fixture", session: "original", id: "rerun", test: "test"}]]);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
-  console.log("Request status, prompt restore, Code resume, and test freshness checks passed.");
+  await testFilesNotice(); await testOpenVerificationInOwningSession();
+  console.log("Request status, prompt restore, Code resume, test freshness, and Files verification checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

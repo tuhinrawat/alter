@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from functools import lru_cache
 
 import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
@@ -278,6 +279,49 @@ def list_sessions(root):
     return out
 
 
+def session_test_record(sid, title, mode, running, entries):
+    test, card = verification.latest_tracked_test(entries)
+    if test:
+        return {"session": sid, "title": title, "card": card, "busy": running, "can_run": mode != "plan", "test": test}
+    return None
+
+
+@lru_cache(maxsize=256)
+def saved_test_record(path, _signature):
+    # Only checkpoints that changed on disk need to be decoded again.
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        if not s.get("kind"):
+            return session_test_record(s["id"], s["title"], s.get("mode", "ask"), False, s["entries"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def project_test_notice(root):
+    normal = os.path.normcase(root)
+    with lock:
+        live = {s.id: session_test_record(s.id, s.title, s.mode, s.running, s.entries)
+                for s in sessions.values() if not s.kind and os.path.normcase(s.root) == normal}
+    folder = os.path.join(pdir(root), "sessions")
+    records = list(live.values())
+    for name in sorted(os.listdir(folder), reverse=True)[:50]:
+        if not name.endswith(".json") or "~" in name or name[:-5] in live:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            stat = os.stat(path)
+            records.append(saved_test_record(path, (stat.st_mtime_ns, stat.st_size, stat.st_ino)))
+        except OSError:
+            continue
+    latest = max((record for record in records if record), key=lambda record: record["test"]["time"], default=None)
+    if not latest:
+        return None
+    files = verification.current_test_files(root, latest["test"])
+    return {**{k: v for k, v in latest.items() if k != "test"}, **files} if files["changed"] or files["during"] else None
+
+
 # ---------------------------------------------------------------- HTTP (page only; terminal_host checks the Origin)
 def handle(method, path, q, body):
     one = lambda k: (q.get(k) or [""])[0]                       # noqa: E731
@@ -341,7 +385,7 @@ def handle(method, path, q, body):
             if (instance and instance != s.instance) or since > s.rev:
                 since = 0
             changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
-            tracked = verification.latest_tracked_test(s.entries) if not s.running else None
+            tracked, _ = verification.latest_tracked_test(s.entries) if not s.running else (None, None)
             state = {"id": s.id, "instance": s.instance, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
                          "context_budget": s.context_budget, "entries": changed, "todos": s.todos, "mode": s.mode,
                          "plan": s.plan, "plan_next": s.plan_next,
@@ -492,6 +536,14 @@ def handle(method, path, q, body):
              "project": row["project"], "branch": row["branch"]}
             for row in H.managed_runs() for preview in row["previews"]
         ]}
+    if path == "/agent/project-test-notice" and method == "GET":
+        root = one("project")
+        if not os.path.isabs(root) or not os.path.isdir(root):
+            return 400, {"error": "Open a project in Code mode first."}
+        root = os.path.realpath(root)
+        if not any(os.path.normcase(row["root"]) == os.path.normcase(root) for row in recent()):
+            return 403, {"error": "Open this folder as a Code project first."}
+        return 200, {"notice": project_test_notice(root)}
     if path == "/agent/job-output" and method == "GET":
         return H.job_api(method, one("job"))
     if path == "/agent/job-stop" and method == "POST":
@@ -693,7 +745,7 @@ def project_command_api(method, one, body):
             return 409, {"error": "Wait for the current Code request to finish."}
         test_scope = None
         if key == "rerun":
-            tracked = verification.latest_tracked_test(s.entries)
+            tracked, _ = verification.latest_tracked_test(s.entries)
             if not tracked or tracked["id"] != body.get("test"):
                 return 409, {"error": "The test result has changed. Use the latest Verification card."}
             recorded = tracked["args"]
