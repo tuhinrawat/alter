@@ -113,7 +113,7 @@
   }
 
   // ------------------------------------------------------------------ home-screen app tags (served by the Alter Remote gateway)
-  const remote = !(location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname));
+  const remote = !(window.AlterLocalWorkspace || location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname));
   if (remote) {
     const add = (tag, attrs) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); document.head.append(el); };
     add("link", {rel: "manifest", href: "/_app/manifest.webmanifest"});

@@ -20,11 +20,13 @@ import time
 import urllib.request
 import uuid
 
+import model_backend
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIR = os.path.join(os.path.dirname(HERE), "metrics")                 # not in the repository (allow-list)
 KEEP_DAYS = 90
 ENGINE = os.path.expandvars(r"%LOCALAPPDATA%\Strata\launch")
-LINE = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read in (\d+) ms.*?, (\d+) generated in (\d+) ms")
+LINE = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) read in (\d+(?:\.\d+)?) ms.*?, (\d+) generated in (\d+(?:\.\d+)?) ms")
 WORDS = re.compile(r"^[\w .:/@+-]{0,80}$")                            # what may be kept of a name: a tool, an app, a host
 ON = False                                                            # only the running host records; tests and comparisons never do
 lock = threading.Lock()
@@ -63,6 +65,9 @@ def write(rec):
 
 
 def engine_log():
+    backend = model_backend.current.get()
+    if backend and backend.name == "polystrata":
+        return backend.log
     files = glob.glob(os.path.join(ENGINE, "*.engine.log"))
     return max(files, key=os.path.getmtime) if files else ""
 
@@ -89,7 +94,8 @@ def engine_samples(m, stop=None):
             text = f.read(min(50_000_000, last - first)).decode("utf-8", "replace")
     except OSError:
         return []
-    return [tuple(map(int, match.groups())) for match in LINE.finditer(text)]
+    return [(int(total), int(reused), int(fresh), float(read_ms), int(written), float(write_ms))
+            for total, reused, fresh, read_ms, written, write_ms in LINE.findall(text)]
 
 
 def engine_totals(samples, *, precision=2):

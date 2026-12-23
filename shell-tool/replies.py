@@ -17,13 +17,13 @@ import uuid
 
 import askcheck
 import metrics
+import model_backend
 import learned
 from desktop import desktop as D
 
 KEEP_S, KEEP_N = 24 * 3600, 40
 MAX_ROUNDS, MAX_S = 25, 4 * 3600                                     # of one request, however it goes
 WAIT_S = 20
-UP = ("127.0.0.1", 8080)                                               # the model's server
 lock = threading.Lock()
 replies = {}
 H = None
@@ -100,9 +100,9 @@ class Round:
 def ask_model(r, body, offset):
     """Streams one request into the reply. -> the round, or None when it was refused before it began"""
     got = Round()
-    r.conn = c = http.client.HTTPConnection(*UP, timeout=900)
+    r.conn = c = http.client.HTTPConnection("127.0.0.1", model_backend.PORTS[r.engine.name], timeout=900)
     try:
-        c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:8080", **({"Authorization": r.key} if r.key else {})})
+        c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": r.engine.base, **({"Authorization": r.key} if r.key else {})})
         x = c.getresponse()
         why = "" if x.status == 200 else x.read(20000).decode("utf-8", "replace")
         with r.more:                                                 # the reason together with the status: the page reads both at once
@@ -193,8 +193,14 @@ def kinds(wrong):
 
 
 def run(r):
+    with model_backend.using(r.engine):
+        run_pinned(r)
+
+
+def run_pinned(r):
     body, offset, rounds, idle, before = {**r.body, "stream": True}, 0, [], 0, set()
-    rid, how = metrics.begin("chat", goal=bool(r.goal)), "error"
+    body.pop("model", None)
+    rid, how = metrics.begin("chat", goal=bool(r.goal), engine=r.engine.name), "error"
     try:
         while True:
             got = ask_model(r, body, offset)
@@ -253,6 +259,10 @@ def start(body):
     if not isinstance(b, dict) or not isinstance(b.get("messages"), list):
         return 400, {"error": "no messages"}
     r = Reply(str(body.get("chat") or "")[:64], str(body.get("user") or "")[:20000], b, str(body.get("key") or "")[:400], bool(body.get("goal")))
+    try:
+        r.engine = model_backend.active()
+    except RuntimeError as exc:
+        return 409, {"error": str(exc)}
     with lock:
         for k in [k for k, x in replies.items() if x.done and time.time() - x.at > KEEP_S] + [k for k, x in replies.items() if x.done][:-KEEP_N or None]:
             replies.pop(k, None)

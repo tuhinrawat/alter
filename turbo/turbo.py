@@ -130,13 +130,19 @@ def config_problems(d):
     return probs
 
 
-def fix_config(path, d):
+def configure_mcp(d):
+    """Attach the same Alter tools without changing an engine's model settings."""
     wanted, ours = wanted_mcp()
     servers = d.setdefault("mcp_servers", {})
     for name in [n for n, c in servers.items() if n not in wanted and ours(n, c)]:
         del servers[name]
     servers.update(wanted)
     d.setdefault("mcp", {}).update(timeout_s=MCP_TIMEOUT, max_rounds=MCP_ROUNDS)
+    return d
+
+
+def fix_config(path, d):
+    configure_mcp(d)
     ua = list(d.get("user_args") or [])
     for flag in KEEP_CHATS:
         while flag in ua:

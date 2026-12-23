@@ -1,0 +1,39 @@
+"use strict";
+
+window.AlterLocalWorkspace = true;
+window.StrataHostBase = "http://127.0.0.1:8092";
+
+(() => {
+  let refreshed = "";
+  let checking = false;
+
+  async function refreshEngine() {
+    if (checking || document.hidden) return;
+    checking = true;
+    try {
+      const response = await fetch("/api/code-engine", { cache: "no-store" });
+      if (!response.ok) return;
+      const state = await response.json();
+      const revision = state.engine + ":" + state.generation;
+      if (state.busy || revision === refreshed) return;
+
+      const health = await fetch("/alter/health", { cache: "no-store" });
+      if (!health.ok || !(await health.json()).loaded) return;
+
+      // The installed Strata page owns these controls and their rendering.
+      await window.loadHealth?.();
+      await window.loadMcp?.();
+      refreshed = revision;
+    } catch {
+      // Engine switches can briefly interrupt requests. Retry on the next poll.
+    } finally {
+      checking = false;
+    }
+  }
+
+  window.addEventListener("load", () => {
+    refreshEngine();
+    window.setInterval(refreshEngine, 2500);
+  });
+  document.addEventListener("visibilitychange", refreshEngine);
+})();

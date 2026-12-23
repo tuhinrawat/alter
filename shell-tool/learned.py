@@ -9,6 +9,7 @@ Trust    a new lesson is only a suggestion. It is used once the person approves 
 Use      only the few lessons that fit a message or task are added to it. Finding them starts at the rarest word and looks at a bounded
          number of rows, so it takes as long with a million lessons as with a hundred. The same lesson learned again is counted, not added.
 """
+import model_backend
 import json
 import os
 import re
@@ -468,10 +469,10 @@ def attach(rows):
 # ------------------------------------------------------------------ the work in the background
 def free():
     try:
-        with urllib.request.urlopen(D.STRATA + "/slots", timeout=5) as x:
+        with urllib.request.urlopen(model_backend.active().base + "/slots", timeout=5) as x:
             slots = json.loads(x.read())
         return bool(slots) and not any(s.get("is_processing") for s in slots) and not H.computer.busy() and not H.brief.run["on"]
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 

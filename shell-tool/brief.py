@@ -8,6 +8,7 @@ Facts     Qwen copies names and figures out of what was read; a figure or name t
 Outside   prices and headlines come from Yahoo Finance, which gets the names of the shares - only if the person switched that on.
 Briefs stay in <Alter>\\briefs on this PC. They describe; they never say what to buy or sell.
 """
+import model_backend
 import datetime as dt
 import json
 import os
@@ -429,10 +430,10 @@ def due(now, s):
 def model_free():
     """A model is loaded and is not writing for the person."""
     try:
-        with urllib.request.urlopen(D.STRATA + "/slots", timeout=5) as r:
+        with urllib.request.urlopen(model_backend.active().base + "/slots", timeout=5) as r:
             slots = json.loads(r.read())
         return bool(slots) and not any(x.get("is_processing") for x in slots)
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 

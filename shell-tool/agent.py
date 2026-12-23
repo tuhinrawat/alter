@@ -28,6 +28,7 @@ import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
 import code_compaction
 import code_lane
+import model_backend
 import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
@@ -411,7 +412,11 @@ def handle(method, path, q, body):
             return 404, {"error": "no such session"}
         since = int(one("since") or 0)
         if s.context_budget is None and not s.running:
-            model, ctx = model_info()
+            try:
+                with model_backend.using(model_backend.active()):
+                    model, ctx = model_info()
+            except RuntimeError:
+                model, ctx = None, None
             _, preview = prepare_code_request(s, model, ctx, stable_prefix_enabled(), preview=True)
             if s.context_budget is None:
                 s.context_budget = preview
@@ -1436,8 +1441,10 @@ def do_tool(s, name, args, call_id, entry=None):
 # ---------------------------------------------------------------- the loop
 def model_info():
     try:
-        with urllib.request.urlopen(STRATA + "/health", timeout=5) as r:
+        with urllib.request.urlopen(model_backend.base(STRATA) + "/health", timeout=5) as r:
             h = json.loads(r.read())
+        if h.get("loaded") is False:
+            return None, None
         try:
             window = int(h["max_context"])
         except (KeyError, TypeError, ValueError, OverflowError):
@@ -1484,7 +1491,7 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
     s.context_budget = budget
     if budget["over_limit"]:
         raise ValueError("The estimated input leaves too little room for a reply.")
-    req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
+    req = urllib.request.Request(model_backend.base(STRATA) + model_backend.COMPLETIONS, data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
     last_push = 0
@@ -1609,7 +1616,7 @@ def request_handover(s, model, messages, ctx, max_reply):
         return {}, 0
     body = {"model": model, "stream": False, "reasoning_effort": "low", "messages": messages,
             "max_tokens": budget["reply_reserve"]}
-    request = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(),
+    request = urllib.request.Request(model_backend.base(STRATA) + model_backend.COMPLETIONS, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     with code_lane.slot(s, "compaction"), urllib.request.urlopen(request, timeout=900) as response:
         return json.loads(response.read())["choices"][0], budget["input"]
@@ -1665,7 +1672,8 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
     telemetry_start = len(s.entries)
     user = None
     stable_prefix = stable_prefix_enabled()
-    rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled()) if not s.kind else ""
+    rid = s.mrid = ""
+    selection = None
     after_tools = None
     request_review = {}
     try:
@@ -1709,11 +1717,16 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 s.messages.append(message)
             if not s.kind:
                 s.save()
+        backend = model_backend.active()
+        selection = model_backend.current.set(backend)
+        if not s.kind:
+            rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled(),
+                                      engine=backend.name)
         model, ctx = model_info()
         if not model:
-            s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
+            s.add(kind="error", text=f"Load a model in Switcher ({AP.SWITCHER_URL}), then try again.")
             return
-        usage.watch_memory(rid, STRATA + "/metrics")
+        usage.watch_memory(rid, backend.base + "/metrics")
         start_change, start_entry = len(s.changes), len(s.entries) - (1 if user_text else 0)
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
@@ -1998,6 +2011,8 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 outcome = "stopped" if s.stop else "limit" if any(e.startswith("Stopped after") for e in errors) else "error" if errors else "done"
                 usage.end(rid, outcome, steps=sum(e.get("kind") == "tool" for e in entries), **telemetry_details)
             s.mrid = ""
+            if selection is not None:
+                model_backend.current.reset(selection)
         with lock:
             entries = s.entries[telemetry_start:]
             if recovery and any(e.get("kind") == "tool" or
@@ -3294,7 +3309,7 @@ def same_lesson(text, items):
             f"New rule: {text}\n\nExisting rules:\n{listing}\n\nDoes the new rule say essentially the same thing as one existing "
             "rule (same advice, maybe different words)? Reply with that rule's number only, or 0 if none."}]}
     try:
-        req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(model_backend.base(STRATA) + model_backend.COMPLETIONS, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
             ans = json.loads(r.read())["choices"][0]["message"].get("content") or ""
         n = int(re.search(r"\d+", ans).group(0))
@@ -3313,7 +3328,7 @@ def phrase_lesson(issue):
               "\nFix: " + issue.get("fix", ""))
     body = {"model": model, "max_tokens": 120, "reasoning_effort": "low", "messages": [{"role": "user", "content": prompt}]}
     try:
-        req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(model_backend.base(STRATA) + model_backend.COMPLETIONS, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:
             text = json.loads(r.read())["choices"][0]["message"].get("content") or ""
     except Exception:      # noqa: BLE001

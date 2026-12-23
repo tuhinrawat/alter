@@ -10,7 +10,7 @@ import time
 import unittest
 
 SHELL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, SHELL)
+sys.path[:0] = [SHELL, os.path.dirname(SHELL)]
 os.environ["ALTER_PAGES_PORT"] = "0"
 import pages as P      # noqa: E402
 

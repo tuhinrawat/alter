@@ -72,7 +72,8 @@ class Replies(Base):
         threading.Thread(target=s.serve_forever, daemon=True).start()
         self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
-        self.put(R, "UP", s.server_address)
+        self.put(R.model_backend, "PORTS", {**R.model_backend.PORTS, "polystrata": s.server_port})
+        self.put(R.model_backend, "selected", lambda: R.model_backend.Engine("polystrata"))
         self.put(R, "H", type("Host", (), {"log": staticmethod(lambda *a: None)}))
         Model.script, Model.seen, Model.gate, Model.dropped = [], [], threading.Event(), []
         self.addCleanup(Model.gate.set)

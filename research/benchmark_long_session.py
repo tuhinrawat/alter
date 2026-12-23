@@ -247,7 +247,7 @@ def prime(agent, session, model, window, prompt):
     if budget["over_limit"]:
         raise ValueError("The warm-up prefix exceeds the loaded window.")
     body.update(stream=False, max_tokens=1)
-    request = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
+    request = urllib.request.Request(agent.model_backend.base(BASE) + agent.model_backend.COMPLETIONS, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=300) as response:
         json.loads(response.read())
@@ -395,7 +395,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
 
     def count_model_call(request, *args, **kwargs):
         nonlocal model_calls, resume_state_sent
-        if (not isinstance(request, urllib.request.Request) or request.full_url != BASE + "/v1/chat/completions"
+        if (not isinstance(request, urllib.request.Request) or request.full_url != agent.model_backend.base(BASE) + agent.model_backend.COMPLETIONS
                 or request.get_method() != "POST"):
             return open_request(request, *args, **kwargs)
         response = open_request(request, *args, **kwargs) if trace is None else None
@@ -545,6 +545,8 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
         return tools
 
     with ExitStack() as stack:
+        if agent.model_backend.current.get() is None:
+            stack.enter_context(agent.model_backend.using(agent.model_backend.DEFAULT))
         for obj, field, value in (
             (agent, "DATA", str(work / "projects-data")), (agent, "H", host),
             (agent, "do_tool", lambda *args, **kwargs: host.dispatch(original, *args, **kwargs)),
@@ -582,21 +584,32 @@ def launch(args):
     with tempfile.TemporaryDirectory(prefix="alter-m05-") as folder:
         work = Path(folder)
         agent = load_agent(work)
-        model, actual_context = agent.model_info()
-        window = WINDOWS[args.context]
-        if not model or actual_context != window:
-            raise ValueError(f"Expected a loaded {args.context} model ({window} tokens); Strata reports {model or 'no model'} at {actual_context} tokens.")
-        with fixture(agent, work, args.variant == "optimized", args.engine_log, experiment=args.experiment) as host:
-            trace_options = {"trace_prompts": args.trace_prompts, "switch_session": args.switch_session} if args.trace_prompts else {}
-            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm",
-                              experiment=args.experiment, **trace_options)
-        if agent.model_info() != (model, window):
-            raise ValueError("The Strata model or context changed during the benchmark. Rerun with a stable preset.")
+        backend = agent.model_backend.selected()
+        expected = getattr(args, "expect_engine", None)
+        if expected and backend.name != expected:
+            raise ValueError(f"Expected {expected}, but Switcher selected {backend.name}.")
+        log = args.engine_log
+        if log is None and backend.name == "polystrata" and args.trace_prompts:
+            if not backend.log or not Path(backend.log).is_file():
+                raise ValueError("The active PolyStrata log is missing. Start it in Switcher or specify --engine-log.")
+        with agent.model_backend.using(backend):
+            model, actual_context = agent.model_info()
+            window = WINDOWS[args.context]
+            if not model or actual_context != window:
+                raise ValueError(f"Expected a loaded {args.context} model ({window} tokens); "
+                                 f"{backend.name} reports {model or 'no model'} at {actual_context} tokens.")
+            with fixture(agent, work, args.variant == "optimized", log, experiment=args.experiment) as host:
+                trace_options = {"trace_prompts": args.trace_prompts, "switch_session": args.switch_session} if args.trace_prompts else {}
+                result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm",
+                                  experiment=args.experiment, **trace_options)
+            if agent.model_backend.selected() != backend or agent.model_info() != (model, window):
+                raise ValueError("The engine, model or context changed during the benchmark. Rerun with a stable preset.")
+    result["engine"] = backend.name
     result["revision"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     with args.output.open("x", encoding="utf-8") as report:
         json.dump(result, report, indent=2)
         report.write("\n")
-    print(f"{'PASS' if result['verified'] else 'FAIL'} · {args.context} · {args.variant} · {args.output}")
+    print(f"{'PASS' if result['verified'] else 'FAIL'} · {backend.name} · {args.context} · {args.variant} · {args.output}")
     if not result["verified"]:
         print("Failed checks: " + ", ".join(k for k, ok in {**result["policy_checks"], **result["evidence"]}.items() if not ok))
     if args.experiment == "compaction":
@@ -622,16 +635,28 @@ def launch(args):
     return not result["verified"] or (trace is not None and trace["engine_log_status"] != "matched")
 
 
-def compare(paths):
+def compare(paths, *, compare_engines=False):
     reports = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
-    for key in ("case", "model", "revision", "start", "fast_mode"):
+    for key in ("case", "revision", "start", "fast_mode"):
         if len({r[key] for r in reports}) != 1:
             raise ValueError(f"Compare runs with the same {key}.")
     if len({r.get("compact_verification", False) for r in reports}) != 1:
         raise ValueError("Compare long-session runs with the same verification format.")
+    engines = {r.get("engine", "strata") for r in reports}
+    if compare_engines:
+        if engines != {"strata", "polystrata"}:
+            raise ValueError("Supply reports from both engines.")
+        for key in ("context", "variant"):
+            if len({r[key] for r in reports}) != 1:
+                raise ValueError(f"Compare engines with the same {key}.")
+    elif len(engines) != 1:
+        raise ValueError("Use --compare-engines for reports from both engines.")
+    for engine in engines:
+        if len({r["model"] for r in reports if r.get("engine", "strata") == engine}) != 1:
+            raise ValueError(f"Compare runs with the same model per engine ({engine}).")
     groups = {}
     for r in reports:
-        groups.setdefault((r["context"], r["variant"]), []).append(r)
+        groups.setdefault((r.get("engine", "strata"), r["context"], r["variant"]), []).append(r)
     extra_columns = {
         TASK_STATE_CASE: (("Resume s", "resume_s", 2), ("Resume tool steps", "resume_tool_steps", 1)),
         COMPACTION_CASE: (("Input before", "before_input", 0), ("Input after", "after_input", 0),
@@ -640,9 +665,12 @@ def compare(paths):
     }.get(reports[0]["case"].removesuffix("-session-switch"), ())
     headers = "| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |"
     separator = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    if compare_engines:
+        headers = "| Engine | Model " + headers
+        separator = "| --- | --- " + separator
     print(headers + "".join(f" {label} |" for label, _, _ in extra_columns))
     print(separator + " ---: |" * len(extra_columns))
-    for (ctx, variant), rows in sorted(groups.items()):
+    for (engine, ctx, variant), rows in sorted(groups.items()):
         verified = [row for row in rows if row["verified"]]
 
         def median(values, scale=1, precision=0):
@@ -656,6 +684,9 @@ def compare(paths):
         elapsed = median([row["elapsed_s"] for row in verified], precision=2)
         row = (f"| {ctx // 1024}K | {variant} | {len(verified)}/{len(rows)} | {elapsed} | {metric('prefill_s', precision=2)} | "
                f"{metric('fresh_tokens')} | {metric('reused_tokens')} | {metric('peak_ram_bytes', 2**30, 2)} | {metric('peak_vram_bytes', 2**30, 2)} |")
+        if compare_engines:
+            label = str(rows[0]["model"]).replace("|", "&#124;")
+            row = f"| {engine} | {label} " + row
         print(row + "".join(f" {metric(name, precision=precision)} |" for _, name, precision in extra_columns))
     for path, row in zip(paths, reports):
         if not row["verified"]:
@@ -668,7 +699,7 @@ def compare(paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
-    run = actions.add_parser("run", help="Run the isolated Code fixture on Strata at 127.0.0.1:8080")
+    run = actions.add_parser("run", help="Run the isolated Code fixture on the active Switcher engine")
     run.add_argument("--context", choices=WINDOWS, required=True)
     run.add_argument("--variant", choices=("baseline", "optimized"), required=True)
     run.add_argument("--experiment", choices=("prompt-efficiency", "task-state", "compaction"), default="prompt-efficiency",
@@ -676,9 +707,11 @@ def main():
     run.add_argument("--start", choices=("cold", "warm"), default="cold")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--engine-log", type=Path, help="Active Strata engine log when using a custom log location")
+    run.add_argument("--expect-engine", choices=("strata", "polystrata"))
     run.add_argument("--trace-prompts", action="store_true", help="Report prompt reading and reuse for each model call")
     run.add_argument("--switch-session", action="store_true", help="Add a second Code session before the compaction fixture's follow-up")
     comparison = actions.add_parser("compare", help="Compare verified results from matching runs")
+    comparison.add_argument("--compare-engines", action="store_true")
     comparison.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args()
     try:
@@ -686,8 +719,8 @@ def main():
             return launch(args)
         if len(args.reports) < 2:
             raise ValueError("Supply at least two reports to compare.")
-        return compare(args.reports)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        return compare(args.reports, compare_engines=args.compare_engines)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(2, f"Benchmark error: {exc}\n")
 
 

@@ -4,8 +4,8 @@
 // escapes everything first and only then adds its own tags, and it reuses app.js's codeBlock() for fenced code.
 "use strict";
 // Where the page reaches the terminal / Code mode host: directly on this PC, or through the Alter Remote gateway (/th).
-window.StrataHostBase = (location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname))
-  ? "http://127.0.0.1:8092" : location.origin + "/th";
+window.StrataHostBase = window.StrataHostBase || ((location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname))
+  ? "http://127.0.0.1:8092" : location.origin + "/th");
 // Alter: the page is Strata's chat with Alter's additions; the header and the tab say Alter (Strata stays the engine)
 (function () {
   const brand = () => { const b = document.querySelector(".st-header__brand"); if (b && !b.dataset.alter) {

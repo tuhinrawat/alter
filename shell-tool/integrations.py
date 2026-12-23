@@ -5,6 +5,7 @@ Secrets: Windows Credential Manager, "Strata/integration/<id>/<KEY>"            
 Strata's run configs get one entry per enabled connector (written by Turbo, see config_entries) that starts it through
 mcp_launch.py, plus the skills server. Strata reads its tools when a model loads, so changes take effect on a reload.
 """
+import model_backend
 import base64
 import io
 import json
@@ -468,7 +469,7 @@ def skill_text(name):
 # ------------------------------------------------------------------ live state and reload
 def live():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/mcp", timeout=5) as r:
+        with urllib.request.urlopen(model_backend.active().base + "/mcp", timeout=5) as r:
             d = json.loads(r.read())
         return {s.get("name"): {"status": s.get("status"), "error": s.get("error"),
                                 "tools": len(s["tools"]) if isinstance(s.get("tools"), list) else s.get("tools")}
@@ -486,14 +487,24 @@ def _switcher(method, path, body=None):
 
 
 def reload_model(force=False):
-    """Write the configs now (Turbo), then load the current model again so Strata picks up the tools."""
+    """Write the configs now (Turbo), then reload the selected engine so it picks up the tools."""
     st = _switcher("GET", "/api/status")
     srv, pre = st.get("server") or {}, st.get("preset") or {}
     if not srv.get("up"):
         _switcher("POST", "/api/turbo")
-        return 200, {"ok": True, "message": "Saved. Strata is not running; the integrations load with the next model."}
+        return 200, {"ok": True, "message": "Saved. The integrations load with the next model."}
     if srv.get("state") == "generating" and not force:
         return 409, {"error": "Qwen is busy answering. Try again when it finishes, or reload anyway.", "busy": True}
+    if (st.get("job") or {}).get("busy"):
+        return 409, {"error": "Wait until Switcher finishes loading the model.", "busy": True}
+    if srv.get("engine") == "polystrata":
+        model = srv.get("model_id")
+        choices = (st.get("polystrata") or {}).get("models", [])
+        current = next((m for m in choices if m["id"] == model and m["context"] == srv.get("context")), None)
+        if current is None:
+            return 409, {"error": "Load this PolyStrata model through Switcher before reloading its tools."}
+        _switcher("POST", "/api/switch", {"engine": "polystrata", "model": model, "context": current["contexts"][0]})
+        return 200, {"ok": True, "message": f"Reloading {current['label']} with its current tools."}
     low = lambda v: str(v or "").lower()      # noqa: E731
     m = next((m for m in st.get("models", []) if m.get("id") == srv.get("model")), None) \
         or next((m for m in st.get("models", []) if low(m.get("family")) == low(pre.get("family"))

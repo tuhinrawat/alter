@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from uuid import uuid4
 
 import switcher_core as C
 
@@ -90,6 +91,12 @@ def owned_process():
     return None
 
 
+def engine_log(record):
+    cfg = read_object(TERMINAL / f'{record["model"]}.json')
+    name = cfg.get("log")
+    return str(Path(cfg.get("cwd") or TERMINAL) / name) if isinstance(name, str) and name else ""
+
+
 def health():
     data = C.fetch_json("/health", 0.6, base=URL)
     return data if isinstance(data, dict) and data.get("status") == "ok" else {}
@@ -123,16 +130,20 @@ def stop(say):
     return True
 
 
-def start(model, say):
+def start(model, say, configure=None):
     config = TERMINAL / f'{model["id"]}.json'
     # Recheck the installed model and port after waiting for Strata to shut down.
     if model not in installed_models() or not available(say):
         say("The PolyStrata preset changed or is unavailable. Refresh Switcher and try again.")
         return False
-    READY_FILE.unlink(missing_ok=True)
+    if configure is not None:
+        configure(config)
+    # Windows venv Python can start a child that publishes a different PID.
+    # Only this launch knows its ready-file path. Keep tracking the launcher for shutdown.
+    ready_path = READY_FILE.with_name(f"{READY_FILE.stem}-{uuid4().hex}{READY_FILE.suffix}")
     say(f'Starting {model["label"]} from {config.name}')
     cmd = [str(PYTHON), str(SERVER), "--engine", "strata", "--config", str(config),
-           "--host", "127.0.0.1", "--port", str(PORT), "--ready-file", str(READY_FILE)]
+           "--host", "127.0.0.1", "--port", str(PORT), "--ready-file", str(ready_path)]
     with LOG_FILE.open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(cmd, cwd=TERMINAL, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1"),
@@ -148,11 +159,13 @@ def start(model, say):
         pending.replace(PROCESS_FILE)
         deadline = time.monotonic() + 900
         while proc.poll() is None and time.monotonic() < deadline:
-            ready = read_object(READY_FILE)
-            if (ready.get("pid") == proc.pid and ready.get("api_url") == URL
+            ready = read_object(ready_path)
+            if (ready.get("api_url") == URL
                     and ready.get("model_id") == model["model"] and ready.get("model_state") == "ready"):
                 h = health()
                 if h.get("loaded") is True and h.get("model") == model["model"]:
+                    if proc.poll() is not None:
+                        break
                     if h.get("max_context") != model["context"]:
                         say(f'PolyStrata reported {h.get("max_context")} tokens, expected {model["context"]}.')
                         return False
@@ -168,6 +181,7 @@ def start(model, say):
                 say(line)
         return False
     finally:
+        ready_path.unlink(missing_ok=True)
         # Keep a successfully started server. On failure, use the owned process tree when available.
         if not success:
             if owned_process():
@@ -177,4 +191,3 @@ def start(model, say):
                     proc.terminate()
                 if read_object(PROCESS_FILE).get("pid") == proc.pid:
                     PROCESS_FILE.unlink(missing_ok=True)
-                READY_FILE.unlink(missing_ok=True)

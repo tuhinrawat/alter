@@ -9,6 +9,7 @@ phones that subscribed also get real Web Push (works with the app closed), when 
 Push messages are end-to-end encrypted to the phone (RFC 8291); Apple / Google / Mozilla / Microsoft only relay them.
 A notification never approves anything: tapping it opens Strata, where you decide.
 """
+import model_backend
 import base64
 import json
 import os
@@ -76,7 +77,7 @@ def watch(get_pending, agent_mod, log=print):
                         emit("task", f"Code task {state}", s.title or "", "task-" + s.id)
                     seen_runs[s.id] = fin
             try:
-                with urllib.request.urlopen("http://127.0.0.1:8080/metrics", timeout=5) as r:
+                with urllib.request.urlopen(model_backend.active().base + "/metrics", timeout=5) as r:
                     reqs = json.loads(r.read()).get("requests") or []
             except Exception:      # noqa: BLE001
                 reqs = []

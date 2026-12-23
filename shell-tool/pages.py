@@ -11,6 +11,8 @@ import re
 import secrets
 import threading
 import time
+
+import alter_paths as AP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlsplit
 
@@ -155,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
         # a page from a chat that has read something private gets nothing from the web: an address can carry what was read
         web = "" if e.get("private") else "https: "
         self.send_header("Content-Security-Policy", f"default-src 'self' {web}data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; form-action 'none'; object-src 'none'; "
-                                                    "frame-ancestors http://127.0.0.1:8080 http://localhost:8080 'self'")
+                                                    f"frame-ancestors http://127.0.0.1:8080 http://localhost:8080 {AP.SWITCHER_URL} http://localhost:{AP.SWITCHER_PORT} 'self'")
         self.end_headers()
         self.wfile.write(data)
 

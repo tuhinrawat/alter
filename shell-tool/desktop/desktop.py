@@ -92,12 +92,14 @@ class Helper:
 
 # ------------------------------------------------------------------ the local model
 def chat(messages, tools=None, max_tokens=2000, effort="low"):
-    with urllib.request.urlopen(STRATA + "/v1/models", timeout=10) as r:
+    import model_backend
+    base = model_backend.active().base
+    with urllib.request.urlopen(base + "/v1/models", timeout=10) as r:
         model = json.loads(r.read())["data"][0]["id"]
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "reasoning_effort": effort}
     if tools:
         body["tools"] = tools
-    req = urllib.request.Request(STRATA + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(base + model_backend.COMPLETIONS, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     if metrics.request_id.get() and any(isinstance(m.get("content"), list)
                                         and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
                                         for m in messages):

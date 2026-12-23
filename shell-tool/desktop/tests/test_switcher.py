@@ -1,8 +1,11 @@
 """Exercise model selection and launch safety with fake engines and temporary presets."""
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
@@ -57,7 +60,7 @@ class Switcher(unittest.TestCase):
 
     def test_switches_from_strata_to_polystrata_and_restarts_saved_strata(self):
         order = []
-        step = lambda name: lambda *a: order.append(name) or True
+        step = lambda name: lambda *a, **kw: order.append(name) or True
         with patch.multiple(P, available=step("preflight"), stop=step("stop poly"), start=step("start poly")), \
                 patch.object(S, "stop_strata_for_poly", side_effect=step("stop strata")):
             self.assertEqual(self.act("switch", engine="polystrata", model=self.poly_model["id"], context="256k")[0], 202)
@@ -104,11 +107,15 @@ class Switcher(unittest.TestCase):
 
     def test_launch_uses_owned_ready_file_and_loopback_address(self):
         def start(cmd, **kw):
-            self.assertEqual(cmd, [str(P.PYTHON), str(P.SERVER), "--engine", "strata", "--config", str(self.config),
-                                   "--host", "127.0.0.1", "--port", "8081", "--ready-file", str(P.READY_FILE)])
+            ready_path = Path(cmd[-1])
+            self.assertEqual(cmd[:-1], [str(P.PYTHON), str(P.SERVER), "--engine", "strata", "--config", str(self.config),
+                                       "--host", "127.0.0.1", "--port", "8081", "--ready-file"])
+            self.assertEqual(ready_path.parent, P.READY_FILE.parent)
+            self.assertNotEqual(ready_path, P.READY_FILE)
             self.assertEqual(kw["cwd"], P.TERMINAL)
-            P.READY_FILE.write_text(json.dumps({"pid": 20, "api_url": P.URL,
-                                                "model_id": "qwen4-iq4", "model_state": "ready"}))
+            # The Windows virtual environment launcher remains the process we stop.
+            ready_path.write_text(json.dumps({"pid": 21, "api_url": P.URL,
+                                              "model_id": "qwen4-iq4", "model_state": "ready"}))
             return Mock(pid=20, poll=lambda: None)
 
         with patch.object(C, "port_in_use", return_value=False), patch.object(P, "creation_time", return_value=42), \
@@ -116,6 +123,7 @@ class Switcher(unittest.TestCase):
                 patch.object(P, "health", return_value={"loaded": True, "model": "qwen4-iq4", "max_context": 262144}):
             self.assertTrue(P.start(self.poly_model, Mock()))
             self.assertEqual(P.owned_process()["pid"], 20)
+            self.assertEqual(list(self.root.glob("ready-*.json")), [])
         with patch.object(P, "creation_time", return_value=84), patch.object(P.subprocess, "run") as stop:
             self.assertTrue(P.stop(Mock()))
             stop.assert_not_called()
@@ -129,6 +137,15 @@ class Switcher(unittest.TestCase):
         health.assert_not_called()
         say.assert_any_call("PolyStrata exited with code 5.")
 
+    def test_polystrata_uses_alter_tools_without_changing_model_options(self):
+        before = P.read_object(self.config)
+        with patch.object(S.TURBO, "wanted_mcp", return_value=({"shell": {"command": "shell-tool"}}, lambda *a: False)):
+            S.prepare_poly_tools(self.config)
+        after = P.read_object(self.config)
+        self.assertEqual(after.pop("mcp_servers"), {"shell": {"command": "shell-tool"}})
+        self.assertEqual(after.pop("mcp")["max_rounds"], S.TURBO.MCP_ROUNDS)
+        self.assertEqual(after, before)
+
     def test_status_uses_polystrata_endpoint_only_when_active(self):
         ready = {"status": "ok", "loaded": True, "model": "qwen4-iq4", "max_context": 262144}
         with patch.object(P, "health", return_value=ready), patch.object(P, "owned_process",
@@ -140,6 +157,73 @@ class Switcher(unittest.TestCase):
         self.assertEqual(status["server"]["url"], P.URL)
         self.assertEqual(status["server"]["context"], 262144)
         self.assertTrue(status["server"]["managed"])
+
+
+class Workspace(unittest.TestCase):
+    def serve(self, handler):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Thread(target=server.serve_forever, daemon=True).start()
+        return server.server_port
+
+    def request(self, port, route, *, post=None, origin=None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=4)
+        self.addCleanup(conn.close)
+        headers = {"Content-Type": "application/json", "Origin": origin} if origin else {}
+        conn.request("GET" if post is None else "POST", route, post, headers)
+        reply = conn.getresponse()
+        return reply.status, reply.read()
+
+    def test_same_page_and_streaming_chat_across_both_engines(self):
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                payload = {"port": self.server.server_port, "path": self.path, "model": body.get("model")}
+                self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        web = Path(folder.name)
+        (web / "index.html").write_text(
+            '<head></head><main><form id="composer"><textarea></textarea></form>'
+            '<script src="web/richtext-code.js"></script><script src="web/richtext-files.js"></script></main>',
+            encoding="utf-8",
+        )
+        (web / "richtext-code.js").write_text("/* Code and Chat */", encoding="utf-8")
+        port = self.serve(S.Handler)
+        servers = {engine: self.serve(Model) for engine in ("strata", "polystrata")}
+        state = {"engine": "strata", "busy": False}
+        body = '{"model":"old-id","messages":[],"stream":true}'
+        origin = f"http://127.0.0.1:{port}"
+        with patch.object(S, "PORT", port), patch.object(S, "code_engine", return_value=state), \
+                patch.object(S.workspace, "installed_web", return_value=web), \
+                patch.object(S.workspace.model_backend, "PORTS", servers):
+            page = self.request(port, "/alter/")
+            self.assertEqual(page[0], 200)
+            self.assertIn(b'<form id="composer">', page[1])
+            self.assertIn(b'richtext-files.js', page[1])
+            self.assertIn(b'/alter/workspace.js', page[1])
+            for engine, expected_port in servers.items():
+                state["engine"] = engine
+                self.assertEqual(self.request(port, "/alter/"), page)
+                self.assertEqual(self.request(port, "/alter/web/richtext-code.js")[0], 200)
+                code, response = self.request(port, "/alter/v1/chat/completions", post=body, origin=origin)
+                self.assertEqual(code, 200)
+                self.assertEqual(json.loads(response.removeprefix(b"data: ")),
+                                 {"port": expected_port, "path": "/v1/chat/completions", "model": None})
+            self.assertEqual(self.request(port, "/code")[0], 303)
+            self.assertEqual(self.request(port, "/alter/v1/chat/completions", post=body, origin="http://example.org")[0], 403)
+            self.assertEqual(self.request(port, "/alter/web/../model_backend.py")[0], 404)
+            state["busy"] = True
+            self.assertEqual(self.request(port, "/alter/"), page)
+            self.assertEqual(self.request(port, "/alter/v1/chat/completions", post=body, origin=origin)[0], 409)
 
 
 if __name__ == "__main__":

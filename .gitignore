@@ -36,7 +36,7 @@ __pycache__/
 /switcher/last.json
 /switcher/serve.json
 /switcher/polystrata-process.json
-/switcher/polystrata-ready.json
+/switcher/polystrata-ready*.json
 /switcher/q4-selfbuilt.json
 /switcher/add-pagefile.ps1
 # Remote: who may get in, the push key, subscribed devices, settings, on/off

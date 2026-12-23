@@ -7,7 +7,7 @@
 "use strict";
 (function (W) {
   if (!W.StrataChatStore || W.StrataChatStore.__synced) return;
-  const local = location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+  const local = W.AlterLocalWorkspace || location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
   W.StrataHostBase = W.StrataHostBase || (local ? "http://127.0.0.1:8092" : location.origin + "/th");
   const BASE = W.StrataHostBase + "/chats";
   // Remote pages report their script errors and which add-ons started to the PC's log (a phone has no console to read)

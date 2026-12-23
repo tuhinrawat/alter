@@ -70,6 +70,17 @@ class LongSession(unittest.TestCase):
         self.assertIsNotNone(returned["first_output_ms"])
         self.assertNotIn(bench.DIAGNOSTIC, json.dumps(trace))
 
+    def test_polystrata_256k_routes_code_warmup_and_local_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            agent = bench.load_agent(root)
+            backend = agent.model_backend.Engine("polystrata")
+            with agent.model_backend.using(backend):
+                result = self.scripted_case(agent, root / "poly", 262144, True,
+                                            experiment="compaction", trace_prompts=True, switch_session=True)
+            self.assertTrue(result["verified"])
+            self.assertEqual(result["metrics"]["prompt_trace"]["engine_log_status"], "matched")
+
     def test_trace_rejects_same_count_rows_with_mismatched_prompt_totals(self):
         tracer = bench.PromptTrace()
         call = {"call": 1, "completed": True, "api_error": False, "api_prompt_tokens": 10000,
@@ -98,12 +109,13 @@ class LongSession(unittest.TestCase):
         requests = []
         log = work / "run.log"
         log.touch()
+        base = agent.model_backend.base(bench.BASE)
         setup = bench.COMPACTION_SETUP if experiment == "compaction" else bench.EARLY
 
         def send(request, **kwargs):
-            if request == bench.BASE + "/v1/models":
+            if request == base + "/v1/models":
                 return io.BytesIO(b'{"data": [{"id": "fixture-model"}]}')
-            self.assertEqual(request.full_url, bench.BASE + "/v1/chat/completions")
+            self.assertEqual(request.full_url, base + "/v1/chat/completions")
             body = json.loads(request.data)
             if body.get("stream"):
                 kind, content = "code", ""
@@ -141,7 +153,7 @@ class LongSession(unittest.TestCase):
                                           "usage": {"prompt_tokens": 7}}).encode())
 
         def stream(session, model, entry, *, prepared, after_tools=None):
-            request = urllib.request.Request(bench.BASE + "/v1/chat/completions", data=json.dumps(prepared[0]).encode())
+            request = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(prepared[0]).encode())
             with urllib.request.urlopen(request) as response:
                 for _ in response:
                     pass

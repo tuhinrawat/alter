@@ -62,7 +62,8 @@ import pages                        # noqa: E402  pages Qwen makes, shown in the
 import outbound                     # noqa: E402  the lock on what online tools may send (its state lives in memory: never hot-reloaded)
 import notify                       # noqa: E402  Alter Remote: notifications (events live in memory: never hot-reloaded)
 PORT = int(os.environ.get("SHELL_TOOL_PORT", "8092"))
-PAGE_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
+PAGE_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080",
+                AP.SWITCHER_URL, f"http://localhost:{AP.SWITCHER_PORT}"}
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 TOKEN_FILE = os.path.join(HERE, "host.token" if PORT == 8092 else f"host-{PORT}.token")
 LOG = os.path.join(HERE, "shell-tool.log")

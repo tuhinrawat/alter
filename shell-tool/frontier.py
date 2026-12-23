@@ -8,6 +8,7 @@ goes through call(), which:
   4. asks the provider (OpenRouter with no-data-collection routing; Claude through the official SDK) and returns the answer.
 Keys live in Windows Credential Manager (frontier_keys.py).
 """
+import model_backend
 import fnmatch
 import hashlib
 import json
@@ -1097,11 +1098,12 @@ FACT_SYSTEM2 = (
 def local_ask(prompt, max_tokens=600):
     """One question to the local model (free). Returns its text, or "" when Strata is not answering."""
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8080/v1/models", timeout=10) as r:
+        base = model_backend.active().base
+        with urllib.request.urlopen(base + "/v1/models", timeout=10) as r:
             model = (json.loads(r.read()).get("data") or [{}])[0].get("id")
         body = {"model": model, "max_tokens": max_tokens, "reasoning_effort": "none",
                 "messages": [{"role": "user", "content": prompt}]}
-        req = urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", data=json.dumps(body).encode(),
+        req = urllib.request.Request(base + model_backend.COMPLETIONS, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=180) as r:
             return json.loads(r.read())["choices"][0]["message"].get("content") or ""

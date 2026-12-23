@@ -7,15 +7,20 @@ import ctypes
 import json
 import os
 import re
+import secrets
+import socket
 import subprocess
 import sys
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import switcher_core as C
 import switcher_polystrata as P
+
+_generation = secrets.token_hex(12)
 
 HOST = "127.0.0.1"   # PORT: alter_paths.SWITCHER_PORT (8091), set below once alter_paths is imported
 
@@ -57,7 +62,20 @@ def release_poly_for_strata(say):
     return True
 
 
+def prepare_poly_tools(config):
+    if TURBO is None:
+        raise RuntimeError("Alter could not load its tool configuration.")
+    data = P.read_object(config)
+    if not data:
+        raise ValueError("Could not read the PolyStrata preset.")
+    updated = TURBO.configure_mcp(data)
+    pending = config.with_suffix(".alter-tmp")
+    pending.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+    pending.replace(config)
+
+
 def start_action(action, body):
+    global _generation
     if not isinstance(body, dict):
         return 400, {"error": "expected an object"}
     on_ok = None
@@ -71,7 +89,7 @@ def start_action(action, body):
             if not m:
                 return 400, {"error": "PolyStrata model or context not installed. Run PolyStrata setup first."}
             target = f'PolyStrata · {m["label"]} at {ctx}'
-            steps = [P.available, stop_strata_for_poly, P.stop, lambda say: P.start(m, say)]
+            steps = [P.available, stop_strata_for_poly, P.stop, lambda say: P.start(m, say, configure=prepare_poly_tools)]
         else:
             m = next((m for m in C.installed_models() if m["id"] == model and ctx in m["contexts"]), None)
             if not m:
@@ -119,6 +137,7 @@ def start_action(action, body):
     with C.lock:
         if C.state["busy"]:
             return 409, {"error": "another change is still running"}
+        _generation = secrets.token_hex(12)
         C.state.update(busy=True, action=action, target=target)
     try:
         threading.Thread(target=C.run_job, args=(action, target, steps, on_ok), daemon=True).start()
@@ -137,6 +156,13 @@ def hardware(hw):
                ram_total=ram_total if ram_total is not None else hw.get("ram_total"),
                commit_used=committed, commit_limit=limit)
     return out
+
+
+def code_engine():
+    with C.lock:
+        owner = P.owned_process()
+        return {"engine": "polystrata" if owner else "strata", "generation": _generation,
+                "busy": C.state["busy"], "log": P.engine_log(owner) if owner else ""}
 
 
 def status():
@@ -180,6 +206,8 @@ def status():
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 import alter_paths as AP  # noqa: E402  where Alter and Strata live (alter.json)
+sys.path.insert(0, AP.HOST)
+import workspace  # noqa: E402
 TERMINAL_HOST = Path(AP.HOST) / "terminal_host.py"
 PORT = AP.SWITCHER_PORT
 
@@ -279,12 +307,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", *, extra=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -296,6 +326,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         if self.path in ("/", "/index.html"):
             return self._send(200, (C.HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        path = urlsplit(self.path).path
+        if path in ("/alter", "/code", "/code/"):
+            return self._send(303, b"", extra={"Location": workspace.PREFIX})
+        if path == "/api/code-engine":
+            return self._send(200, code_engine())
+        if workspace.handles(path):
+            return workspace.serve(self, code_engine)
         if self.path.startswith("/fonts/"):                      # Alter's fonts (the same files Strata serves)
             name = self.path[len("/fonts/"):]
             f = Path(AP.UI) / "fonts" / name
@@ -309,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self._local_host() and self.path.startswith(workspace.PREFIX):
+            return workspace.serve(self, code_engine)
         # Only this page may change the server: a local Host, a same-origin Origin, and a custom header that a
         # cross-site form cannot send without a CORS preflight (which this server never answers).
         origin = self.headers.get("Origin")
@@ -331,6 +370,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, out)
 
 
+class SwitcherServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
     threading.Thread(target=turbo_loop, daemon=True).start()
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    SwitcherServer((HOST, PORT), Handler).serve_forever()

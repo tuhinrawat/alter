@@ -64,7 +64,7 @@
 <body>
 <main>
   <h1>Alter model switcher</h1>
-  <p class="sub">Choose which engine and model to load on this PC.</p>
+  <p class="sub">Choose which engine and model to load on this PC. <a id="openAlter" href="alter/" target="_blank" rel="noopener">Open Alter</a></p>
 
   <section class="card">
     <h2>Running now</h2>
@@ -103,6 +103,7 @@
   </section>
 </main>
 <script>
+if (location.pathname.startsWith("/switcher")) document.getElementById("openAlter").href = "/";
 const $ = id => document.getElementById(id);
 const names = {strata: "Strata", polystrata: "PolyStrata"};
 let last = null, engine = "strata", renderedKey = null, pending = false;
@@ -168,7 +169,7 @@ function renderModels() {
   const runId = active === engine ? modelIdFor(s) : null;
   const note = $("engineNote");
   note.textContent = engine === "polystrata"
-    ? (models.length ? "Use the PolyStrata page or API while it runs. Context and drafting come from its installed preset."
+    ? (models.length ? "Use Alter with this engine after loading it. Context and drafting come from its installed preset."
       : "Prepare a PolyStrata model in " + (s.polystrata?.directory || "the PolyStrata folder") + " to see it here.")
     : "";
   if (s.polystrata?.external) {
@@ -231,10 +232,10 @@ function render(s) {
   $("curCtx").textContent = s.server.context ? ctxWord(s.server.context, active) + " context" : "";
   const link = $("curLink");
   link.hidden = !s.server.up;
-  link.href = active === "polystrata" ? "http://127.0.0.1:8081/" : "http://127.0.0.1:8080/";
-  link.textContent = active === "polystrata" ? "Open PolyStrata" : "Open Alter";
+  link.href = active === "polystrata" ? "http://127.0.0.1:8081/" : "http://127.0.0.1:8080/monitor";
+  link.textContent = active === "polystrata" ? "PolyStrata monitor" : "Strata monitor";
   $("apiAddress").hidden = !s.server.up;
-  $("apiAddress").textContent = "OpenAI base URL · " + link.href + "v1";
+  $("apiAddress").textContent = "OpenAI base URL · " + s.server.url + "/v1";
   $("curState").hidden = !s.server.up || !s.server.state; $("curState").textContent = s.server.state || "";
   const h = s.hardware;
   $("sGpuMem").textContent = h.gpu_mem_used != null ? `${gb(h.gpu_mem_used)} / ${gb(h.gpu_mem_total)} GB` : "–";

@@ -14,7 +14,7 @@
     if (!r.ok) { const e = new Error(d.error || `HTTP ${r.status}`); e.data = d; throw e; }
     return d;
   }
-  const remoteHere = !(location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname));
+  const remoteHere = !(window.AlterLocalWorkspace || location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname));
   let st = null, busy = false, approveUrl = null;
 
   const panel = W.StrataSidebar.register({id: "devices", icon: "📱", title: "Devices", mount(el) {
