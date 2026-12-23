@@ -335,6 +335,32 @@ The comparison covers up to 12 files Alter edited in the task. Files larger than
 
 To check the Files panel with the same fixture, change the route again in PowerShell after the passing re-run. Use **+** to open another Code session in the same project, then open **Files** in the right sidebar. The notice should name `policy.json` and the session that ran the tests. **Open verification** should take you to that session's passing result. Open **Files** again, click **Re-run tests**, review the original command and working folder, and approve **Run**. The notice clears after the new pass tracks the current file.
 
+## Verify Review and commit on Windows
+
+Deploy the updated UI and terminal host and confirm **Update verified**. Use the disposable `$project` fixture from [Changes after tests](#verify-changes-after-tests-on-windows) with a recorded passing test. In its PowerShell window, create a local Git baseline.
+
+```powershell
+git -C $project init -b main
+git -C $project config user.name 'Alter test'
+git -C $project config user.email 'alter-test@example.test'
+git -C $project add -- policy.json test_policy.py
+git -C $project commit -m 'Baseline fixture'
+'{"reorder_floor":12,"route":"east-dock-21"}' | Set-Content -Encoding ASCII (Join-Path $project 'policy.json')
+'Keep this outside the policy commit.' | Set-Content -Encoding ASCII (Join-Path $project 'notes.md')
+git -C $project add -- notes.md
+```
+
+1. Reopen the project in Code, open **Changes**, and select only `policy.json`. Click **Review and commit**. The review should list just `policy.json`, show the route diff, and mark it **Changed since tests passed** if the last tracked pass used a different route.
+2. Click **Re-run tests** and approve the original test. Return to **Changes** and click **Review and commit** again. The review should show **Matches tested working file** for `policy.json`.
+3. Enter `Update fixture route` and click **Commit selected files**. In PowerShell, verify the new commit contains only `policy.json` and `notes.md` is still staged.
+
+```powershell
+git -C $project show --name-only --format='' HEAD
+git -C $project status --short
+```
+
+The review uses the selected working-file contents. Git hooks still run for the commit. A review must be refreshed if the branch or selected contents change before confirmation.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

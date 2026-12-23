@@ -28,6 +28,7 @@ FIXTURES = {
     "project_search": ("test_codemap.py", ()),
     "project_file_search": ("test_project_file_search.py", ()),
     "project_commands": ("test_project_commands.py", ()),
+    "git_review": ("test_git_review.py", ()),
     "managed_jobs": ("test_managed_jobs.py", ()),
     "staged_verification": ("test_staged_verification.py", ()),
     "pc_file_search": ("test_files.py", ("Files.test_find",)),

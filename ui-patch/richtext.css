@@ -414,6 +414,13 @@
 .rt-git__diff span { display: inline-block; min-width: 100%; padding: 0 12px; box-sizing: border-box; }
 .rt-git__commit { display: flex; gap: 6px; }
 .rt-git__commit input { flex: 1; }
+.rt-git-review { width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
+.rt-git-review label, .rt-git-review__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rt-git-review label input { flex: 1; min-width: 0; }
+.rt-git-review__files { margin: 0; padding-inline-start: 22px; max-height: 144px; overflow: auto; }
+.rt-git-review__files li { margin-block: 3px; overflow-wrap: anywhere; }
+.rt-git-review__files li span, .rt-git-review__test { margin-inline-start: 8px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.rt-git-review [data-review-status] { color: var(--st-danger-text); }
 .rt-git__log { font: 400 11px var(--st-font-mono); color: var(--st-ink-muted); }
 .rt-git__logtitle { font: 600 10px var(--st-font); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 2px; }
 .rt-git__none { color: var(--st-ink-muted); font-size: var(--st-fs-sm); }

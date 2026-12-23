@@ -217,9 +217,50 @@ async function testOpenVerificationInOwningSession() {
   assert.deepEqual(requests, [["/agent/project-commands", {project: "fixture", session: "original", id: "rerun", test: "test"}]]);
 }
 
+async function testCommitReview() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  const gitReviewDialog"), code.indexOf("  async function gitBranch("));
+  const controls = new Map();
+  const dialog = {open: false, setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
+    querySelector(selector) {
+      if (!controls.has(selector)) controls.set(selector, {value: "", addEventListener(type, action) { this[type] = action; }});
+      return controls.get(selector);
+    }};
+  const bind = new Function("document", "api", "E", "gitDiffHtml", "say", "gitLoad", "rerunVerification", `
+    let project = {root: "fixture"}, gitRoot = "fixture", mode = "code";
+    const gitSelected = new Set(["policy.json"]);
+    ${source}
+    return openGitReview;
+  `);
+  const calls = [];
+  const reviewed = {head: "base", ref: "refs/heads/main", tree: "reviewed"};
+  const open = bind({createElement: () => dialog, body: {append() {}}}, async (path, body) => {
+    calls.push([path, body]);
+    if (path.endsWith("-review")) return {files: body.files, branch: "main", diff: "+new route", review: reviewed,
+      evidence: {paths: ["policy.json"], changed: ["policy.json"], during: [], unavailable: []},
+      test: {session: "earlier", test: "test", title: "Policy checks", can_run: true}};
+    return {ok: true};
+  }, (s) => s, (s) => s, () => {}, () => {}, (target) => calls.push(["rerun", target]));
+  await open({});
+  assert.equal(dialog.open, true);
+  assert.match(controls.get(".rt-git-review__files").innerHTML, /policy\.json[\s\S]*Changed since tests passed/);
+  assert.equal(controls.get("pre").innerHTML, "+new route");
+  assert.deepEqual(calls, [["/agent/git/commit-review", {project: "fixture", files: ["policy.json"]}]]);
+  await controls.get("[data-review-rerun]").click();
+  assert.equal(dialog.open, false);
+  assert.equal(calls.at(-1)[1].session, "earlier");
+  await open({});
+  controls.get("[name=message]").value = "Update policy";
+  await controls.get("form").submit({preventDefault() {}});
+  assert.deepEqual(calls.at(-1), ["/agent/git/commit", {project: "fixture", files: ["policy.json"],
+    review: reviewed, message: "Update policy"}]);
+  assert.equal(dialog.open, false);
+}
+
 capsule().then(async () => {
   chatRestore(); codeRestore(); await codeResume(); await testFreshness();
   await testFilesNotice(); await testOpenVerificationInOwningSession();
-  console.log("Request status, prompt restore, Code resume, test freshness, and Files verification checks passed.");
+  await testCommitReview();
+  console.log("Request status, prompt restore, Code resume, verification, and commit review checks passed.");
 })
   .catch((error) => { console.error(error); process.exitCode = 1; });

@@ -31,6 +31,7 @@ import editcheck                     # checks that run by themselves after every
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
 import project_commands
+import git_review
 import task_state
 import tool_observations as observations
 import verification
@@ -299,7 +300,7 @@ def saved_test_record(path, _signature):
     return None
 
 
-def project_test_notice(root):
+def latest_project_test(root):
     normal = os.path.normcase(root)
     with lock:
         live = {s.id: session_test_record(s.id, s.title, s.mode, s.running, s.entries)
@@ -315,7 +316,11 @@ def project_test_notice(root):
             records.append(saved_test_record(path, (stat.st_mtime_ns, stat.st_size, stat.st_ino)))
         except OSError:
             continue
-    latest = max((record for record in records if record), key=lambda record: record["test"]["time"], default=None)
+    return max((record for record in records if record), key=lambda record: record["test"]["time"], default=None)
+
+
+def project_test_notice(root):
+    latest = latest_project_test(root)
     if not latest:
         return None
     files = verification.current_test_files(root, latest["test"])
@@ -1928,24 +1933,31 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
 
 
 # ---------------------------------------------------------------- git (the page's Git panel; the person clicks every action)
-def git(root, *args, timeout=60):
-    p = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       timeout=timeout, creationflags=H.NO_WINDOW, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+def git(root, *args, timeout=60, index=None, binary=False):
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
+    encoding = {} if binary else {"encoding": "utf-8", "errors": "replace"}
+    p = subprocess.run(["git", "-C", root, *args], capture_output=True,
+                       timeout=timeout, creationflags=H.NO_WINDOW, env=env, **encoding)
+    if binary:
+        return p.returncode, (p.stderr or p.stdout) if p.returncode else p.stdout
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
 def git_api(method, path, one, body):
     root = os.path.realpath(str(body.get("project") or one("project") or ""))
-    if not os.path.isdir(os.path.join(root, ".git")):
+    if not os.path.exists(os.path.join(root, ".git")):
         return 400, {"error": "this project is not a git repository"}
+    run_git = lambda *args, **kwargs: git(root, *args, **kwargs)
     if path == "/agent/git/status":
-        code, out = git(root, "status", "--porcelain=v1", "-b", "-uall")
-        lines = out.splitlines()
-        branch = lines[0][3:].split("...")[0] if lines and lines[0].startswith("## ") else ""
-        files = [{"code": l[:2], "path": l[3:].strip('"')} for l in lines[1:] if len(l) > 3][:500]
+        try:
+            branch, files = git_review.status(run_git)
+        except git_review.ReviewError as error:
+            return error.status, {"error": str(error)}
         _, log_out = git(root, "log", "--oneline", "-8")
         _, branches = git(root, "branch", "--format=%(refname:short)")
-        return 200, {"branch": branch, "files": files, "log": log_out.strip().splitlines(), "branches": branches.split()}
+        return 200, {"branch": branch, "files": files[:500], "log": log_out.strip().splitlines(), "branches": branches.split()}
     if path == "/agent/git/diff":
         f = one("path")
         T.resolve(root, f)                                   # stays inside the project
@@ -1959,16 +1971,32 @@ def git_api(method, path, one, body):
         return 200, {"diff": out[:200000]}
     if method != "POST":
         return 404, {"error": "not found"}
+    if path == "/agent/git/commit-review":
+        files = body.get("files")
+        latest = latest_project_test(root) if isinstance(files, list) else None
+        tracked = [p for p in latest["test"]["outcome"]["test_files_start"] if p in files] if latest else []
+        before = verification.file_versions(root, tracked)
+        try:
+            review = git_review.preview(run_git, files)
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
+        if tracked:
+            after = verification.file_versions(root, tracked)
+            versions = {p: before[p] if before[p] == after[p] else None for p in tracked}
+            evidence = verification.current_test_files(root, latest["test"], versions)
+            review["evidence"] = {key: [p for p in evidence[key] if p in tracked]
+                                  for key in ("changed", "during", "unavailable", "paths")}
+            review["test"] = {"session": latest["session"], "test": evidence["id"], "title": latest["title"],
+                              "can_run": latest["can_run"] and not latest["busy"]}
+        return 200, review
     if path == "/agent/git/commit":
         msg = str(body.get("message") or "").strip()
-        if not msg:
-            return 400, {"error": "write a commit message"}
-        git(root, "add", "-A")
-        code, out = git(root, "commit", "-m", msg)
-        if code != 0:
-            return 400, {"error": out.strip()[-800:]}
+        try:
+            result = git_review.commit(root, run_git, body.get("files"), body.get("review"), msg)
+        except (git_review.ReviewError, OSError, subprocess.TimeoutExpired) as error:
+            return getattr(error, "status", 400), {"error": str(error)}
         H.log(f"git commit in {root}: {msg}")
-        return 200, {"ok": True, "output": out.strip()[-800:]}
+        return 200, result
     if path == "/agent/git/branch":
         name = str(body.get("name") or "").strip()
         if not re.fullmatch(r"[\w./-]{1,100}", name) or name.startswith("-") or ".." in name:

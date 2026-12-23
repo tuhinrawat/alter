@@ -60,8 +60,8 @@
         <button type="button" class="rt-code__btn" data-git-refresh title="Refresh">⟳</button></span></div>
       <div class="rt-git__files"></div>
       <pre class="rt-git__diff" hidden></pre>
-      <div class="rt-git__commit"><input class="st-input rt-git__msg" placeholder="Commit message" spellcheck="true">
-        <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-commit>Commit all</button>
+      <div class="rt-git__commit">
+        <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
         <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
         <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
       <div class="rt-git__wts"></div>
@@ -100,6 +100,7 @@
     const changed = mode !== m;
     mode = m; ls.set("mode", m);
     if (m !== "code" && runDialog.open) runDialog.close();
+    if (m !== "code" && gitReviewDialog.open) gitReviewDialog.close();
     if (changed) setTimeout(() => W.dispatchEvent(new Event("strata:mode")), 0);
     for (const b of sw.children) b.setAttribute("aria-checked", String(b.dataset.mode === m));
     chat.hidden = m === "code";
@@ -131,6 +132,7 @@
       if (request !== projectRequest) return;
       const changed = project?.root !== next.root;
       project = next;
+      if (changed && gitReviewDialog.open) gitReviewDialog.close();
       if (changed) W.dispatchEvent(new Event("strata:project-changed"));
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
@@ -707,11 +709,6 @@
       if (W.StrataSidebar) { if (W.StrataSidebar.isOpen("changes")) W.StrataSidebar.hide(); else W.dispatchEvent(new Event("strata:git-open")); }
       else { gitEl.hidden = !gitEl.hidden; if (!gitEl.hidden) gitLoad(); }
     }
-    else if (e.target.closest("[data-git-refresh]")) gitLoad();
-    else if (e.target.closest("[data-git-file]")) gitDiff(e.target.closest("[data-git-file]").dataset.gitFile);
-    else if (e.target.closest("[data-git-discard]")) gitDiscard(e.target.closest("[data-git-discard]").dataset.gitDiscard);
-    else if (e.target.closest("[data-git-commit]")) gitCommit();
-    else if (e.target.closest("[data-git-branch]")) gitBranch();
     else if (e.target.closest("[data-plan-go]")) planGo(e.target.closest("[data-plan-go]").dataset.planGo);
     else if (e.target.closest("[data-fe-toggle]")) {
       const el = e.target.closest(".rt-fe"), det = el.querySelector(".rt-fe__det"), open = det.hidden;
@@ -732,15 +729,12 @@
     else if (e.target.closest("[data-code-check]")) {
       api("/agent/frontier/check", {session: sid}).then(() => { running = true; poll(); }).catch((err) => say("warn", "Could not start the check", err.message));
     }
-    else if (e.target.closest("[data-review]")) askReview(e.target.closest("[data-review]").dataset.review, e.target.closest("[data-review]").dataset.name);
+    else if (e.target.closest('[data-review="plan"]')) askReview("plan");
     else if (e.target.closest("[data-review-apply]")) {
       const t = e.target.closest(".rt-c--review").dataset.reviewText;
       box.value = "A reviewer (Claude) looked at your work and said:\n\n" + t + "\n\nAddress the points you agree with; say which ones you disagree with and why.";
       send();
     }
-    else if (e.target.closest("[data-wt-diff]")) wtDiff(e.target.closest("[data-wt-diff]").dataset.wtDiff);
-    else if (e.target.closest("[data-wt-merge]")) wtMerge(e.target.closest("[data-wt-merge]").dataset.wtMerge);
-    else if (e.target.closest("[data-wt-remove]")) wtRemove(e.target.closest("[data-wt-remove]").dataset.wtRemove);
   });
   modeSel.addEventListener("change", async () => {
     if (!sid) return;
@@ -783,22 +777,65 @@
 
   // ------------------------------------------------------------------ git panel
   const CODE = {"M": "modified", "A": "added", "D": "deleted", "R": "renamed", "?": "new", "U": "conflict"};
+  let gitRoot = null, gitRequest = 0;
+  const gitSelected = new Set();
+  const reviewButton = gitEl.querySelector("[data-git-review]");
+  W.addEventListener("strata:project-changed", () => {
+    if (W.StrataSidebar ? W.StrataSidebar.isOpen("changes") : !gitEl.hidden) gitLoad();
+  });
+  gitEl.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || project?.root !== gitRoot) return;
+    const {gitFile, gitDiscard: discard, review, name, wtDiff: diff, wtMerge: merge, wtRemove: remove} = button.dataset;
+    if (button.hasAttribute("data-git-refresh")) gitLoad();
+    else if (button.hasAttribute("data-git-review")) openGitReview(button);
+    else if (button.hasAttribute("data-git-branch")) gitBranch();
+    else if (gitFile) gitDiff(gitFile);
+    else if (discard) gitDiscard(discard);
+    else if (review) askReview(review, name);
+    else if (diff) wtDiff(diff);
+    else if (merge) wtMerge(merge);
+    else if (remove) wtRemove(remove);
+  });
+  gitEl.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-git-select]") || project?.root !== gitRoot) return;
+    const path = e.target.dataset.gitSelect;
+    if (e.target.checked) gitSelected.add(path);
+    else gitSelected.delete(path);
+    reviewButton.disabled = !gitSelected.size;
+  });
   async function gitLoad() {
     if (!project) return;
+    const root = project.root, request = ++gitRequest;
+    if (gitRoot !== root) {
+      gitRoot = root;
+      gitSelected.clear();
+      reviewButton.disabled = true;
+      gitEl.querySelector(".rt-git__files").innerHTML = "";
+      gitEl.querySelector(".rt-git__diff").hidden = true;
+    }
     try {
-      const d = await api(`/agent/git/status?project=${encodeURIComponent(project.root)}`);
+      const d = await api(`/agent/git/status?project=${encodeURIComponent(root)}`);
+      if (project?.root !== root || request !== gitRequest) return;
+      const available = new Set(d.files.map((f) => f.path));
+      for (const path of gitSelected) if (!available.has(path)) gitSelected.delete(path);
       gitEl.querySelector(".rt-git__branch").textContent = "⎇ " + (d.branch || "?");
       gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
       gitEl.querySelector(".rt-git__files").innerHTML = d.files.map((f) => {
         const k = (f.code.trim()[0] || "?");
-        return `<div class="rt-git__file"><span class="rt-git__code rt-git__code--${E(k === "?" ? "new" : k)}">${E(CODE[k] || f.code)}</span>
+        return `<div class="rt-git__file"><input type="checkbox" data-git-select="${E(f.path)}" aria-label="Select ${E(f.path)}"${gitSelected.has(f.path) ? " checked" : ""}>
+          <span class="rt-git__code rt-git__code--${E(k === "?" ? "new" : k)}">${E(CODE[k] || f.code)}</span>
           <button type="button" class="rt-git__path" data-git-file="${E(f.path)}">${E(f.path)}</button>
           ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
       }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
       gitEl.querySelector(".rt-git__log").innerHTML = d.log.length ? `<div class="rt-git__logtitle">Recent commits</div>` + d.log.map((l) => `<div>${E(l)}</div>`).join("") : "";
-      gitEl.querySelector(".rt-git__commitbtn").disabled = !d.files.length;
+      reviewButton.disabled = !gitSelected.size;
       wtLoad();
-    } catch (e) { gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`; }
+    } catch (e) {
+      if (project?.root !== root || request !== gitRequest) return;
+      reviewButton.disabled = true;
+      gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`;
+    }
   }
   async function askReview(what, name) {
     if (!sid) return;
@@ -855,14 +892,19 @@
     setTimeout(bgPoll, 3000);
   }
   setTimeout(bgPoll, 3000);
+  function gitDiffHtml(diff) {
+    return String(diff || "(no changes)").split("\n").map((l) => {
+      const c = l.startsWith("+++") || l.startsWith("---") ? "h" : l.startsWith("@@") ? "at" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
+      return `<span class="rt-diff--${c}">${E(l) || " "}</span>`;
+    }).join("\n");
+  }
   async function gitDiff(path) {
     const pre = gitEl.querySelector(".rt-git__diff");
+    const root = project.root;
     try {
-      const d = await api(`/agent/git/diff?project=${encodeURIComponent(project.root)}&path=${encodeURIComponent(path)}`);
-      pre.innerHTML = String(d.diff || "(no changes)").split("\n").map((l) => {
-        const c = l.startsWith("+++") || l.startsWith("---") ? "h" : l.startsWith("@@") ? "at" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
-        return `<span class="rt-diff--${c}">${E(l) || " "}</span>`;
-      }).join("\n");
+      const d = await api(`/agent/git/diff?project=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`);
+      if (project?.root !== root) return;
+      pre.innerHTML = gitDiffHtml(d.diff);
       pre.hidden = false;
     } catch (e) { say("warn", "Could not show the diff", e.message); }
   }
@@ -871,12 +913,97 @@
     try { await api("/agent/git/discard", {project: project.root, path}); gitEl.querySelector(".rt-git__diff").hidden = true; gitLoad(); }
     catch (e) { say("warn", "Could not discard", e.message); }
   }
-  async function gitCommit() {
-    const msg = gitEl.querySelector(".rt-git__msg").value.trim();
-    if (!msg) return say("info", "Commit message", "Write a short message describing the change.");
-    try { await api("/agent/git/commit", {project: project.root, message: msg}); gitEl.querySelector(".rt-git__msg").value = ""; gitLoad(); openProject(project.root, true); }
-    catch (e) { say("warn", "Commit failed", e.message); }
+  const gitReviewDialog = document.createElement("dialog");
+  gitReviewDialog.className = "rt-pick rt-git-review";
+  gitReviewDialog.setAttribute("aria-labelledby", "rt-git-review-title");
+  gitReviewDialog.innerHTML = `<form class="rt-pick__inner">
+    <div class="rt-pick__head"><b id="rt-git-review-title">Review and commit</b>
+      <button type="button" class="rt-code__btn" data-review-close aria-label="Close">✕</button></div>
+    <div data-review-branch></div>
+    <ul class="rt-git-review__files" aria-label="Selected working files"></ul>
+    <div class="rt-git-review__test" hidden></div>
+    <div data-review-truncated hidden>Diff preview truncated</div>
+    <pre class="rt-git__diff"></pre>
+    <label>Commit message <input class="st-input" name="message" required></label>
+    <div role="status" data-review-status></div>
+    <div class="rt-git-review__actions">
+      <button type="button" class="rt-code__btn" data-review-rerun hidden>Re-run tests</button>
+      <button type="submit" class="st-btn st-btn--primary">Commit selected files</button>
+    </div>
+  </form>`;
+  document.body.append(gitReviewDialog);
+  let gitReview = null, reviewPending = false, commitPending = false;
+  const gitReviewMessage = gitReviewDialog.querySelector("[name=message]");
+  const gitReviewRerun = gitReviewDialog.querySelector("[data-review-rerun]");
+  const gitReviewSubmit = gitReviewDialog.querySelector("[type=submit]");
+  async function openGitReview(button) {
+    if (reviewPending || commitPending || gitReviewDialog.open || project?.root !== gitRoot || !gitSelected.size) return;
+    const root = gitRoot, files = [...gitSelected], startMode = mode;
+    reviewPending = true;
+    button.disabled = true;
+    try {
+      const data = await api("/agent/git/commit-review", {project: root, files});
+      if (project?.root !== root || mode !== startMode || files.length !== gitSelected.size || files.some((path) => !gitSelected.has(path))) return;
+      if (gitReview?.project !== root) gitReviewMessage.value = "";
+      gitReview = {...data, project: root};
+      const {evidence, test} = data;
+      const status = (path) => evidence?.during.includes(path) ? "Changed during the test" :
+        evidence?.changed.includes(path) ? "Changed since tests passed" :
+        evidence?.unavailable.includes(path) ? "Test comparison unavailable" :
+        evidence?.paths.includes(path) ? "Matches tested working file" : "No recorded file comparison";
+      gitReviewDialog.querySelector("[data-review-branch]").textContent = `Branch · ${data.branch}`;
+      gitReviewDialog.querySelector(".rt-git-review__files").innerHTML = data.files.map((path) =>
+        `<li><code>${E(path)}</code><span>${status(path)}</span></li>`).join("");
+      const testLine = gitReviewDialog.querySelector(".rt-git-review__test");
+      testLine.hidden = !evidence?.paths.length;
+      testLine.textContent = test ? `Recorded test · ${test.title}` : "";
+      gitReviewRerun.hidden = !(evidence?.changed.length || evidence?.during.length || evidence?.unavailable.length);
+      gitReviewRerun.disabled = !test?.can_run;
+      gitReviewDialog.querySelector("[data-review-truncated]").hidden = !data.truncated;
+      gitReviewDialog.querySelector("pre").innerHTML = gitDiffHtml(data.diff);
+      gitReviewDialog.querySelector("[data-review-status]").textContent = "";
+      gitReviewSubmit.disabled = false;
+      gitReviewDialog.showModal();
+    } catch (e) { say("warn", "Could not review changes", e.message); }
+    finally {
+      reviewPending = false;
+      button.disabled = !gitSelected.size;
+    }
   }
+  gitReviewDialog.querySelector("[data-review-close]").addEventListener("click", () => gitReviewDialog.close());
+  gitReviewRerun.addEventListener("click", async () => {
+    const target = gitReview;
+    if (!target?.test || commitPending || target.project !== project?.root) return;
+    gitReviewDialog.close();
+    try { await rerunVerification({project: target.project, ...target.test}); }
+    catch (e) { say("warn", "Could not request approval", e.message); }
+  });
+  gitReviewDialog.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const target = gitReview, message = gitReviewMessage.value.trim();
+    if (!target || target.project !== project?.root || commitPending || gitReviewSubmit.disabled) return;
+    if (!message) { gitReviewMessage.focus(); return; }
+    commitPending = true;
+    gitReviewSubmit.disabled = true;
+    gitReviewRerun.disabled = true;
+    try {
+      const result = await api("/agent/git/commit", {project: target.project, files: target.files, review: target.review, message});
+      if (gitReview === target) {
+        gitReviewMessage.value = "";
+        gitReviewDialog.close();
+      }
+      if (result.warning) say("warn", "Commit created", result.warning);
+      else say("info", "Commit created", `${target.files.length} selected ${target.files.length === 1 ? "file" : "files"} committed.`);
+      if (project?.root === target.project) { gitSelected.clear(); gitLoad(); }
+    } catch (e) {
+      gitReviewDialog.querySelector("[data-review-status]").textContent = e.message;
+      gitLoad();
+    } finally {
+      commitPending = false;
+      gitReviewSubmit.disabled = false;
+      gitReviewRerun.disabled = !target.test?.can_run;
+    }
+  });
   async function gitBranch() {
     const name = gitEl.querySelector(".rt-git__newbranch").value.trim();
     if (!name) return;

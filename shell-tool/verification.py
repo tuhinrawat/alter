@@ -43,17 +43,17 @@ def latest_tracked_test(entries):
     return None, None
 
 
-def current_test_files(project, entry):
+def current_test_files(project, entry, versions=None):
     outcome = entry["outcome"]
     before, after = outcome["test_files_start"], outcome["test_files_end"]
-    now = file_versions(project, before)
+    now = file_versions(project, before) if versions is None else versions
     changed, during, unavailable = [], [], []
     for path, version in before.items():
         if version is not None and after[path] is not None and version != after[path]:
             during.append(path)
-        elif version is not None and now[path] is not None and version != now[path]:
+        elif version is not None and now.get(path) is not None and version != now[path]:
             changed.append(path)
-        elif version == "missing" or None in (version, after[path], now[path]):
+        elif version == "missing" or None in (version, after[path], now.get(path)):
             unavailable.append(path)
     return {"id": entry["id"], "paths": list(before), "changed": changed, "during": during, "unavailable": unavailable}
 
