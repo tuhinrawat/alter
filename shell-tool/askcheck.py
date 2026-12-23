@@ -198,7 +198,7 @@ def review_checks(text, ids, effort, *, compact=False, retry_incomplete=False):
     return checks
 
 
-def look(request, answer, files, want=None, effort="none", steps="", *, compact=False, retry_incomplete=False):
+def look(request, answer, files, want=None, effort="none", steps="", *, compact=False, retry_incomplete=False, report=None):
     """files: {name: content} of what was made or changed; steps: what was done, as the tools reported it. -> [(what is wrong, words that show it or "")]"""
     want = want or needs(request)
     shown = {n: seen(n, t) for n, t in files.items()}
@@ -220,6 +220,7 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
     there = [re.sub(r"\D", "", v) for v in exact(request) if "@" not in v and holds(v, "\n".join([answer, *visible.values()]))]
     said = any(ADMITS.search(s) and ABOUT.search(s) for s in sentences(answer))
     by, hay = dict(rows), flat("\n".join([answer, *shown.values()]))
+    findings = set()
     for c in checks if isinstance(checks, list) else []:
         i = str(c.get("id") or "") if isinstance(c, dict) else ""
         if i not in by or c.get("state") != "not met":
@@ -241,6 +242,17 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
         if any(q and flat(q) == flat(quote) for _, q in wrong):
             continue
         wrong.append((f"{by[i]} {why}".strip(), quote if flat(quote) in hay else ""))
+        findings.add(i)
+    if report is not None:
+        coverage = checks_cover(checks, set(by))
+        verdicts = {row["id"]: row["state"] for row in checks} if coverage else {}
+        report["requirements"] = [
+            {"text": need, "status": "finding" if ident in findings else
+             "met" if verdicts.get(ident) == "met" else "unconfirmed"}
+            for ident, need in rows if ident.startswith(("M", "N"))
+        ]
+        report["complete"] = bool(report["requirements"]) and coverage and all(
+            state == "met" or ident in findings for ident, state in verdicts.items())
     return wrong[:8]
 
 

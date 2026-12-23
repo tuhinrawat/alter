@@ -237,6 +237,8 @@
         ${transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(transcript)}">Download full output</button>` : ""}</div></details>
         ${e.change ? `<button type="button" class="rt-c__undo" data-code-undo="${E(e.change)}">↶ Undo</button>` : ""}`;
       if (e.change) el.dataset.change = e.change;
+    } else if (e.kind === "verification") {
+      drawVerification(el, e);
     } else if (e.kind === "frontier") {
       drawFrontier(el, e);
     } else if (e.kind === "handoff") {
@@ -271,11 +273,47 @@
     }
     if (fresh) el.scrollIntoView({block: "end"});
   }
+  const VERIFICATION_LABELS = {
+    passed: "Passed", failed: "Failed", not_run: "Not run", incomplete: "Unconfirmed",
+    earlier: "Earlier version reviewed", findings: "Findings", reviewed: "Reviewed",
+    met: "Reported met", finding: "Finding"
+  };
+  const checkBadge = (status) => `<span class="rt-vfy__status rt-vfy__status--${E(status)}">${E(VERIFICATION_LABELS[status] || status)}</span>`;
+  function drawVerification(el, e) {
+    el.className = "rt-c rt-c--verification";
+    const review = e.review;
+    const files = e.files.map((file) => `<li><code>${E(file.path)}</code>
+      ${file.checks.length ? `<ul>${file.checks.map((c) => `<li>${E(c.name)} ${checkBadge(c.status)}
+        ${c.detail ? `<pre>${E(c.detail)}</pre>` : ""}</li>`).join("")}</ul>` : checkBadge("not_run")}</li>`).join("");
+    const tests = e.tests.map((test) => `<li><div><code title="${E(test.cwd || "")}">${E(test.command)}</code> ${checkBadge(test.status)}</div>
+      <div class="rt-vfy__detail">${E(test.phase)}${Number.isInteger(test.exit) ? ` · Exit ${test.exit}` : ""}
+        ${Number.isInteger(test.count) ? ` · ${test.count} ${test.count === 1 ? "test" : "tests"}` : ""}</div>
+      ${test.detail ? `<div class="rt-vfy__detail">${E(test.detail)}</div>` : ""}
+      ${test.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
+      </li>`).join("");
+    const requirements = (review.requirements || []).map((r) => `<li>${E(r.text)} ${checkBadge(r.status)}</li>`).join("");
+    const findings = (review.findings || []).map((finding) => `<li>${E(finding)}</li>`).join("");
+    const wasOpen = el.querySelector(".rt-vfy__review")?.open;
+    el.innerHTML = `<div class="rt-vfy__heading">Verification</div>
+      <div class="rt-vfy__stage"><b>File checks</b>
+        ${files ? `<ul>${files}</ul>` : `<span class="rt-vfy__detail">No Code edits recorded in this run.</span>`}
+        ${e.file_count > e.files.length ? `<div class="rt-vfy__detail">Showing ${e.files.length} of ${e.file_count} edited files.</div>` : ""}</div>
+      <div class="rt-vfy__stage"><b>Project tests</b>
+        ${tests ? `<ul>${tests}</ul>` : `<span class="rt-vfy__detail">No test command recorded in this run.</span>`}
+        ${e.awaits_rerun ? `<div class="rt-vfy__detail">No test command recorded after the last edit.</div>` : ""}
+        ${e.test_runs > e.tests.length ? `<div class="rt-vfy__detail">Showing ${e.tests.length} of ${e.test_runs} recorded commands.</div>` : ""}</div>
+      <div class="rt-vfy__stage"><b>Local request review</b> ${checkBadge(review.status)}
+        ${review.detail ? `<div class="rt-vfy__detail">${E(review.detail)}</div>` : ""}
+        ${review.inputs ? `<div class="rt-vfy__detail">${review.inputs} suggested cases to check.</div>` : ""}
+        ${requirements || findings ? `<details class="rt-vfy__review"${wasOpen ? " open" : ""}><summary>Review details</summary>
+          ${requirements ? `<ul>${requirements}</ul>` : ""}${findings ? `<b>Findings</b><ul>${findings}</ul>` : ""}</details>` : ""}
+      </div>`;
+  }
   // ------------------------------------------------------------------ steps folded, as Claude shows them
   // In each exchange, everything between the person's message and Qwen's final answer (reads, edits, runs, reasoning, the short lines in
   // between) folds into one line - "9 steps · read 2 · edited 4 · ran 3" - that opens to every step, Undo buttons included. While Qwen works
   // the line shows the step it is on. Errors, reviews, plans and hand-offs stay in view. Nothing moves: steps are only hidden.
-  const KEEP = /\brt-c--(user|error)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
+  const KEEP = /\brt-c--(user|error|verification)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
   const VERB = {read_file: "read", read_files: "read", list_files: "looked at", search_files: "searched", code_map: "mapped", find_symbol: "traced", edit_file: "edited", write_file: "wrote", run_command: "ran",
                 read_output: "checked", delegate: "asked a helper", update_todos: "planned", use_browser: "used the browser", computer_result: "used the browser",
                 change_files: "changed files", web_search: "searched the web", web_fetch: "read a page"};

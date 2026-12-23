@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
 import agent                        # noqa: E402  Code mode
 import managed_jobs                 # noqa: E402
+import verification                 # noqa: E402
 from command_output import Transcript, model_result, result_text  # noqa: E402
 import frontier                     # noqa: E402  frontier models (OpenRouter, Claude API, Claude CLI)
 import computer                     # noqa: E402  the Computer panel (its running task lives in memory: never hot-reloaded)
@@ -131,6 +132,8 @@ class Session:
                 b64 = base64.b64encode(self.go_to.encode("utf-8")).decode()
                 self._send(f"Set-Location -LiteralPath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
                 self.cwd, self.go_to = self.go_to, None
+            if verification.test_runner(command):
+                transcript.update(entry, start_cwd=os.path.normcase(os.path.realpath(cwd or self.cwd)))
             marker = "__STRATA_DONE_" + uuid.uuid4().hex[:10]
             b64 = base64.b64encode(command.encode("utf-8")).decode()
             location = ""
@@ -410,21 +413,23 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
                "cancel": "The reply was stopped, so the command did not run.",
                "timeout": f"Nobody approved the command within {APPROVAL_TIMEOUT_S} s, so it did not run."}[decision]
         return (f"error: {why} Do not ask to run it again or try a different way to do the same thing; reply to the person "
-                "without it and ask what they would like instead."), True, None
+                "without it and ask what they would like instead."), True, {"execution": "not_run", "reason": why}
     stopped = (extra or {}).get("stopped") if cwd else None
     if stopped is not None and stopped.is_set():
         transcript.update(entry, status="cancelled")
-        return "Stopped before the command started.", True, None
+        return "Stopped before the command started.", True, {"execution": "not_run", "reason": "Stopped before the command started."}
     if cwd and (not os.path.isdir(cwd) or os.path.normcase(os.path.realpath(cwd)) != os.path.normcase(cwd)):
         transcript.update(entry, status="cancelled")
-        return "The approved project folder changed. Open Run & Test again.", True, None
+        return ("The approved project folder changed. Open Run & Test again.", True,
+                {"execution": "not_run", "reason": "The approved project folder changed."})
     if background:
         start_folder = cwd or sess.cwd
         try:
             jid = start_job(command, start_folder, entry, owner=owner, project=(extra or {}).get("project"),
                             branch=(extra or {}).get("branch"))
         except (OSError, ValueError) as error:
-            return f"Could not start the background command: {error}", True, None
+            return (f"Could not start the background command: {error}", True,
+                    {"execution": "not_run", "reason": "The background command could not start."})
         return (f"Started in the background as {jid} (in {start_folder}). Read its output with read_output(job_id=\"{jid}\"); "
                 f"stop it with stop_job."), False, None
     transcript.update(entry, status="running")
@@ -434,7 +439,11 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
     secs = time.time() - t0
     seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
     preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
-    outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner)
+    evidence = None
+    if owner is not None and verification.test_runner(command):
+        # Session.run records the folder inside its run lock, after any pending move.
+        evidence = {"start_cwd": entry.get("start_cwd"), "test_count": verification.test_count(command, text)}
+    outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner, evidence=evidence)
     project = (extra or {}).get("project")
     if project and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:
         start_folder = cwd or os.path.realpath((extra or {}).get("project_cwd") or project)
@@ -620,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/chats/"):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
-            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True, "managed_project_jobs": True})
+            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True, "managed_project_jobs": True, "staged_verification": True})
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         if u.path == "/pending":

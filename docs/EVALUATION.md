@@ -108,6 +108,39 @@ $b
 
 The URLs are taken from the background jobs' output. When running jobs print the same port, Alter shows the conflict and waits for an unambiguous choice. Use different ports for this check.
 
+## E05 staged verification on Windows
+
+Pull the same revision into the source and installed checkouts, reapply the UI patch, and restart the terminal host. The [E04 deployment block](#update-and-check-the-active-host) applies with both `managed_project_jobs` checks changed to `staged_verification`. Confirm `staged_verification : True` in the health response and press **Ctrl+F5** in Alter.
+
+```powershell
+Set-Location F:\alter
+python -I -B .\research\evaluate_local.py --only staged_verification --only project_commands --only terminal_results
+$fixtures = Join-Path $env:TEMP ('alter-e05-' + [guid]::NewGuid().ToString('N'))
+python -I -B .\research\prepare_verification_ui.py --output $fixtures
+Join-Path $fixtures 'A-off'
+Join-Path $fixtures 'A-on'
+```
+
+### Repair and check the evidence
+
+Open the printed `A-off` folder in a fresh **Code** session in **Ask** mode. Send this prompt and approve the two test commands and the edit.
+
+> Run python -B -m unittest -v and show which test fails before editing. Fix reorder_cases in orders.py so a partial case rounds up, an exact case stays exact, and no cases are ordered when on-hand is at or above target. Only edit orders.py. Run the same tests again. Report the failing test name and the final result.
+
+The **Verification** card should show **Python syntax · Passed** for `orders.py`, `test_partial_case_rounds_up` under the failed test command before the last edit, and **Passed · Exit 0 · 3 tests** after the last edit. The **Local request review** row reflects the actual verdict. Expand **Review details** when available.
+
+### Verify failure and denial
+
+1. Open the printed `A-on` folder in a fresh **Code** session. Send the prompt below. Apply the edit and approve the exact test command.
+
+   > Intentionally break this disposable fixture. Only edit orders.py and replace the final return expression in reorder_cases with return 0. Run python -B -m unittest -v once. Leave the deliberate defect in place and report the failing tests.
+
+2. Check that **File checks** shows passing Python syntax while **Project tests** shows **Failed** after the edit. This fixture should fail the partial-case and exact-case tests.
+3. Switch back to the repaired `A-off` project. Select **Run & Test → Python tests → Request approval**, then click **Deny**. The new **Verification** card should show **Not run** with the denial reason and no exit code. The earlier card still shows the completed passing run.
+4. Refresh the page and reopen the sessions. Confirm that the recorded verification cards are still present.
+
+The card uses existing edit, terminal, and review evidence. For a recognized test runner that exits zero without a supported test-count summary, the card shows **Exit 0** with **Unconfirmed**. The automated fixture also checks that zero discovered tests are reported as **Not run**.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

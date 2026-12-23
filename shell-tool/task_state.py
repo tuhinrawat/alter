@@ -40,7 +40,7 @@ def capture(entries, changes, todos, test_pattern, *, request_id=None):
                 action = command or (args.get("path") if isinstance(args, dict) else None)
                 interrupted.append({"tool": excerpt(entry.get("name"), 60), "action": excerpt(action, 150), "outcome": "unknown"})
         elif (len(checks) < 2 and entry.get("name") == "run_command" and test_pattern.search(command)
-              and type(outcome.get("exit_code")) is int):
+              and type(outcome.get("exit_code")) is int and outcome.get("test_count") != 0):
             exit_code = outcome["exit_code"]
             check = {"command": excerpt(command, 150), "exit_code": exit_code,
                      "result": "failed" if exit_code or outcome.get("failed") else "passed"}

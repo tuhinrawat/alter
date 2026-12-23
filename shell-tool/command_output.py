@@ -118,7 +118,7 @@ class Transcript:
             out = entry["output"] + text
             self.update(entry, output=out if len(out) <= 60000 else "…" + out[-60000:])
 
-    def complete(self, entry, text, code, errors, restarted, seconds, cwd, owner=None, *, output=None):
+    def complete(self, entry, text, code, errors, restarted, seconds, cwd, owner=None, *, output=None, evidence=None):
         findings = diagnostics(text)
         if text and output is None:
             try:
@@ -139,7 +139,8 @@ class Transcript:
                 output.close()
             outcome = {"failed": failed, "exit_code": code, "powershell_errors": errors, "interrupted": restarted,
                        "seconds": round(seconds, 1), "cwd": cwd, "transcript_id": entry["id"] if retained else None,
-                       "diagnostics": findings, "paths": list(dict.fromkeys(d["path"] for d in findings if "path" in d))}
+                       "diagnostics": findings, "paths": list(dict.fromkeys(d["path"] for d in findings if "path" in d)),
+                       **(evidence or {})}
             self.update(entry, status="failed" if failed else "done", exit=code, secs=round(seconds, 1),
                         cwd_after=cwd, outcome=outcome)
         return outcome

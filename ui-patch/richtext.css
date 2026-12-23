@@ -1504,3 +1504,16 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-job__artifact { margin: 4px 0 8px; font-size: var(--st-fs-xs); overflow-wrap: anywhere; }
 .rt-job__log { margin: 10px 0; }
 .rt-job__log pre { max-height: 260px; overflow: auto; }
+
+.rt-c--verification { padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 8px; }
+.rt-vfy__heading { font-weight: 650; }
+.rt-vfy__stage { margin-top: 8px; min-width: 0; overflow-wrap: anywhere; }
+.rt-vfy__stage ul { margin: 3px 0; padding-inline-start: 20px; }
+.rt-vfy__stage li { margin-block: 2px; }
+.rt-vfy__stage pre { margin: 2px 0; white-space: pre-wrap; }
+.rt-vfy__detail { margin-inline-start: 6px; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.rt-vfy__status { margin-inline-start: 4px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-weight: 600; }
+.rt-vfy__status--passed { color: var(--rt-up); }
+.rt-vfy__status--failed, .rt-vfy__status--findings, .rt-vfy__status--finding { color: var(--rt-down); }
+.rt-vfy__review { margin-top: 4px; }
+.rt-vfy__review summary { cursor: pointer; }

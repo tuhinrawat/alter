@@ -32,6 +32,7 @@ import metrics as usage                # the Analytics records; not metrics(), C
 import project_commands
 import task_state
 import tool_observations as observations
+import verification
 from session_store import Checkpoint, recover_messages
 import critic
 import choose
@@ -634,6 +635,12 @@ def project_command_api(method, one, body):
     return 200, {"ok": True}
 
 
+def record_verification(s, entries, changes, review=None):
+    root = os.path.normcase(os.path.realpath(s.root))
+    if summary := verification.summarize(entries, changes, root, review):
+        s.add(kind="verification", **summary)
+
+
 def run_project_command(s, root, args, label, entry, stopped):
     rid = ""
     outcome = None
@@ -656,6 +663,7 @@ def run_project_command(s, root, args, label, entry, stopped):
         try:
             if rid:
                 usage.end(rid, status, steps=1)
+            record_verification(s, [entry], [], {"status": "not_run", "detail": "Run & Test only runs the selected command."})
             s.save()
         finally:
             with lock:
@@ -958,16 +966,20 @@ def record_change(s, ch):
             f.write(ch["old"])
     msg = T.apply_change(ch)
     s.reads[ch["full"]] = T.file_revision(ch["full"], ch["new"]) if versioned else os.path.getmtime(ch["full"])
+    record = {"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
+              "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False}
     with lock:
-        s.changes.append({"id": cid, "path": ch["path"], "full": ch["full"], "created": ch["created"], "backup": backup,
-                          "after": hashlib.sha1(ch["new"].encode("utf-8")).hexdigest(), "time": time.time(), "undone": False})
+        s.changes.append(record)
     s.last_change = cid
     if ch["full"].lower().endswith((".html", ".htm")) and not s.kind:
         try:
             H.pages.show(ch["full"], by="code", private=s.private)                       # live in the Preview panel, and again after every edit
         except (ValueError, OSError):
             pass
-    return msg + editcheck.after_edit(s.root, ch["full"], ch["path"])
+    detail, checks = editcheck.inspect_edit(s.root, ch["full"], ch["path"])
+    with lock:
+        record["checks"] = checks
+    return msg + detail
 
 
 def undo(s, cid=None, force=False):
@@ -1409,6 +1421,7 @@ def run(s, user_text, pics=None):
     stable_prefix = stable_prefix_enabled()
     rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled()) if not s.kind else ""
     after_tools = None
+    request_review = {}
     try:
         if user_text and not s.messages and s.title == "New session":
             s.title = user_text[:60] + ("…" if len(user_text) > 60 else "")
@@ -1558,7 +1571,7 @@ def run(s, user_text, pics=None):
             # ---- once, for free: is it exactly what was asked for?
             if not looked and not s.kind and not s.stop and s.mode != "plan" and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:
                 looked = True
-                if against_request(s, task or "", start_change, start_entry, began):
+                if against_request(s, task or "", start_change, start_entry, began, report=request_review):
                     continue
             # ---- the frontier final check and, if it finds real problems, a correction round (at most 2)
             if not fe or s.stop or sum(1 for e in s.entries if e.get("kind") == "error") > errors_before:
@@ -1673,6 +1686,14 @@ def run(s, user_text, pics=None):
         try:
             if not s.kind:
                 se = locals().get("start_entry")
+                if se is not None:
+                    ents, edits = s.entries[se:], s.changes[start_change:]
+                    checked_at = request_review.pop("time", None)
+                    if checked_at and (any(c["time"] > checked_at for c in edits)
+                                       or any(e.get("kind") == "assistant" and e["time"] > checked_at for e in ents)):
+                        request_review["status"] = "earlier"
+                        request_review["detail"] = "The local review checked an earlier version of this turn."
+                    record_verification(s, ents, edits, request_review)
                 if se is not None and user_text:
                     ents = s.entries[se:]
                     calls = [r for r in F.ledger(time.time() - 86400) if r.get("session") == s.id and r.get("time", 0) >= (ents[0].get("time", 0) if ents else 0)]
@@ -2345,10 +2366,12 @@ def triage(s, text):
 TEST_FILE_RX = re.compile(r"(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$", re.I)
 
 
-def against_request(s, task, start_change, start_entry, began):
+def against_request(s, task, start_change, start_entry, began, *, report=None):
     """The finished work next to the person's words (askcheck.py). -> True when Qwen got something to put right"""
     tools = [e for e in s.entries[start_entry:] if e.get("kind") == "tool"]
     if len(task) < 40 or not (tools or s.changes[start_change:]):
+        if report is not None:
+            report.update(status="not_run", detail="This request was outside the conditions for a local review.")
         return False
     started_check = time.perf_counter()
     try:
@@ -2362,13 +2385,22 @@ def against_request(s, task, start_change, start_entry, began):
             steps = "\n".join(f"{e.get('name')} {json.dumps(e.get('args'), ensure_ascii=False)[:160]}: "
                               f"{'done' if e.get('status') == 'done' else 'error'}" for e in tools[-30:])
             wrong = askcheck.look(task, answer, files, want, steps=steps,
-                                  compact=os.environ.get("ALTER_CODE_COMPACT_VERIFICATION") == "on")
+                                  compact=os.environ.get("ALTER_CODE_COMPACT_VERIFICATION") == "on", report=report)
             inputs = askcheck.tries(task) if any(re.search(r"\.(py|js|mjs|ts|tsx|go|rs|java|cs|rb|php)$", n, re.I) for n in files) else []
     except code_lane.Cancelled:
+        if report is not None:
+            report.update(status="incomplete", detail="Local request review was cancelled.")
         return False
-    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:      # a check that fails never holds the work up
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as e:      # noqa: BLE001 - a check that fails never holds the work up
         H.log(f"check against the request: {e!r}")
+        if report is not None:
+            report.update(status="incomplete", detail="Local request review did not finish.")
         return False
+    if report is not None:
+        complete = report.pop("complete", False)
+        report.update(status=("incomplete" if s.stop else "findings" if wrong or inputs else
+                              "reviewed" if complete else "incomplete"),
+                      findings=[text for text, _ in wrong], inputs=len(inputs), time=time.time())
     if s.stop or not (wrong or inputs):
         usage.event(getattr(s, "mrid", ""), "check", "request", secs=time.perf_counter() - started_check, found=0, kinds=[])
         return False
@@ -2397,8 +2429,11 @@ def run_facts(s, start_change, start_entry):
     ents = s.entries[start_entry:]
     last_edit = max([i for i, e in enumerate(ents) if e.get("kind") == "tool" and e.get("name") in ("edit_file", "write_file")] + [-1])
     tests = [(i, e) for i, e in enumerate(ents) if e.get("kind") == "tool" and e.get("name") == "run_command"
-             and TEST_RX.search(str((e.get("args") or {}).get("command", "")))]
-    after = [e for i, e in tests if i > last_edit]
+             and isinstance(e.get("args"), dict) and TEST_RX.search(str(e["args"].get("command", "")))]
+    after = [e for i, e in tests if i > last_edit and not e["args"].get("background")
+             and (e.get("outcome") or {}).get("execution") != "not_run"
+             and not (e.get("outcome") or {}).get("interrupted") and not e.get("outcome_unknown")
+             and (e.get("outcome") or {}).get("test_count") != 0]
     return {"files": len(files), "changed_lines": changed_lines, "code_lines": code_lines, "paths": [p for p, _, _ in files.values()],
             "tests_after_edit": bool(after), "tests_passed": bool(after) and after[-1].get("status") == "done",
             "tests_failed": bool(after) and after[-1].get("status") != "done",

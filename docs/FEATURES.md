@@ -33,6 +33,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 
 - **Run & Test:** choose an existing Python `unittest` or Node `package.json` command, or enter your own. The dialog shows the exact command and project folder before the standard Run / Deny card. Foreground commands show their exit result in Code. Background jobs appear in Terminal and Tasks, with local preview URLs available when the app prints one.
 - **Project jobs:** Tasks shows each background command's project, working folder, run status, log, and reported local preview. Open the preview or stop that job from its row. After refreshing Alter, Preview reconnects to the selected job while the terminal host and server are still running. Project commands can report a local build output by printing `ALTER_ARTIFACT: dist` (use the actual path inside the command's working folder).
+- **Verification:** Code shows a record after turns with file edits or recognized test commands. File checks show the parser outcome, project tests show the recorded exit status and whether they ran before or after the last edit, and the local request review lists what it covered. Denied commands and runs that found zero tests appear as **Not run**.
 - **Tools:** `list_files`, `read_file`, `search_files` (ripgrep), `edit_file` (exact-text replace, shown as a diff),
   `write_file`, `run_command`, `read_output`, `stop_job`, `update_todos`, `delegate` (helpers).
 - **Modes:** *Ask every time* (approve each edit and command), *Accept edits* (file edits apply; commands still ask),

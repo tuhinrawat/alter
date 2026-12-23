@@ -117,13 +117,15 @@ def tests_for(root, rel):
     return found, cmd
 
 
-def after_edit(root, full, rel):
-    """What the checks found, for the edit's result. Never raises."""
+def inspect_edit(root, full, rel):
+    """Return the existing tool message together with structured check outcomes."""
+    checks = []
     try:
         parts, broken = [], False
         s = syntax(full, root)
         if s:
             name, problem = s
+            checks.append({"name": name, "status": "failed" if problem else "passed", "detail": (problem or "")[:900]})
             if problem:
                 broken = True
                 parts.append(f"CHECK FAILED - {name}: the file is broken now. Fix this before anything else:\n{problem}")
@@ -131,10 +133,17 @@ def after_edit(root, full, rel):
                 parts.append(f"{name}: OK")
         lint = None if broken else ruff(full, root)
         if lint:
+            checks.append({"name": "ruff", "status": "failed", "detail": lint})
             parts.append(f"ruff found problems:\n{lint}")
         files, cmd = tests_for(root, rel)
         if files:
             parts.append(f"Tests that use this file: {', '.join(files)}" + (f". Run them before you finish: {cmd}" if cmd else ""))
-        return ("\n[Checks after this change] " + "\n".join(parts)) if parts else ""
+        return ("\n[Checks after this change] " + "\n".join(parts) if parts else ""), checks
     except Exception as e:      # noqa: BLE001 - a check must never break the edit itself
-        return f"\n[Checks after this change could not run: {type(e).__name__}]"
+        return f"\n[Checks after this change could not run: {type(e).__name__}]", checks + [
+            {"name": "File checks", "status": "incomplete", "detail": type(e).__name__}]
+
+
+def after_edit(root, full, rel):
+    """What the checks found, for callers that only need the edit message."""
+    return inspect_edit(root, full, rel)[0]

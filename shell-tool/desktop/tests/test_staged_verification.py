@@ -1,0 +1,164 @@
+"""E05 receipts for an actual failing and passing fixture, approvals and review evidence."""
+
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "shell-tool"), str(ROOT / "research")]
+from test_managed_jobs import host
+from prepare_verification_ui import TASKS
+import verification
+
+
+class Verification(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = folder / "Orders"
+        self.root.mkdir()
+        for name, text in TASKS["A"].items():
+            (self.root / name).write_text(text, encoding="utf-8")
+        self.agent = host.agent
+        self.session = self.agent.Session(str(self.root))
+        self.enterContext(patch.multiple(host, transcript=host.Transcript(host.lock), log=lambda message: None))
+        self.enterContext(patch.multiple(self.agent, H=host, DATA=str(folder / "history"), sessions={self.session.id: self.session}))
+        self.enterContext(patch.object(host.pages, "noticed", return_value=[]))
+        self.addCleanup(host.transcript.clear)
+        if sys.platform == "win32":
+            self.shell = host.Session(cwd=str(self.root))
+            self.addCleanup(self.close_shell)
+        else:
+            self.shell = SimpleNamespace(cwd=str(self.root), run=self.portable_run)
+        self.enterContext(patch.object(self.agent, "terminal", return_value=self.shell))
+
+    def close_shell(self):
+        if self.shell.p.poll() is None:
+            host.kill_tree(self.shell.p.pid)
+            self.shell.p.wait(timeout=8)
+
+    def portable_run(self, command, timeout, entry, *, cwd=None, **_):
+        root = cwd or self.shell.cwd
+        completed = subprocess.run([sys.executable, *shlex.split(command)[1:]], cwd=root, timeout=timeout,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        host.transcript.update(entry, start_cwd=os.path.normcase(root))
+        host.transcript.append(entry, completed.stdout)
+        return completed.stdout, completed.returncode, 0, False, root
+
+    def check(self, *, decision="allow", direct=False, command="python -B -m unittest -v"):
+        s = self.session
+        terminal_row = host.transcript.add(id=f"terminal-{len(s.entries)}", status="waiting")
+        args = {"command": command, "background": False}
+        row = s.add(kind="tool", name="run_command", args=args, status="running", project_command=direct)
+        with patch.object(host, "ask", return_value=(decision, terminal_row)):
+            if direct:
+                from threading import Event
+                self.agent.run_project_command(s, str(self.root), args, "Python tests", row, Event())
+            else:
+                result, ok = self.agent.do_tool(s, "run_command", args, None, row)
+                s.upd(row, status="done" if ok else "error", result=str(result))
+        return row
+
+    def edit(self, expression):
+        path = self.root / "orders.py"
+        old = path.read_text(encoding="utf-8")
+        new = old[:old.index("    return")] + f"    return {expression}\n"
+        return self.agent.record_change(self.session, self.agent.T.prepare_write(str(self.root), path.name, new))
+
+    def summary(self):
+        s = self.session
+        self.agent.record_verification(s, s.entries, s.changes)
+        return s.entries[-1]
+
+    def test_actual_failure_and_passing_rerun_are_kept_separate(self):
+        agent = self.agent
+        command = {"command": "python -B -m unittest -v"}
+        planned = [("run_command", command), ("read_file", {"path": "orders.py"}),
+                   ("edit_file", {"path": "orders.py", "old_text": "shortage // case_size",
+                                  "new_text": "-(-shortage // case_size)"}), ("run_command", command)]
+        turns = [("", [{"id": str(i), "name": name, "args": json.dumps(args)}], "tool_calls")
+                 for i, (name, args) in enumerate(planned, 1)] + [("The repair is complete.", [], "stop")]
+        budget = {"input": 0, "summary_at": 100, "over_limit": False}
+        want = {"must": [("M1", "A partial case rounds up.")], "must_not": [], "rejects": []}
+
+        def approve(command, description, background, call_id, sess, extra):
+            row = host.transcript.add(id=f"terminal-{call_id}", status="running") if extra["kind"] == "command" else None
+            return "allow", row
+
+        with patch.object(host, "ask", side_effect=approve), patch.multiple(
+            agent, model_info=lambda: ("fixture", 32768), prepare_code_request=lambda *a: ({}, budget),
+            stream=lambda *_a, **_kw: turns.pop(0), check_ready=lambda _: False,
+            plan_wanted=lambda *_: (False, ""), lessons_fired=lambda _: None,
+            decide_log=lambda *_: None, maybe_rescue=lambda *_: None, maybe_critic=lambda *_: None,
+            record_run=lambda *_: None
+        ), patch.object(agent.code_lane, "check_scope", return_value=nullcontext()), patch.object(agent.F, "ledger", return_value=[]), \
+            patch.object(agent.askcheck, "needs", return_value=want), patch.object(agent.askcheck, "review_checks",
+                side_effect=lambda _text, ids, _effort, **_kw: [{"id": i, "state": "met"} for i in ids]):
+            agent.run(self.session, "Fix partial cases in orders.py and run the project tests before and after the edit.")
+        self.assertFalse(turns)
+        self.assertFalse([e for e in self.session.entries if e["kind"] == "error"])
+        report = self.session.entries[-1]
+        self.assertEqual(report["kind"], "verification")
+        self.assertEqual(report["review"]["status"], "reviewed")
+        old, new = report["tests"]
+        self.assertEqual((old["status"], old["phase"], old["exit"]), ("failed", "Before the last edit", 1))
+        self.assertIn("test_partial_case_rounds_up", old["detail"])
+        self.assertEqual((new["status"], new["phase"], new["count"], new["exit"]), ("passed", "After the last edit", 3, 0))
+        self.assertIsNotNone(new["transcript"])
+        self.assertEqual(report["files"], [{"path": "orders.py", "checks": [
+            {"name": "Python syntax", "status": "passed", "detail": ""}]}])
+        self.session.save()
+        restored = self.agent.Session.load(str(self.root), self.session.id)
+        self.assertEqual(restored.entries[-1], report)
+
+    def test_deliberate_bad_edit_and_denied_direct_rerun(self):
+        self.edit("0")
+        failed = self.check(direct=True)
+        report = self.session.entries[-1]
+        self.assertEqual(failed["outcome"]["exit_code"], 1)
+        self.assertEqual(report["tests"][0]["status"], "failed")
+        self.check(direct=True, decision="deny")
+        denied = self.session.entries[-1]["tests"][0]
+        self.assertEqual(denied["status"], "not_run")
+        self.assertIn("declined", denied["detail"])
+        self.assertNotIn("exit", denied)
+        self.assertNotIn("transcript", denied)
+
+    def test_zero_tests_unknown_start_and_interruption_are_never_passes(self):
+        self.check(command="python -B -m unittest discover -p does_not_exist.py")
+        self.assertEqual(self.summary()["tests"][0]["status"], "not_run")
+        entry = self.session.entries[0]
+        outcome = entry["outcome"]
+        outcome.update(exit_code=0, failed=False, test_count=3, start_cwd=str(self.root.parent))
+        self.assertEqual(self.summary()["tests"][0]["status"], "incomplete")
+        outcome.update(start_cwd=os.path.normcase(str(self.root)), interrupted=True)
+        self.assertEqual(self.summary()["tests"][0]["status"], "incomplete")
+        self.assertIsNone(verification.test_runner("echo pytest"))
+        self.assertIsNone(verification.test_runner("python -m unittest; exit 0"))
+        self.assertIsNotNone(verification.test_runner("npm.cmd run test"))
+
+    def test_review_receipt_requires_complete_verdict(self):
+        check = self.agent.askcheck
+        want = {"must": [("M1", "A partial case rounds up.")], "must_not": [], "rejects": []}
+        review = {}
+        with patch.object(check, "review_checks", return_value=[{"id": "M1", "state": "met"}]):
+            self.assertEqual(check.look("Round up partial cases.", "Done.", {}, want, report=review), [])
+            self.assertFalse(review["complete"])
+            self.assertEqual(review["requirements"][0]["status"], "unconfirmed")
+        with patch.object(check, "review_checks", side_effect=lambda text, ids, effort, **_: [
+            {"id": ident, "state": "met"} for ident in ids
+        ]):
+            self.assertEqual(check.look("Round up partial cases.", "Done.", {}, want, report=review), [])
+            self.assertTrue(review["complete"])
+            self.assertEqual(review["requirements"][0]["status"], "met")
+
+
+if __name__ == "__main__":
+    unittest.main()
