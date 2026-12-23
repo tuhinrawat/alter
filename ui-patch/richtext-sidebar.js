@@ -21,7 +21,23 @@
   const strip = document.createElement("nav");
   strip.className = "rt-sbstrip"; strip.setAttribute("aria-label", "Alter tools");
   const sidebar = document.getElementById("sidebar");
+  const projectStrip = sidebar ? document.createElement("nav") : strip;
+  if (sidebar) {
+    projectStrip.className = "rt-sbstrip rt-sbstrip--project";
+    projectStrip.setAttribute("aria-label", "Project tools");
+    sidebar.append(projectStrip);
+  }
   if (sidebar) sidebar.classList.add("rt-dock");
+  const sidebarToggle = document.getElementById("sidebar-toggle");
+  if (sidebar && sidebarToggle) {
+    const labelToggle = () => {
+      const label = sidebar.dataset.open === "false" ? "Expand sidebar" : "Collapse sidebar";
+      sidebarToggle.title = label;
+      sidebarToggle.setAttribute("aria-label", label);
+    };
+    new MutationObserver(labelToggle).observe(sidebar, {attributes: true, attributeFilter: ["data-open"]});
+    labelToggle();
+  }
   main.append(side);
   (sidebar || main).append(strip);
   const body = side.querySelector(".rt-sb__body");
@@ -43,21 +59,25 @@
   const toolIcon = (id, fallback) => toolIcons[id] ? `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"
     fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="${toolIcons[id]}"/></svg>` : E(fallback);
   const groups = [
-    {title: "Project tools", ids: ["session", "files", "changes", "tasks", "terminal", "preview"], fold: true},
+    {title: "Project tools", ids: ["session", "files", "changes", "tasks", "terminal", "preview"], icon: "files", nav: projectStrip},
     {title: "Review & monitor", ids: ["lessons", "analytics", "frontier"]},
     {title: "Configure", ids: ["chatsettings"]},
-    {title: "All tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], fold: true}
+    {title: "All tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], icon: "tasks"}
   ];
   for (const group of groups) {
-    const section = document.createElement(group.fold ? "details" : "div");
+    const section = document.createElement(group.icon ? "details" : "div");
     section.className = "rt-dock__group";
-    const title = document.createElement(group.fold ? "summary" : "div");
+    const title = document.createElement(group.icon ? "summary" : "div");
     title.className = "rt-dock__section";
-    title.textContent = group.title;
+    if (group.icon) {
+      title.title = group.title;
+      title.setAttribute("aria-label", group.title);
+      title.innerHTML = `<span class="rt-dock__sectionicon" aria-hidden="true">${toolIcon(group.icon)}</span><span class="rt-dock__sectionlabel">${E(group.title)}</span>`;
+    } else title.textContent = group.title;
     const items = document.createElement("div");
     items.className = "rt-dock__items";
     section.append(title, items);
-    strip.append(section);
+    (group.nav || strip).append(section);
     Object.assign(group, {section, items});
   }
   const addShortcut = (button, id) => {
@@ -74,7 +94,8 @@
       <span class="rt-dock__projecticon" aria-hidden="true">${toolIcon("files")}</span><span class="rt-dock__projecttext">
         <strong></strong><small></small></span><span aria-hidden="true">▾</span></button>
       <button type="button" class="rt-dock__new" hidden><span aria-hidden="true">＋</span> New chat</button>`;
-    sidebar.prepend(context);
+    const head = sidebar.querySelector(".sidebar-head");
+    if (head?.parentElement === sidebar) head.after(context); else sidebar.prepend(context);
     context.querySelector(".rt-dock__project").addEventListener("click", () => W.StrataCode?.pickProject?.());
     context.querySelector(".rt-dock__new").addEventListener("click", () => {
       (document.getElementById("sidebar-new") || document.getElementById("new-btn"))?.click();
@@ -117,10 +138,23 @@
     if (!context) return;
     const project = W.StrataCode?.project();
     const projectButton = context.querySelector(".rt-dock__project");
-    projectButton.querySelector("strong").textContent = project?.name || "Choose a project";
+    projectButton.querySelector("strong").textContent = project ? (W.StrataCode.projectDisplayName?.(project.name) || project.name) : "Choose a project";
     projectButton.querySelector("small").textContent = project?.git?.branch || (project ? "Project folder" : "Open a folder");
     projectButton.title = project?.root || "";
   }
+  function positionDock() {
+    if (!sidebar) return;
+    const projectTools = groups[0].section;
+    if (sidebar.hidden) {
+      if (projectTools.parentElement !== strip) strip.prepend(projectTools);
+      if (strip.parentElement !== main) main.append(strip);
+      return;
+    }
+    if (projectTools.parentElement !== projectStrip) projectStrip.append(projectTools);
+    if (strip.parentElement !== sidebar) sidebar.append(strip);
+    if (mode() === "code") context.after(projectStrip); else strip.before(projectStrip);
+  }
+  if (sidebar) new MutationObserver(positionDock).observe(sidebar, {attributes: true, attributeFilter: ["hidden"]});
   function syncDock() {
     const isCode = mode() === "code";
     if (modeSwitch) for (const b of modeSwitch.children) b.setAttribute("aria-pressed", String(b.dataset.dockMode === mode()));
@@ -131,7 +165,7 @@
       context.querySelector(".rt-dock__project").hidden = !isCode;
       sidebar.classList.toggle("rt-dock--new", !!nativeNew);
       sidebar.dataset.dockMode = mode();
-      if (isCode) context.after(strip); else sidebar.append(strip);
+      positionDock();
     }
     updateProject();
     updateSelection();
@@ -178,7 +212,12 @@
     b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
   }
   const sub = (t) => { side.querySelector(".rt-sb__sub").textContent = t || ""; };
-  strip.addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b && panels.has(b.dataset.pane)) (isOpen(b.dataset.pane) ? hide() : show(b.dataset.pane)); });
+  for (const nav of new Set([projectStrip, strip])) {
+    nav.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-pane]");
+      if (b && panels.has(b.dataset.pane)) (isOpen(b.dataset.pane) ? hide() : show(b.dataset.pane));
+    });
+  }
   side.querySelector(".rt-sb__x").addEventListener("click", () => {
     const trigger = current?.button;
     hide();

@@ -205,8 +205,9 @@ Apply the UI patch and refresh. If the left sidebar is collapsed, use the sideba
 
 1. Select **Chat** in the header. Check that **New chat** opens a conversation and that a saved chat still opens from the history list.
 2. Select **Code** and open a project. Confirm the project name and branch are visible. Use **Files**, **Changes**, and **Tasks** from the left and confirm the selected tool is highlighted while its panel opens beside the conversation. Close the panel and check that keyboard focus returns to its shortcut.
-3. Expand **All tools** and open **Plan** or **System**. Switch between **Chat** and **Code** and confirm the appropriate histories and open panels return.
-4. Narrow the window to 720 px or less. Check that the phone's **Panels and more** menu still opens Files and that the message box's **+** menu still switches modes.
+3. Use the fold button twice. The compact sidebar keeps the expand button at the top and shows only icons for navigation. Open **Files** from the compact rail, then expand it again. The **Sessions** and **Recent projects** sections should return and scroll with the dock. If there are more than four recent projects, open **Show more projects** to see the rest.
+4. Expand **All tools** and open **Plan** or **System**. Switch between **Chat** and **Code** and confirm the appropriate histories and open panels return.
+5. Narrow the window to 720 px or less. Check that the phone's **Panels and more** menu still opens Files and that the message box's **+** menu still switches modes.
 
 ## Verify Files search and sidebar labels on Windows
 

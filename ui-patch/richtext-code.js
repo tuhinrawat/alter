@@ -127,6 +127,7 @@
     const isCode = m === "code";
     if (chatList) chatList.hidden = isCode;                       // the chat list steps aside
     if (railList) railList.hidden = !isCode;                      // the projects list takes its place
+    sidebar?.setAttribute("aria-label", isCode ? "Projects" : "Chats");
     const title = sidebar && sidebar.querySelector(".sidebar-title");
     if (title) title.textContent = isCode ? "Projects" : "Chats";
     const search = sidebar && sidebar.querySelector("#sidebar-search");
@@ -166,24 +167,48 @@
     await loadRail();                              // the rail shows this project open, with its sessions as nodes
   }
   // ------------------------------------------------------------------ the projects list (in Strata's left sidebar)
-  // Every project you have worked on, newest first, with its git state; its sessions hang under it as nodes.
-  // Clicking a project opens it; clicking a session loads it. In Chat mode the sidebar shows the chats again.
-  const agoRail = (t) => { const s = Math.max(0, Date.now() / 1000 - t); return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+  function projectDisplayName(name) {
+    const fixture = name.match(/^(alter-.+)-([a-f\d]{32})$/i);
+    return fixture ? `${fixture[1]} · ${fixture[2].slice(0, 6)}` : name;
+  }
+  function railProjectRow(p) {
+    const changed = p.git?.changed || 0;
+    const meta = [p.git?.branch, changed && `${changed} ${changed === 1 ? "change" : "changes"}`].filter(Boolean).join(" · ");
+    return `<button type="button" class="rt-code__projrow" data-rail="${E(p.root)}" title="${E(p.root)}">
+      <span class="rt-code__projrowname">${E(projectDisplayName(p.name))}</span>
+      ${meta ? `<span class="rt-code__projrowmeta">${E(meta)}</span>` : ""}</button>`;
+  }
+  function railSessions(p) {
+    const sessions = (p.sessions || []).map((s) => {
+      const title = s.title === "New session" ? "Untitled session" : s.title;
+      return `<button type="button" class="rt-code__sessionrow" data-session="${E(s.id)}" data-root="${E(p.root)}"
+        title="${E(title)}"${s.id === sid ? ' aria-current="true"' : ""}>
+        <span class="rt-code__sessionrowname">${E(title)}</span></button>`;
+    }).join("");
+    return `<section class="rt-code__activeproject" aria-label="Active project sessions">
+      <div class="rt-code__railtop">${railProjectRow(p)}</div>
+      <div class="rt-code__railheading">Sessions</div>
+      <button type="button" class="rt-code__btn rt-code__sessionnew" data-sessionnew="${E(p.root)}"
+        title="New session in ${E(p.name)}"><span aria-hidden="true">＋</span> New session</button>
+      <div class="rt-code__sessions">${sessions}</div></section>`;
+  }
+  function renderRail(projects, showOlder) {
+    const active = project && projects.find((p) => p.root.toLowerCase() === project.root.toLowerCase());
+    const recent = projects.filter((p) => p !== active);
+    const visible = recent.slice(0, 4).map(railProjectRow).join("");
+    const older = recent.slice(4);
+    if (!projects.length) return `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
+    return `${active ? railSessions(active) : ""}${recent.length ? `<section class="rt-code__recentprojects" aria-label="Recent projects">
+      <div class="rt-code__railheading">Recent projects</div>${visible}
+      ${older.length ? `<details class="rt-code__olderprojects"${showOlder ? " open" : ""}>
+        <summary><span>Show ${older.length} more ${older.length === 1 ? "project" : "projects"}</span><span>Show fewer projects</span></summary>
+        ${older.map(railProjectRow).join("")}</details>` : ""}
+      </section>` : ""}`;
+  }
   async function loadRail() {
     try {
       const d = await api("/agent/projects/list");
-      railList.innerHTML = d.projects.length ? d.projects.map((p) => {
-        const open = project && p.root.toLowerCase() === project.root.toLowerCase();
-        const sessions = (p.sessions || []).map((s) => `<button type="button" class="rt-code__sessionrow" data-session="${E(s.id)}" data-root="${E(p.root)}"${open && s.id === sid ? " aria-current=\"true\"" : ""}>
-          <span class="rt-code__sessionrowname">${E(s.title)}</span></button>`).join("");
-        return `<div class="rt-code__projnode"${open ? " data-open=\"1\"" : ""}>
-          <button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
-            <span class="rt-code__projrowname">${E(p.name)}</span>
-            <span class="rt-code__projrowmeta">${p.git ? `${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions.length} session${p.sessions.length === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>
-          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__iconbtn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="New session in ${E(p.name)}">＋ New session</button>` : ""}</div>
-        </div>`;
-      }).join("")
-        : `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
+      railList.innerHTML = renderRail(d.projects, railList.querySelector(".rt-code__olderprojects")?.open);
       markRail();
     } catch (e) { railList.innerHTML = `<div class="rt-code__note">The terminal is not running: ${E(e.message)}</div>`; }
   }
@@ -1570,7 +1595,7 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, pickProject: pick, addFileReference, openVerification, rerunVerification,
+    project: () => project, pickProject: pick, projectDisplayName, addFileReference, openVerification, rerunVerification,
     gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
     used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),

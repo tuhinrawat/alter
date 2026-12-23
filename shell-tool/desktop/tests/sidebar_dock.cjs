@@ -23,6 +23,7 @@ class Element {
     this.hidden = false;
   }
   setAttribute(key, value) { this.attributes.set(key, String(value)); }
+  get parentElement() { return this.parent; }
   getAttribute(key) { return this.attributes.get(key) ?? null; }
   removeAttribute(key) { this.attributes.delete(key); }
   addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
@@ -35,6 +36,7 @@ class Element {
     this.parent.children.splice(this.parent.children.indexOf(this), 1);
   }
   insertBefore(child, sibling) {
+    if (child === sibling) return;
     child._detach();
     const index = sibling ? this.children.indexOf(sibling) : this.children.length;
     assert(index >= 0);
@@ -79,16 +81,19 @@ function fixture(initialMode = "chat") {
   document.body = new Element("body");
   document.createElement = (tag) => new Element(tag);
   const main = new Element("main"), sidebar = new Element("aside"), header = new Element("header");
-  const history = new Element(), projectHistory = new Element(), tabs = new Element();
+  const history = new Element(), projectHistory = new Element(), tabs = new Element(), sidebarHead = new Element();
   const nativeChat = new Element("button"), nativeCode = new Element("button"), nativeNew = new Element("button");
-  const baseChat = new Element("button"), nativeMode = new Element();
+  const baseChat = new Element("button"), nativeMode = new Element(), toggle = new Element("button");
   baseChat.setAttribute("aria-selected", "false");
   tabs.querySelector = () => baseChat;
   header.querySelector = () => tabs;
   header.append(tabs);
-  sidebar.append(history, projectHistory);
+  sidebar.querySelector = (selector) => selector === ".sidebar-head" ? sidebarHead : null;
+  sidebarHead.append(toggle, nativeNew);
+  sidebar.dataset.open = "true";
+  sidebar.append(sidebarHead, history, projectHistory);
   main.append(sidebar);
-  const id = {"sidebar": sidebar, "sidebar-new": nativeNew};
+  const id = {"sidebar": sidebar, "sidebar-new": nativeNew, "sidebar-toggle": toggle};
   const selectors = {"main": main, "header.st-header": header, ".rt-mode": nativeMode,
     '.rt-mode [data-mode="chat"]': nativeChat, '.rt-mode [data-mode="code"]': nativeCode};
   document.getElementById = (key) => id[key] || null;
@@ -96,15 +101,25 @@ function fixture(initialMode = "chat") {
   const window = new Element();
   let mode = initialMode, project = {name: "Replenishment policy", root: "F:\\projects\\policy", git: {branch: "main"}};
   let pickCount = 0, narrow = false;
-  window.StrataCode = {mode: () => mode, project: () => project, pickProject() { pickCount++; }};
+  window.StrataCode = {mode: () => mode, project: () => project, projectDisplayName: (name) => name, pickProject() { pickCount++; }};
   window.matchMedia = () => ({matches: narrow});
   nativeChat.addEventListener("click", () => { mode = "chat"; window.emit("strata:mode"); });
   nativeCode.addEventListener("click", () => { mode = "code"; window.emit("strata:mode"); });
   const storage = new Map([["strata.sidebar.open.code", '"files"']]);
   const localStorage = {getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value)};
   const timers = [];
-  vm.runInNewContext(start + restore + "\n})(window);", {window, document, localStorage, setTimeout: (cb) => timers.push(cb)});
-  return {document, sidebar, main, header, history, projectHistory, nativeNew, baseChat, timers, window,
+  const observers = new Map();
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(node, options) {
+      assert.equal(node, sidebar);
+      observers.set(options.attributeFilter[0], this.callback);
+    }
+  }
+  vm.runInNewContext(start + restore + "\n})(window);", {window, document, localStorage, MutationObserver, setTimeout: (cb) => timers.push(cb)});
+  return {document, sidebar, sidebarHead, main, header, history, projectHistory, nativeNew, baseChat, timers, window, toggle,
+    setCollapsed(value) { sidebar.dataset.open = String(!value); observers.get("data-open")(); },
+    setHistoryHidden(value) { sidebar.hidden = value; observers.get("hidden")(); },
     setProject(value) { project = value; window.emit("strata:project-info"); },
     setPhone(value) { narrow = value; }, picked: () => pickCount};
 }
@@ -115,15 +130,16 @@ const preview = dock.register({id: "preview", title: "Preview", icon: "▣"});
 const changes = dock.register({id: "changes", title: "Changes", icon: "⎇"});
 const files = dock.register({id: "files", title: "Files", icon: "▦"});
 const extras = dock.register({id: "computer", title: "Computer", icon: "⌨"});
-const strip = files.button.parent.parent.parent;
-const projectGroup = strip.children[0], allTools = strip.children.at(-1);
-const context = f.sidebar.children[0];
+const projectStrip = files.button.parent.parent.parent, strip = extras.button.parent.parent.parent;
+const projectGroup = projectStrip.children[0], allTools = strip.children.at(-1);
+const context = f.sidebar.children[1];
 const modeSwitch = f.header.children[0];
 const pane = f.main.children[1];
 
 assert(f.sidebar.classList.contains("rt-dock"));
 assert.equal(strip.parent, f.sidebar);
 assert.equal(f.sidebar.children.at(-1), strip);
+assert.equal(f.sidebar.children[0], f.sidebarHead);
 assert.equal(projectGroup.open, false);
 assert.equal(f.history.parent, f.sidebar);
 assert.equal(f.projectHistory.parent, f.sidebar);
@@ -136,7 +152,7 @@ assert.deepEqual(projectGroup.children[1].children.map((b) => b.dataset.pane), [
 modeSwitch.emit("click", {target: modeSwitch.children[1]});
 assert.equal(f.baseChat.clicks, 1);
 assert.equal(modeSwitch.children[1].getAttribute("aria-pressed"), "true");
-assert.equal(f.sidebar.children[1], strip);
+assert.deepEqual(f.sidebar.children.slice(0, 5), [f.sidebarHead, context, projectStrip, f.history, f.projectHistory]);
 assert.equal(projectGroup.open, true);
 assert.equal(context.querySelector(".rt-dock__new").hidden, true);
 assert.equal(context.querySelector(".rt-dock__project").querySelector("strong").textContent, "Replenishment policy");
@@ -144,6 +160,21 @@ context.querySelector(".rt-dock__project").click();
 assert.equal(f.picked(), 1);
 assert(dock.isOpen("files"));
 assert.equal(files.button.getAttribute("aria-pressed"), "true");
+f.setCollapsed(true);
+assert.equal(f.toggle.getAttribute("aria-label"), "Expand sidebar");
+projectStrip.emit("click", {target: changes.button});
+assert(dock.isOpen("changes"));
+assert.equal(changes.button.getAttribute("aria-label"), "Changes");
+f.setCollapsed(false);
+assert.equal(f.toggle.getAttribute("aria-label"), "Collapse sidebar");
+f.setHistoryHidden(true);
+assert.equal(strip.parent, f.main);
+assert.equal(projectGroup.parent, strip);
+strip.emit("click", {target: files.button});
+assert(dock.isOpen("files"));
+f.setHistoryHidden(false);
+assert.equal(strip.parent, f.sidebar);
+assert.equal(projectGroup.parent, projectStrip);
 
 f.setProject({name: "Supply tests", root: "F:\\projects\\supply"});
 assert.equal(context.querySelector(".rt-dock__project").querySelector("strong").textContent, "Supply tests");
@@ -161,7 +192,7 @@ assert(!dock.isOpen("computer"));
 assert.equal(extras.button.focused, true);
 assert.equal(projectGroup.children[1].children[0].getAttribute("aria-pressed"), "true");
 
-strip.emit("click", {target: changes.button});
+projectStrip.emit("click", {target: changes.button});
 assert(dock.isOpen("changes"));
 modeSwitch.emit("click", {target: modeSwitch.children[0]});
 assert(!dock.isOpen("changes"));
@@ -169,7 +200,7 @@ assert.equal(f.sidebar.children.at(-1), strip);
 f.setPhone(true);
 modeSwitch.emit("click", {target: modeSwitch.children[1]});
 assert(!dock.isOpen("changes"));
-strip.emit("click", {target: changes.button});
+projectStrip.emit("click", {target: changes.button});
 assert(dock.isOpen("changes")); // the existing phone sheet clicks the same registered button
 
 const late = fixture("code");
@@ -177,4 +208,23 @@ late.window.StrataSidebar.register({id: "files", title: "Files", icon: "▦"});
 assert(!late.window.StrataSidebar.isOpen("files"));
 late.timers.splice(0).forEach((callback) => callback());
 assert(late.window.StrataSidebar.isOpen("files"));
-console.log("Docked navigation checks passed for Chat, Code, project context, panel badges, focus, and the phone menu.");
+const code = fs.readFileSync(path.resolve(__dirname, "../../../ui-patch/richtext-code.js"), "utf8");
+const railSource = code.slice(code.indexOf("  function projectDisplayName("), code.indexOf("  async function loadRail("));
+const render = new Function("project", "sid", "E", railSource + "\nreturn renderRail;");
+const root = "F:\\projects\\alter-changes-c03de34f1a004d83bb82b6f26ddc9a2c";
+const projects = [{root, name: root.split("\\").at(-1), git: {branch: "main", changed: 0}, sessions: [{id: "a", title: "New session"}]},
+  ...Array.from({length: 5}, (_, index) => ({root: "F:\\recent" + index, name: "Recent " + index, git: {branch: "main", changed: 1}}))];
+const rail = render({root}, "a", String)(projects, true);
+assert(rail.includes("alter-changes · c03de3"));
+assert(rail.includes(root));
+assert(rail.includes("Untitled session"));
+assert(rail.includes("main · 1 change"));
+assert(rail.includes('class="rt-code__olderprojects" open'));
+assert(rail.includes("Show 1 more project"));
+assert.equal((rail.match(/data-rail=/g) || []).length, projects.length);
+const css = fs.readFileSync(path.resolve(__dirname, "../../../ui-patch/richtext.css"), "utf8");
+const compactHidden = /\.rt-dock\[data-open="false"\] :is\(([^{}]*)\)\s*\{\s*display: none;\s*\}/.exec(css)?.[1];
+assert(compactHidden?.includes(".rt-dock__context"));
+assert(compactHidden?.includes(".rt-sbstrip__label"));
+assert(compactHidden?.includes(".sidebar-list"));
+console.log("Docked navigation checks passed for collapse and expand, compact tool actions, project rows, badges, focus, and the phone menu.");
