@@ -527,6 +527,23 @@
   }
 
   // ------------------------------------------------------------------ sending (the message box, in Code mode)
+  function addFileReference(root, path, line) {
+    if (mode !== "code" || !project || project.root !== root) {
+      say("warn", "Could not add file reference", "Open the search result’s project in Code mode.");
+      return;
+    }
+    const at = Number.isSafeInteger(line) && line > 0 ? `, line ${line}` : "";
+    const reference = `Project file ${JSON.stringify(path)}${at}.`;
+    const draft = box.value;
+    if (!draft.split("\n").includes(reference)) {
+      const separator = draft && !draft.endsWith("\n") ? "\n" : "";
+      box.setRangeText(separator + reference + "\n", draft.length, draft.length, "end");
+      box.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+
   async function send() {
     const text = box.value.trim();
     const att = typeof attachments !== "undefined" && Array.isArray(attachments) ? attachments : [];     // what is attached in the message box
@@ -873,7 +890,7 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, gitLoad: () => gitLoad(), running: () => running, used: () => (mode === "code" && sid ? used : null),
+    project: () => project, addFileReference, gitLoad: () => gitLoad(), running: () => running, used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),
     state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),
     async openSession(root, id) {                     // from the sidebar's Tasks panel

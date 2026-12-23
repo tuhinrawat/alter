@@ -218,6 +218,12 @@ $project
 
 Search skips hidden paths, links, and common dependency and build folders. The result status reports time or match limits and any large files that were read only up to the viewer's 400 KB limit.
 
+### Add a search result to a Code draft
+
+1. With the same two-file project open in Code mode, search **Contents** for `reorder_floor` again. Type `Explain this reorder floor.` into the Code message box without sending it.
+2. On the `west/policy.json` result, click **Add to Code prompt**. The original draft should remain, with `Project file "west/policy.json", line 3.` appended. The message box should have focus and the draft should be ready to edit or send.
+3. Click the same action again and confirm there is one reference to West. Add the North result and confirm its path and line 2 appear separately. Under **File names**, adding a result should include its path without a line number.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

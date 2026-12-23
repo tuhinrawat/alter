@@ -23,6 +23,7 @@
 
   // ================================================================== Files
   let cwd = ".", openPath = null, filesRoot = null, fileView = "browse", fileRequest = 0, searchRequest = 0;
+  const canAddReference = () => W.StrataCode?.mode() === "code" && typeof W.StrataCode.addFileReference === "function";
   const files = W.StrataSidebar.register({id: "files", icon: "▦", title: "Files", mount(el) {
     el.innerHTML = `<div class="rt-files__modes" role="group" aria-label="Files view">
         <button type="button" class="rt-f__btn" data-files-mode="browse" aria-pressed="true">Browse</button>
@@ -49,6 +50,10 @@
       const tab = e.target.closest("[data-files-mode]");
       if (tab) return tab.dataset.filesMode === "search" ? showSearch(true) : listDir(cwd);
       if (e.target.closest("[data-files-back]") && syncFilesProject()) return showSearch(true);
+      const add = e.target.closest("[data-files-add]");
+      if (add && canAddReference()) {
+        return W.StrataCode.addFileReference(filesRoot, add.dataset.filesAdd, Number(add.dataset.line));
+      }
       const d = e.target.closest("[data-dir]"); if (d) return listDir(d.dataset.dir);
       const match = e.target.closest("[data-files-match]");
       if (match && proj()?.root === filesRoot) return openFile(match.dataset.filesMatch, Number(match.dataset.line) || null, true);
@@ -78,6 +83,10 @@
   W.addEventListener("strata:project-changed", () => {
     syncFilesProject();
     if (W.StrataSidebar.isOpen("files")) listDir(cwd);
+  });
+  W.addEventListener("strata:mode", () => {
+    const show = canAddReference();
+    for (const button of files.el.querySelectorAll("[data-files-add]")) button.hidden = !show;
   });
 
   function setFilesView(mode, viewing = false) {
@@ -119,9 +128,17 @@
         data.limit === "time" ? "Search time limit reached. Results may be incomplete." : "",
         data.shortened ? `${data.shortened} large ${data.shortened === 1 ? "file was" : "files were"} searched only up to 400 KB.` : "",
         data.unreadable ? `${data.unreadable} items could not be read.` : ""].filter(Boolean).join(" · ");
-      matches.innerHTML = data.matches.map((hit) => `<button type="button" class="rt-files__match" data-files-match="${E(hit.path)}"${hit.line ? ` data-line="${E(hit.line)}"` : ""}>
-        <span class="rt-files__match-path">${E(hit.path)}${hit.line ? ` <small>Line ${E(hit.line)}</small>` : ""}</span>
-        ${hit.snippet ? `<span class="rt-files__match-text">${E(hit.snippet)}</span>` : ""}</button>`).join("");
+      const showAdd = canAddReference();
+      matches.innerHTML = data.matches.map((hit) => {
+        const path = E(hit.path), line = hit.line ? ` data-line="${E(hit.line)}"` : "";
+        const label = E(`Add ${hit.path}${hit.line ? `, line ${hit.line},` : ""} to Code prompt`);
+        return `<div class="rt-files__result">
+          <button type="button" class="rt-files__match" data-files-match="${path}"${line}>
+            <span class="rt-files__match-path">${path}${hit.line ? ` <small>Line ${E(hit.line)}</small>` : ""}</span>
+            ${hit.snippet ? `<span class="rt-files__match-text">${E(hit.snippet)}</span>` : ""}</button>
+          <button type="button" class="rt-f__btn rt-files__add" data-files-add="${path}"${line} aria-label="${label}"${showAdd ? "" : " hidden"}>Add to Code prompt</button>
+        </div>`;
+      }).join("");
     } catch (e) {
       if (request === searchRequest && proj()?.root === project.root) status.textContent = e.message;
     }
