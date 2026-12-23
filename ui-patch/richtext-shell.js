@@ -36,7 +36,7 @@
     bar.hidden = !items.length;
     bar.innerHTML = items.map((i) => `
       <div class="rt-approve__item">
-        <div class="rt-approve__head"><span class="rt-approve__title">${i.agent ? `<span class="rt-approve__agent">${E(i.agent)} helper</span> ` : ""}${i.kind === "edit" ? "Qwen wants to change a file" : i.kind === "write" ? "Qwen wants to create a file" : i.kind === "outbound" ? "Qwen wants to send this to the internet" : i.kind === "desktop" ? (i.app && i.app !== "Windows" ? `Qwen wants to make changes in ${E(i.app)}` : "Qwen wants to use an app") : "Qwen wants to run a command" + (i.background ? " in the background" : "")}</span>
+        <div class="rt-approve__head"><span class="rt-approve__title">${i.agent ? `<span class="rt-approve__agent">${E(i.agent)} helper</span> ` : ""}${i.kind === "edit" ? "Qwen wants to change a file" : i.kind === "write" ? "Qwen wants to create a file" : i.kind === "outbound" ? "Qwen wants to send this to the internet" : i.kind === "desktop" ? (i.app && i.app !== "Windows" ? `Qwen wants to make changes in ${E(i.app)}` : "Qwen wants to use an app") : (i.require_approval ? "Run project command" : "Qwen wants to run a command") + (i.background ? " in the background" : "")}</span>
           <span class="rt-approve__age" data-age="${E(i.id)}">${Math.max(0, timeout - i.age_s)} s left</span></div>
         ${i.goal ? `<div class="rt-approve__why">${i.by ? "Qwen's task" : "Your goal"}: ${E(i.goal)}</div>` : ""}
         ${i.description && !i.diff ? `<div class="rt-approve__why">${E(i.description)}</div>` : ""}
@@ -47,11 +47,11 @@
                  : `<pre class="rt-approve__cmd"><code class="hljs">${i.kind === "desktop" || i.kind === "outbound" ? E(i.command) : codeHtml(i.command)}</code></pre>`}
         <div class="rt-approve__foot"><span class="rt-approve__cwd">in ${E(i.cwd)}</span>
           <span class="rt-approve__btns"><button type="button" class="st-btn rt-approve__deny" data-shell-decide="deny" data-id="${E(i.id)}">Deny</button>
-          ${mine(i) && i.session && !i.diff ? `<button type="button" class="st-btn rt-approve__always" data-shell-always data-session="${E(i.session)}" data-id="${E(i.id)}" title="Run it now, and run this exact command without asking in this project from now on">Always allow</button>` : ""}
+          ${mine(i) && i.session && !i.diff && !i.require_approval ? `<button type="button" class="st-btn rt-approve__always" data-shell-always data-session="${E(i.session)}" data-id="${E(i.id)}" title="Run it now, and run this exact command without asking in this project from now on">Always allow</button>` : ""}
           ${mine(i) ? `<button type="button" class="st-btn st-btn--primary rt-approve__run" data-shell-decide="allow" data-id="${E(i.id)}">${i.diff ? "Apply" : i.kind === "desktop" ? (i.steps && i.steps.length > 1 ? `Allow all ${i.steps.length}` : "Allow") : i.kind === "outbound" ? "Send" : "Run"}</button>` : ""}</span></div>
         ${mine(i) ? "" : `<div class="rt-approve__other">Asked by a reply in another Strata tab or window, so it can only be run from there.</div>`}
       </div>`).join("");
-    if (items.length && document.hidden === false) bar.querySelector(".rt-approve__run").scrollIntoView({block: "nearest"});
+    if (document.hidden === false) bar.querySelector(".rt-approve__run")?.scrollIntoView({block: "nearest"});
   }
   async function poll() {
     try {

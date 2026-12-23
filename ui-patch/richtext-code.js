@@ -39,11 +39,13 @@
       <span class="rt-code__right">
         <select class="rt-code__modesel" aria-label="Ask" title="What Qwen may do without asking">
           <option value="ask">Ask</option><option value="accept">Accept edits</option><option value="plan">Plan only</option></select>
+        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-run>Run &amp; Test</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-new title="New session in this project">＋</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__stop" data-code-stop hidden title="Stop the session">■</button>
       </span>
       <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-menu aria-expanded="false" aria-label="More" title="Plan, Check, Undo, New and Stop">⋯</button>
       <div class="rt-code__menu" hidden>
+        <button type="button" class="rt-code__btn rt-code__menuitem" data-code-run>Run &amp; Test</button>
         <button type="button" class="rt-code__btn rt-code__menuitem rt-planfirst" data-code-planfirst aria-pressed="false" title="Plan first: for the next message the frontier model writes a plan and acceptance tests before Qwen starts">◍ Plan first</button>
         <button type="button" class="rt-code__btn rt-code__menuitem" data-code-check hidden title="Check: ask the frontier model to review everything this session changed">◍ Check</button>
         <button type="button" class="rt-code__btn rt-code__menuitem" data-code-undoall hidden title="Undo all: revert every file change Qwen made in this session">↶ Undo all</button>
@@ -90,10 +92,12 @@
   let pmode = "ask", changes = [], lastDone = 0;
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
   const nodes = new Map();
+  let projectRequest = 0;
 
   function setMode(m) {
     const changed = mode !== m;
     mode = m; ls.set("mode", m);
+    if (m !== "code" && runDialog.open) runDialog.close();
     if (changed) setTimeout(() => W.dispatchEvent(new Event("strata:mode")), 0);
     for (const b of sw.children) b.setAttribute("aria-checked", String(b.dataset.mode === m));
     chat.hidden = m === "code";
@@ -118,8 +122,11 @@
 
   // ------------------------------------------------------------------ projects and sessions
   async function openProject(path, keepSession) {
+    const request = ++projectRequest;
     try {
-      project = await api("/agent/open", {path});
+      const next = await api("/agent/open", {path});
+      if (request !== projectRequest) return;
+      project = next;
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
     view.querySelector(".rt-code__projname").textContent = project.name;
@@ -167,11 +174,14 @@
   }
   async function newSession(root) {
     if (!project) return pick();
+    const request = projectRequest;
     const s = await api("/agent/session/new", {project: root || project.root});
+    if (request !== projectRequest) return;
     loadSession(s.id);
     await loadRail();                               // the new session appears under its project in the rail
   }
   function loadSession(id) {
+    if (runDialog.open) runDialog.close();
     sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
     used = contextBudget = null;
     markRail();                                    // the rail marks this session under its project
@@ -213,9 +223,10 @@
       el.hidden = true;                                  // the helper's own card shows this step
     } else if (e.kind === "tool") {
       const [icon, label] = TOOL[e.name] || ["🔧", e.name];
-      const st = {running: "…", done: "✓", error: "✗"}[e.status] || "";
-      const open = el.querySelector("details")?.open;
-      el.className = `rt-c rt-c--tool rt-c--${e.status}`;
+      const exit = e.project_command && Number.isInteger(e.outcome?.exit_code) ? `Exit ${e.outcome.exit_code}` : "";
+      const st = e.status === "stopped" ? "Stopped" : exit || ({running: "…", done: "✓", error: "✗"}[e.status] || "");
+      const open = el.querySelector("details")?.open ?? Boolean(e.project_command);
+      el.className = `rt-c rt-c--tool rt-c--${e.status}${e.project_command ? " rt-c--project-command" : ""}`;
       el.dataset.tool = e.name;
       const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
       const transcript = e.outcome?.transcript_id;
@@ -274,6 +285,7 @@
     const kids = [...log.children], turns = [];
     let cur = null;
     for (const el of kids) {
+      if (el.classList.contains("rt-c--project-command")) { cur = null; continue; }
       if (el.classList.contains("rt-c--user")) { cur = {items: []}; turns.push(cur); continue; }
       if (cur) cur.items.push(el);
     }
@@ -417,7 +429,7 @@
       drawTodos(d.todos);
       const wasRunning = running;
       running = d.running;
-      view.querySelector("[data-code-stop]").hidden = !running;
+      for (const button of view.querySelectorAll("[data-code-stop]")) button.hidden = !running;
       pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
       changes = d.changes || [];
       view.querySelector("[data-code-undoall]").hidden = !changes.some((c) => !c.undone);
@@ -463,11 +475,15 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
+    if (e.target.closest(".rt-code__menuitem")) {
+      view.querySelector(".rt-code__menu").hidden = true;
+      view.querySelector("[data-code-menu]").setAttribute("aria-expanded", "false");
+    }
     if (e.target.closest("[data-session]")) loadSession(e.target.closest("[data-session]").dataset.session);
     else if (e.target.closest("[data-sessionnew]")) newSession(e.target.closest("[data-sessionnew]").dataset.sessionnew);
     else if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
       e.target.closest("[data-code-menu]").setAttribute("aria-expanded", String(!menu.hidden)); }
-    else if (e.target.closest(".rt-code__menuitem")) { const menu = view.querySelector(".rt-code__menu"); if (!menu.hidden) menu.hidden = true; }   // one action, then the menu closes
+    else if (e.target.closest("[data-code-run]")) openRunDialog();
     else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
@@ -656,6 +672,76 @@
     try { await api("/agent/git/branch", {project: project.root, name}); gitEl.querySelector(".rt-git__newbranch").value = ""; gitLoad(); openProject(project.root, true); }
     catch (e) { say("warn", "Could not create the branch", e.message); }
   }
+
+  // ------------------------------------------------------------------ project commands
+  const runDialog = document.createElement("dialog");
+  runDialog.className = "rt-pick rt-code-run";
+  runDialog.setAttribute("aria-labelledby", "rt-code-run-title");
+  runDialog.innerHTML = `
+    <form class="rt-pick__inner">
+      <div class="rt-pick__head"><b id="rt-code-run-title">Run &amp; Test</b><button type="button" class="rt-code__btn" data-run-close aria-label="Close">✕</button></div>
+      <div><b>Working folder</b><div class="rt-code-run__cwd"></div></div>
+      <label>Project command <select class="st-input" data-run-choice></select></label>
+      <div data-run-manual hidden>
+        <label>Command <input class="st-input" data-run-text maxlength="8000" spellcheck="false"></label>
+        <label><input type="checkbox" data-run-background> Run in the background</label>
+      </div>
+      <div data-run-preview><b>Command</b><pre></pre><span></span></div>
+      <button type="submit" class="st-btn st-btn--primary">Request approval</button>
+    </form>`;
+  document.body.append(runDialog);
+  const runChoice = runDialog.querySelector("[data-run-choice]");
+  const runText = runDialog.querySelector("[data-run-text]");
+  const runBackground = runDialog.querySelector("[data-run-background]");
+  let runTarget = null, runOptions = [];
+
+  function sameRunTarget(target) {
+    return target && mode === "code" && project?.root === target.project && sid === target.session;
+  }
+  function showRunChoice() {
+    const item = runOptions.find((option) => option.id === runChoice.value);
+    runDialog.querySelector("[data-run-manual]").hidden = !!item;
+    const preview = runDialog.querySelector("[data-run-preview]");
+    preview.hidden = !item;
+    preview.querySelector("pre").textContent = item?.command || "";
+    preview.querySelector("span").textContent = item?.background ? "Background job" : "Foreground command";
+  }
+  async function openRunDialog() {
+    if (!project || !sid) return pick();
+    if (running || pmode === "plan") return say("info", "Run & Test", "Finish the current request and leave Plan only mode to run a command.");
+    const target = {project: project.root, session: sid};
+    try {
+      const data = await api("/agent/project-commands?" + new URLSearchParams(target));
+      if (!sameRunTarget(target) || runDialog.open) return;
+      runTarget = target;
+      runOptions = data.commands;
+      runDialog.querySelector(".rt-code-run__cwd").textContent = data.cwd;
+      runChoice.replaceChildren(...runOptions.map((item) => new Option(item.label, item.id)), new Option("Enter a command…", "manual"));
+      runText.value = "";
+      runBackground.checked = false;
+      showRunChoice();
+      runDialog.showModal();
+    } catch (e) { say("warn", "Could not open Run & Test", e.message); }
+  }
+  runChoice.addEventListener("change", showRunChoice);
+  runDialog.querySelector("[data-run-close]").addEventListener("click", () => runDialog.close());
+  runDialog.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const target = runTarget;
+    if (!sameRunTarget(target)) { runDialog.close(); return; }
+    const id = runChoice.value;
+    const item = runOptions.find((option) => option.id === id);
+    const command = item?.command || runText.value.trim();
+    if (!command) { runText.focus(); return; }
+    const submit = runDialog.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api("/agent/project-commands", {...target, id, command, background: runBackground.checked});
+      runDialog.close();
+      if (sameRunTarget(target)) { running = true; poll(); }
+    } catch (err) { say("warn", "Could not request approval", err.message); }
+    finally { submit.disabled = false; }
+  });
 
   // ------------------------------------------------------------------ the project picker
   const dlg = document.createElement("dialog");

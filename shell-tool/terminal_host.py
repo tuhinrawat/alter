@@ -119,30 +119,44 @@ class Session:
         log(f"terminal restarted: {why}")
         self.start()
 
-    def run(self, command, timeout, entry):
+    def run(self, command, timeout, entry, *, cwd=None, stopped=None):
         with self.run_lock:
+            if stopped is not None and stopped.is_set():
+                return "Stopped before the command started.", -1, 0, False, cwd or self.cwd
             if self.p.poll() is not None:
                 self.restart("the previous PowerShell had exited")
-            if self.go_to and os.path.isdir(self.go_to):
+            if not cwd and self.go_to and os.path.isdir(self.go_to):
                 b64 = base64.b64encode(self.go_to.encode("utf-8")).decode()
                 self._send(f"Set-Location -LiteralPath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
                 self.cwd, self.go_to = self.go_to, None
             marker = "__STRATA_DONE_" + uuid.uuid4().hex[:10]
             b64 = base64.b64encode(command.encode("utf-8")).decode()
+            location = ""
+            if cwd:
+                folder = base64.b64encode(cwd.encode("utf-8")).decode()
+                location = (f"Set-Location -LiteralPath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{folder}'))) "
+                            "-ErrorAction Stop; ")
+            catch_exit = "$global:LASTEXITCODE=1; " if cwd else ""
             self._send(f"$__c=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')); $global:LASTEXITCODE=0; "
-                       f"$__e=$Error.Count; try {{ . ([ScriptBlock]::Create($__c)) *>&1 | ForEach-Object {{ "
+                       f"$__e=$Error.Count; try {{ {location}. ([ScriptBlock]::Create($__c)) *>&1 | ForEach-Object {{ "
                        f"if ($_ -is [Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -like 'NativeCommandError*') "
                        f"{{ $_.Exception.Message }} else {{ $_ }} }} | Out-String -Stream -Width 200 }} "
-                       f"catch {{ $_ | Out-String -Stream -Width 200 }}; "
+                       f"catch {{ {catch_exit}$_ | Out-String -Stream -Width 200 }}; "
                        f"$__n=@($Error | Select-Object -First ([Math]::Max(0, $Error.Count - $__e)) | "
                        f"Where-Object {{ $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }}).Count; "
                        f"'{marker} ' + $global:LASTEXITCODE + ' ' + $__n + ' ' + (Get-Location).ProviderPath")
             deadline = time.time() + timeout
             lines, code, errors = [], 0, 0
             while True:
+                if stopped is not None and stopped.is_set():
+                    self.restart("the project command was stopped")
+                    return "\n".join([*lines, "Project command stopped."]), -1, 0, True, cwd or self.cwd
                 try:
-                    raw = self.q.get(timeout=max(0.05, deadline - time.time()))
+                    remaining = max(0.05, deadline - time.time())
+                    raw = self.q.get(timeout=min(0.25, remaining) if stopped is not None else remaining)
                 except queue.Empty:
+                    if stopped is not None and time.time() < deadline:
+                        continue
                     raw = "timeout"
                 if raw == "timeout" or raw is None:
                     why = (f"the command was still running after {timeout} s" if raw == "timeout" else "PowerShell exited")
@@ -256,19 +270,20 @@ def card_event(extra, decision, secs, covered=False, rid=""):
 
 def ask(command, description, background, call_id, sess=None, extra=None, key=None):
     sess = sess or session
+    force = (extra or {}).get("require_approval")
     asked_at = time.perf_counter()
     rid = metrics.request_id.get() or metrics.sole("code" if (extra or {}).get("session") else "chat")
-    if jobplan.covers(command, background, extra, None if sess is session else sess):          # on the card of the job plan the person said yes to
+    if not force and jobplan.covers(command, background, extra, None if sess is session else sess):          # on the card of the job plan the person said yes to
         log(f"covered by the plan: {command[:300]}")
         card_event(extra, "allow", 0, covered=True, rid=rid)
         return "allow", None if (extra or {}).get("kind") else transcript.add(id=uuid.uuid4().hex[:12], kind="run", command=command, cwd=sess.cwd, description=description + " (in the plan you approved)", status="running")
     key = key or " ".join(command.split()).lower()        # what a "no" is remembered under
-    if (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
+    if not force and (extra or {}).get("preapproved"):            # on the project's always-allow list (Code mode): no prompt
         entry = transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
                                description=description + " (always allowed)", status="running")
         log(f"always-allowed in {sess.cwd}: {command}")
         return "allow", entry
-    if autoapprove.on() and not ((extra or {}).get("stopped") and extra["stopped"].is_set()):      # the person's own switch: every card is a yes
+    if not force and autoapprove.on() and not ((extra or {}).get("stopped") and extra["stopped"].is_set()):      # the person's own switch: every card is a yes
         log(f"approved automatically: {command[:300]}")
         card_event(extra, "allow", 0, covered="auto", rid=rid)
         return "allow", None if (extra or {}).get("kind", "command") != "command" else transcript.add(id=uuid.uuid4().hex[:12], kind="job" if background else "run", command=command, cwd=sess.cwd,
@@ -276,7 +291,7 @@ def ask(command, description, background, call_id, sess=None, extra=None, key=No
     with lock:
         for k in [k for k, t in denied.items() if time.time() - t > DENY_MEMORY_S]:
             denied.pop(k, None)
-        if key in denied:
+        if key in denied and not force:
             log(f"auto-declined a repeat: {command}")
             return "repeat", None
         aid = uuid.uuid4().hex[:12]
@@ -315,7 +330,7 @@ def run_tool(args, call_id, sess=None, extra=None):
     return text, failed
 
 
-def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None):
+def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, cwd=None):
     global last_used
     sess = sess or session
     last_used = time.time()
@@ -327,6 +342,8 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None):
     about = str(args.get("description") or "")[:300]
     if not (extra or {}).get("session") and outbound.holds_private() and ONLINE.search(command):
         about = "GOES ONLINE, and this chat has seen something from your accounts or apps: look at what is sent. " + about
+    if cwd:
+        extra = {**(extra or {}), "cwd": cwd}
     decision, entry = ask(command, about, background, call_id, sess, extra)
     if decision != "allow":
         why = {"repeat": "The person already declined this exact command a moment ago, so it was not shown again.",
@@ -335,17 +352,26 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None):
                "timeout": f"Nobody approved the command within {APPROVAL_TIMEOUT_S} s, so it did not run."}[decision]
         return (f"error: {why} Do not ask to run it again or try a different way to do the same thing; reply to the person "
                 "without it and ask what they would like instead."), True, None
+    stopped = (extra or {}).get("stopped") if cwd else None
+    if stopped is not None and stopped.is_set():
+        transcript.update(entry, status="cancelled")
+        return "Stopped before the command started.", True, None
+    if cwd and (not os.path.isdir(cwd) or os.path.normcase(os.path.realpath(cwd)) != os.path.normcase(cwd)):
+        transcript.update(entry, status="cancelled")
+        return "The approved project folder changed. Open Run & Test again.", True, None
     if background:
-        jid = start_job(command, sess.cwd, entry, owner=owner)
-        return (f"Started in the background as {jid} (in {sess.cwd}). Read its output with read_output(job_id=\"{jid}\"); "
+        start_folder = cwd or sess.cwd
+        jid = start_job(command, start_folder, entry, owner=owner)
+        return (f"Started in the background as {jid} (in {start_folder}). Read its output with read_output(job_id=\"{jid}\"); "
                 f"stop it with stop_job."), False, None
     transcript.update(entry, status="running")
     t0 = time.time()
-    text, code, errors, restarted, cwd = sess.run(command, timeout, entry)
+    opts = {"cwd": cwd, "stopped": stopped} if cwd else {}
+    text, code, errors, restarted, cwd_after = sess.run(command, timeout, entry, **opts)
     secs = time.time() - t0
     seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
     preview = f"\n[{', '.join(os.path.basename(p) for p in seen)}: shown live in the Preview panel next to the chat]" if seen else ""
-    outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd, owner)
+    outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner)
     log(f"ran {entry['id']}: exit {code}, {errors} error(s), {secs:.1f} s{' (restarted)' if restarted else ''}")
     display = result_text(text, outcome, MAX_OUTPUT, compact=owner is not None, preview=preview)
     result = model_result(display, text, outcome, preview=preview) if owner is not None else display
@@ -524,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/pending":
             with lock:
                 items = [{"id": k, "command": v["command"], "cwd": v["cwd"], "description": v["description"],
-                          "background": v["background"], "age_s": round(time.time() - v["created"]),
+                          "background": v["background"], "require_approval": bool(v.get("require_approval")), "age_s": round(time.time() - v["created"]),
                           "kind": v.get("kind", "command"), "diff": v.get("diff"), "path": v.get("path"),
                           "session": v.get("session"), "agent": v.get("agent"), "advice": v.get("advice"), "goal": v.get("goal"), "steps": v.get("steps"), "app": v.get("app"), "by": v.get("by")}
                          for k, v in pending.items() if v["decision"] is None]

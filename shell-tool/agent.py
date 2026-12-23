@@ -29,6 +29,7 @@ import context_budget
 import editcheck                     # checks that run by themselves after every change
 import askcheck
 import metrics as usage                # the Analytics records; not metrics(), Code mode's own numbers further down
+import project_commands
 import task_state
 import tool_observations as observations
 from session_store import Checkpoint, recover_messages
@@ -110,6 +111,7 @@ class Session:
         self.running = False
         self.stop = False
         self.response = None
+        self.project_command_stop = None
         self.mode = "ask"             # ask | accept (edits apply without asking) | plan (read-only)
         self.changes = []             # every file change, for Undo: {id, path, full, created, backup, after, time, undone}
         self.reads = {}               # full path -> read revision (or legacy mtime)
@@ -308,6 +310,8 @@ def handle(method, path, q, body):
                          "context_budget": s.context_budget, "entries": changed, "todos": s.todos, "mode": s.mode,
                          "plan": s.plan, "plan_next": s.plan_next,
                          "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
+    if path == "/agent/project-commands" and method in ("GET", "POST"):
+        return project_command_api(method, one, body)
     if path == "/agent/send" and method == "POST":
         s = get_session(str(body.get("session") or ""))
         text = str(body.get("message") or "").strip()
@@ -323,6 +327,8 @@ def handle(method, path, q, body):
             text += f"\n\n[Attached file: {str(f.get('name') or 'file')[:120]}]\n```\n{f['text'][:200_000]}\n```"
         text = text.strip() or "(see the attached picture)"
         with lock:
+            if s.project_command_stop is not None:
+                return 409, {"error": "Wait for the project command to finish or stop it first."}
             if s.running:                               # steering: read before its next step
                 if pics:
                     return 409, {"error": "Qwen is working: send the picture when it has finished, or press Stop first"}
@@ -359,6 +365,8 @@ def handle(method, path, q, body):
             item = H.pending.get(aid)
         if not s or not item or item.get("session") != s.id or item.get("kind", "command") != "command":
             return 400, {"error": "no such command waiting"}
+        if item.get("require_approval"):
+            return 400, {"error": "Approve this project command on its Run card."}
         add_allowed(s.root, item["command"])
         with H.lock:
             if item["decision"] is None:
@@ -591,8 +599,79 @@ def clone(url, name):
     return 200, project_info(dest)
 
 
+def project_command_api(method, one, body):
+    project = one("project") if method == "GET" else body.get("project")
+    sid = one("session") if method == "GET" else body.get("session")
+    if not isinstance(project, str) or not os.path.isabs(project) or not isinstance(sid, str):
+        return 400, {"error": "Open a Code project and session first."}
+    root = os.path.realpath(project)
+    s = get_session(sid, root)
+    if not s or s.kind or os.path.normcase(s.root) != os.path.normcase(root) or not os.path.isdir(root):
+        return 409, {"error": "The Code session and selected folder no longer match. Reopen the project."}
+
+    options = project_commands.discover(root)
+    if method == "GET":
+        return 200, {"cwd": root, "commands": options}
+
+    command = body.get("command")
+    if not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\x00" in command:
+        return 400, {"error": "Enter a command of up to 8,000 characters."}
+    key = body.get("id")
+    if key == "manual":
+        args = {"command": command.strip(), "background": body.get("background") is True}
+        label = "Project command"
+    else:
+        selected = next((item for item in options if item["id"] == key and item["command"] == command), None)
+        if selected is None:
+            return 409, {"error": "This project command changed. Open Run and Test again."}
+        args = {"command": selected["command"], "background": selected["background"]}
+        label = selected["label"]
+
+    with lock:
+        if s.mode == "plan":
+            return 409, {"error": "Switch out of Plan only mode before running a command."}
+        if s.running:
+            return 409, {"error": "Wait for the current Code request to finish."}
+        stopped = s.project_command_stop = threading.Event()
+        s.running, s.stop, s.phase = True, False, "waiting for command approval"
+        entry = s.add(kind="tool", name="run_command", args={**args, "cwd": root}, status="running", project_command=True)
+    threading.Thread(target=run_project_command, args=(s, root, args, label, entry, stopped), daemon=True).start()
+    return 200, {"ok": True}
+
+
+def run_project_command(s, root, args, label, entry, stopped):
+    rid = ""
+    outcome = None
+    status = "error"
+    try:
+        s.save()
+        rid = usage.begin("code", stable_prefix=stable_prefix_enabled(), bounded_observations=observations.enabled())
+        began = time.perf_counter()
+        with usage.attributed(rid):
+            result, failed, outcome = H.run_tool_with_outcome({**args, "description": label}, None, terminal(root),
+                {"session": s.id, "kind": "command", "require_approval": True, "stopped": stopped}, owner=s.id, cwd=root)
+        status = "stopped" if stopped.is_set() else "error" if failed else "done"
+        usage.event(rid, "tool", "run_command", secs=time.perf_counter() - began, ok=not failed,
+                    result=usage.result_of(result) if not failed else status)
+        s.upd(entry, status=status, result=short(result, 6000), outcome=outcome)
+    except Exception as error:      # noqa: BLE001 - keep the failure in the Code session
+        H.log(f"project command failed: {error!r}")
+        s.upd(entry, status="error", result=f"Could not run the project command: {error}")
+    finally:
+        try:
+            if rid:
+                usage.end(rid, status, steps=1)
+            s.save()
+        finally:
+            with lock:
+                s.running, s.phase, s.project_command_stop = False, "", None
+                s.finished = time.time()
+
+
 def stop(s):
     s.stop = True
+    if s.project_command_stop is not None:
+        s.project_command_stop.set()
     code_lane.lane.wake()
     H.computer.cancel(f"code {s.id}")
     with lock:

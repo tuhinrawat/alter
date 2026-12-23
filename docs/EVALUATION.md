@@ -28,6 +28,24 @@ The **Regression fixtures** table covers Code, project and PC search, browser, W
 
 Read pass status before comparing **Resume s**, **Foreground first output s**, or peak RAM and VRAM. The comparison calculates deltas for matched passing runs when both reports have samples. Peak columns use sampled system usage and may be blank. Keep `release.json` and the raw live reports if a run fails, times out, or is stopped. `release.json` includes acceptance outcomes and available diagnostics. A failed check or an explicitly requested live Code run without verified evidence returns a nonzero exit code.
 
+## E03 project Run & Test on Windows
+
+From an updated checkout, run the project-command and terminal tests. To try the UI with fresh local fixtures, use the existing Code verification fixture generator.
+
+```powershell
+Set-Location F:\alter
+python -I -B .\research\evaluate_local.py --only project_commands --only terminal_results
+$fixtures = Join-Path $env:TEMP ('alter-e03-' + [guid]::NewGuid().ToString('N'))
+python -I -B .\research\prepare_verification_ui.py --output $fixtures
+```
+
+1. Deploy the updated Alter host and page assets, then open `A-off` in Code. Click **Run & Test** and select **Python tests**. The dialog and the **Run** approval card should show `python -B -m unittest -v` and the full `A-off` folder.
+2. Approve the command. Check that the Code result shows the real failing test `test_partial_case_rounds_up` and exit code 1. After repairing `orders.py` in that fixture, run the same command again and check the passing result.
+3. Switch to `B-off`, open **Run & Test**, and confirm the dialog and approval card point to `B-off`. Deny this run. The command should leave a denied result without test output. Select **Enter a command…**, enter `Get-Location`, and approve it to verify the manual command also starts in `B-off`.
+4. Open a Node project with `test`, `build`, `dev`, `start`, or `preview` in `package.json`. Each declared command should appear as `npm.cmd run <script>`. A development server can be reviewed and stopped in **Terminal** or **Tasks** after approval.
+
+Open **Run & Test** to compare the command and folder before approval. Foreground commands report their actual exit result and retain terminal output. Use the **Preview** panel for a running app that prints a local URL. [Code features](FEATURES.md#code-mode)
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

@@ -31,6 +31,7 @@ the web. Answers cite the pages they used.
 
 Switch the message box from Chat to **Code** and pick a project: a folder, or a git clone into `projects/`.
 
+- **Run & Test:** choose an existing Python `unittest` or Node `package.json` command, or enter your own. The dialog shows the exact command and project folder before the standard Run / Deny card. Foreground commands show their exit result in Code. Background jobs appear in Terminal and Tasks, with local preview URLs available when the app prints one.
 - **Tools:** `list_files`, `read_file`, `search_files` (ripgrep), `edit_file` (exact-text replace, shown as a diff),
   `write_file`, `run_command`, `read_output`, `stop_job`, `update_todos`, `delegate` (helpers).
 - **Modes:** *Ask every time* (approve each edit and command), *Accept edits* (file edits apply; commands still ask),
