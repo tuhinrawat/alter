@@ -64,6 +64,7 @@
         <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
         <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
         <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
+      <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
       <div class="rt-git__wts"></div>
       <div class="rt-git__log"></div>
     </div>
@@ -781,6 +782,7 @@
   let gitRoot = null, gitRequest = 0;
   const gitSelected = new Set();
   const reviewButton = gitEl.querySelector("[data-git-review]");
+  const gitReviewHint = gitEl.querySelector("[data-git-review-hint]");
   W.addEventListener("strata:project-changed", () => {
     if (W.StrataSidebar ? W.StrataSidebar.isOpen("changes") : !gitEl.hidden) gitLoad();
   });
@@ -805,7 +807,7 @@
     const path = e.target.dataset.gitSelect;
     if (e.target.checked) gitSelected.add(path);
     else gitSelected.delete(path);
-    reviewButton.disabled = !gitSelected.size;
+    gitReviewHint.hidden = gitSelected.size > 0;
   });
   async function gitLoad() {
     if (!project) return;
@@ -814,6 +816,7 @@
       gitRoot = root;
       gitSelected.clear();
       reviewButton.disabled = true;
+      gitReviewHint.hidden = true;
       gitEl.querySelector(".rt-git__files").innerHTML = "";
       gitEl.querySelector(".rt-git__diff").hidden = true;
     }
@@ -832,11 +835,13 @@
           ${k !== "?" ? `<button type="button" class="rt-git__discard" data-git-discard="${E(f.path)}" title="Throw away the changes to this file">Discard</button>` : ""}</div>`;
       }).join("") || `<div class="rt-git__none">Working tree clean.</div>`;
       drawCommitHistory(d.commits, d.test_recipe);
-      reviewButton.disabled = !gitSelected.size;
+      reviewButton.disabled = !d.files.length || reviewPending || commitPending;
+      gitReviewHint.hidden = !d.files.length || gitSelected.size > 0;
       wtLoad();
     } catch (e) {
       if (project?.root !== root || request !== gitRequest) return;
       reviewButton.disabled = true;
+      gitReviewHint.hidden = true;
       gitEl.querySelector(".rt-git__files").innerHTML = `<div class="rt-git__none">${E(e.message)}</div>`;
     }
   }
@@ -979,7 +984,12 @@
   const gitReviewRerun = gitReviewDialog.querySelector("[data-review-rerun]");
   const gitReviewSubmit = gitReviewDialog.querySelector("[type=submit]");
   async function openGitReview(button) {
-    if (reviewPending || commitPending || gitReviewDialog.open || project?.root !== gitRoot || !gitSelected.size) return;
+    if (reviewPending || commitPending || gitReviewDialog.open || project?.root !== gitRoot) return;
+    if (!gitSelected.size) {
+      gitReviewHint.hidden = false;
+      gitEl.querySelector("[data-git-select]")?.focus();
+      return;
+    }
     const root = gitRoot, files = [...gitSelected], startMode = mode;
     reviewPending = true;
     button.disabled = true;
@@ -1009,7 +1019,7 @@
     } catch (e) { say("warn", "Could not review changes", e.message); }
     finally {
       reviewPending = false;
-      button.disabled = !gitSelected.size;
+      button.disabled = !gitEl.querySelector("[data-git-select]");
     }
   }
   gitReviewDialog.querySelector("[data-review-close]").addEventListener("click", () => gitReviewDialog.close());

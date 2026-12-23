@@ -350,7 +350,7 @@ git -C $project commit -m 'Baseline fixture'
 git -C $project add -- notes.md
 ```
 
-1. Reopen the project in Code, open **Changes**, and select only `policy.json`. Click **Review and commit**. The review should list just `policy.json`, show the route diff, and mark it **Changed since tests passed** if the last tracked pass used a different route.
+1. Reopen the project in Code and open **Changes**. Check the box next to `policy.json` and click **Review and commit**. With an empty selection, Alter prompts you to select files and focuses the first checkbox. The review should list just `policy.json`, show the route diff, and mark it **Changed since tests passed** if the last tracked pass used a different route.
 2. Click **Re-run tests** and approve the original test. Return to **Changes** and click **Review and commit** again. The review should show **Matches tested working file** for `policy.json`.
 3. Enter `Update fixture route` and click **Commit selected files**. In PowerShell, verify the new commit contains only `policy.json` and `notes.md` is still staged.
 

@@ -226,21 +226,30 @@ async function testCommitReview() {
       if (!controls.has(selector)) controls.set(selector, {value: "", addEventListener(type, action) { this[type] = action; }});
       return controls.get(selector);
     }};
-  const bind = new Function("document", "api", "E", "gitDiffHtml", "say", "gitLoad", "rerunVerification", `
+  const bind = new Function("document", "api", "E", "gitDiffHtml", "say", "gitLoad", "rerunVerification", "gitEl", "gitReviewHint", `
     let project = {root: "fixture"}, gitRoot = "fixture", mode = "code";
-    const gitSelected = new Set(["policy.json"]);
+    const gitSelected = new Set();
     ${source}
-    return openGitReview;
+    return {open: openGitReview, select: (path) => gitSelected.add(path)};
   `);
   const calls = [];
+  const hint = {hidden: true};
+  let focused = false;
   const reviewed = {head: "base", ref: "refs/heads/main", tree: "reviewed"};
-  const open = bind({createElement: () => dialog, body: {append() {}}}, async (path, body) => {
+  const {open, select} = bind({createElement: () => dialog, body: {append() {}}}, async (path, body) => {
     calls.push([path, body]);
     if (path.endsWith("-review")) return {files: body.files, branch: "main", diff: "+new route", review: reviewed,
       evidence: {paths: ["policy.json"], changed: ["policy.json"], during: [], unavailable: []},
       test: {session: "earlier", test: "test", title: "Policy checks", can_run: true}};
     return {ok: true};
-  }, (s) => s, (s) => s, () => {}, () => {}, (target) => calls.push(["rerun", target]));
+  }, (s) => s, (s) => s, () => {}, () => {}, (target) => calls.push(["rerun", target]),
+  {querySelector: () => ({focus() { focused = true; }})}, hint);
+  await open({});
+  assert.equal(dialog.open, false);
+  assert.equal(hint.hidden, false);
+  assert.equal(focused, true);
+  assert.deepEqual(calls, []);
+  select("policy.json");
   await open({});
   assert.equal(dialog.open, true);
   assert.match(controls.get(".rt-git-review__files").innerHTML, /policy\.json[\s\S]*Changed since tests passed/);
