@@ -4,12 +4,15 @@ from contextlib import nullcontext
 import json
 from pathlib import Path
 import os
+from queue import Queue
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from threading import Lock
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,11 +47,17 @@ class Verification(unittest.TestCase):
             host.kill_tree(self.shell.p.pid)
             self.shell.p.wait(timeout=8)
 
-    def portable_run(self, command, timeout, entry, *, cwd=None, **_):
+    def portable_run(self, command, timeout, entry, *, cwd=None, test_scope=None, **_):
         root = cwd or self.shell.cwd
+        project = os.path.normcase(os.path.realpath(root))
+        paths = test_scope[1] if test_scope and test_scope[0] == project else ()
+        if paths:
+            host.transcript.update(entry, test_files_start=verification.file_versions(root, paths))
         completed = subprocess.run([sys.executable, *shlex.split(command)[1:]], cwd=root, timeout=timeout,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
-        host.transcript.update(entry, start_cwd=os.path.normcase(root))
+        host.transcript.update(entry, start_cwd=project)
+        if paths:
+            host.transcript.update(entry, test_files_end=verification.file_versions(root, paths))
         host.transcript.append(entry, completed.stdout)
         return completed.stdout, completed.returncode, 0, False, root
 
@@ -112,11 +121,96 @@ class Verification(unittest.TestCase):
         self.assertIn("test_partial_case_rounds_up", old["detail"])
         self.assertEqual((new["status"], new["phase"], new["count"], new["exit"]), ("passed", "After the last edit", 3, 0))
         self.assertIsNotNone(new["transcript"])
+        self.assertTrue(new["tracked"])
         self.assertEqual(report["files"], [{"path": "orders.py", "checks": [
             {"name": "Python syntax", "status": "passed", "detail": ""}]}])
         self.session.save()
         restored = self.agent.Session.load(str(self.root), self.session.id)
         self.assertEqual(restored.entries[-1], report)
+
+    def test_changed_files_and_approved_rerun(self):
+        s = self.session
+        request = s.add(kind="user", text="Fix orders and run the tests.")
+        s.active_request = request["id"]
+        self.edit("-(-shortage // case_size)")
+        original = self.check()
+        self.summary()
+        s.active_request = None
+        s.context_budget = {}
+        s.save()
+        s = self.agent.sessions[s.id] = self.agent.Session.load(s.root, s.id)
+        query = {"id": [s.id], "since": [str(s.rev)], "instance": [s.instance]}
+
+        def check_files():
+            result = self.agent.handle("GET", "/agent/session", query, {})[1]
+            return result["test_files"]
+
+        self.assertEqual(check_files(), {"id": original["id"], "paths": ["orders.py"],
+                                         "changed": [], "during": [], "unavailable": []})
+        file = self.root / "orders.py"
+        old = file.read_bytes()
+        stat = file.stat()
+        file.write_bytes(old.replace(b"//", b" /", 1))
+        os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(check_files()["changed"], ["orders.py"])
+
+        target = {"project": s.root, "session": s.id, "id": "rerun", "test": original["id"],
+                  "command": "echo this submitted value is ignored", "background": True}
+        for decision in ("deny", "allow"):
+            with patch.object(self.agent.threading, "Thread") as worker:
+                status, _ = self.agent.handle("POST", "/agent/project-commands", {}, target)
+                self.assertEqual(status, 200)
+                self.assertEqual(self.agent.handle("POST", "/agent/project-commands", {}, target)[0], 409)
+            terminal_row = host.transcript.add(id=f"rerun-{decision}", status="waiting")
+
+            def approve(*args):
+                if decision == "allow":
+                    # This change happens while the approval card is open.
+                    file.write_bytes(old + b"\n# Reviewed by the operator.\n")
+                return decision, terminal_row
+
+            with patch.object(host, "ask", side_effect=approve) as asked:
+                worker.call_args.kwargs["target"](*worker.call_args.kwargs["args"])
+            command, _, background, _, _, details = asked.call_args.args
+            self.assertEqual(command, original["args"]["command"])
+            self.assertFalse(background)
+            self.assertTrue(details["require_approval"])
+            self.assertEqual(details["cwd"], str(self.root))
+            if decision == "deny":
+                self.assertEqual(s.entries[-1]["tests"][0]["status"], "not_run")
+                self.assertEqual(check_files()["changed"], ["orders.py"])
+        self.assertEqual(s.entries[-1]["tests"][0]["status"], "passed")
+        self.assertNotEqual(check_files()["id"], original["id"])
+        self.assertEqual(check_files()["changed"], [])
+        self.assertEqual(self.agent.handle("POST", "/agent/project-commands", {}, target)[0], 409)
+        file.unlink()
+        self.assertEqual(check_files()["changed"], ["orders.py"])
+
+    def test_changes_during_execution_keep_the_pass_historical(self):
+        path = self.root / "orders.py"
+        before = verification.file_versions(str(self.root), [path.name])
+        old = path.read_bytes()
+        shell = object.__new__(host.Session)
+        shell.run_lock, shell.p, shell.q = Lock(), SimpleNamespace(poll=lambda: None), Queue()
+        shell.cwd, shell.go_to = str(self.root), None
+
+        def send(script):
+            marker = re.search(r"__STRATA_DONE_[a-f0-9]+", script)[0]
+            path.write_bytes(old + b"\n# changed during the run\n")
+            shell.q.put(f"{marker} 0 0 {self.root}".encode())
+
+        shell._send = send
+        record = host.transcript.add(id="tracked-shell-command")
+        args = ("python -B -m unittest -v", 1, record)
+        self.assertEqual(shell.run(*args, test_scope=(os.path.normcase(str(self.root)), [path.name]))[1], 0)
+        self.assertEqual(record["test_files_start"], before)
+        self.assertEqual(record["test_files_end"], verification.file_versions(str(self.root), [path.name]))
+        path.write_bytes(old)
+        snapshot = verification.current_test_files(str(self.root), {
+            "id": "test", "outcome": record,
+        })
+        self.assertEqual(snapshot["during"], ["orders.py"])
+        self.assertEqual(snapshot["changed"], [])
 
     def test_deliberate_bad_edit_and_denied_direct_rerun(self):
         self.edit("0")

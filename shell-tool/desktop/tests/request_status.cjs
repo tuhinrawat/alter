@@ -129,5 +129,34 @@ async function codeResume() {
   assert.equal(polls, 1);
 }
 
-capsule().then(async () => { chatRestore(); codeRestore(); await codeResume(); console.log("Request status, prompt restore, and Code resume checks passed."); })
+async function testFreshness() {
+  const code = asset("richtext-code.js");
+  const update = code.slice(code.indexOf("  function updateTestFiles("), code.indexOf("  // ------------------------------------------------------------------ steps folded"));
+  const rerun = code.slice(code.indexOf("  async function rerunTests("), code.indexOf("  async function resumeTask("));
+  const button = {disabled: false, dataset: {codeRerun: "test"}};
+  const row = {dataset: {vfyFiles: "test"}, querySelector() { return this.innerHTML.includes("data-code-rerun") ? button : null; }};
+  const calls = [];
+  const fixture = new Function("log", "E", "api", "poll", "say", update + rerun + `
+    let running = false, pmode = "ask", mode = "code", project = {root: "fixture"}, sid = "session";
+    return {updateTestFiles, rerunTests, plan() { pmode = "plan"; }};
+  `);
+  const checks = fixture({querySelectorAll: () => [row]}, (s) => String(s).replaceAll("<", "&lt;"),
+    async (...args) => calls.push(args), () => {}, (...args) => assert.fail(args.join(" ")));
+  const base = {id: "test", paths: ["<policy>.json"], changed: [], during: [], unavailable: []};
+  checks.updateTestFiles(base);
+  assert.match(row.innerHTML, /Tracked files unchanged/);
+  assert.doesNotMatch(row.innerHTML, /Re-run tests/);
+  checks.updateTestFiles({...base, changed: base.paths});
+  assert.match(row.innerHTML, /Files changed since this test passed[\s\S]*&lt;policy>\.json[\s\S]*Re-run tests/);
+  await checks.rerunTests(button);
+  assert.deepEqual(calls, [["/agent/project-commands", {session: "session", project: "fixture", id: "rerun", test: "test"}]]);
+  checks.plan();
+  checks.updateTestFiles(base);
+  assert.equal(button.disabled, true);
+}
+
+capsule().then(async () => {
+  chatRestore(); codeRestore(); await codeResume(); await testFreshness();
+  console.log("Request status, prompt restore, Code resume, and test freshness checks passed.");
+})
   .catch((error) => { console.error(error); process.exitCode = 1; });

@@ -341,10 +341,13 @@ def handle(method, path, q, body):
             if (instance and instance != s.instance) or since > s.rev:
                 since = 0
             changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
-            return 200, {"id": s.id, "instance": s.instance, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
+            tracked = verification.latest_tracked_test(s.entries) if not s.running else None
+            state = {"id": s.id, "instance": s.instance, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
                          "context_budget": s.context_budget, "entries": changed, "todos": s.todos, "mode": s.mode,
                          "plan": s.plan, "plan_next": s.plan_next,
                          "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
+        state["test_files"] = verification.current_test_files(s.root, tracked) if tracked else None
+        return 200, state
     if path == "/agent/project-commands" and method in ("GET", "POST"):
         return project_command_api(method, one, body)
     if path == "/agent/send" and method == "POST":
@@ -665,33 +668,44 @@ def project_command_api(method, one, body):
     if not s or s.kind or os.path.normcase(s.root) != os.path.normcase(root) or not os.path.isdir(root):
         return 409, {"error": "The Code session and selected folder no longer match. Reopen the project."}
 
-    options = project_commands.discover(root)
     if method == "GET":
-        return 200, {"cwd": root, "commands": options}
+        return 200, {"cwd": root, "commands": project_commands.discover(root)}
 
-    command = body.get("command")
-    if not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\x00" in command:
-        return 400, {"error": "Enter a command of up to 8,000 characters."}
     key = body.get("id")
-    if key == "manual":
-        args = {"command": command.strip(), "background": body.get("background") is True}
-        label = "Project command"
-    else:
-        selected = next((item for item in options if item["id"] == key and item["command"] == command), None)
-        if selected is None:
-            return 409, {"error": "This project command changed. Open Run and Test again."}
-        args = {"command": selected["command"], "background": selected["background"]}
-        label = selected["label"]
+    if key != "rerun":
+        command = body.get("command")
+        if not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\x00" in command:
+            return 400, {"error": "Enter a command of up to 8,000 characters."}
+        if key == "manual":
+            args = {"command": command.strip(), "background": body.get("background") is True}
+            label = "Project command"
+        else:
+            selected = next((item for item in project_commands.discover(root) if item["id"] == key and item["command"] == command), None)
+            if selected is None:
+                return 409, {"error": "This project command changed. Open Run and Test again."}
+            args = {"command": selected["command"], "background": selected["background"]}
+            label = selected["label"]
 
     with lock:
         if s.mode == "plan":
             return 409, {"error": "Switch out of Plan only mode before running a command."}
         if s.running:
             return 409, {"error": "Wait for the current Code request to finish."}
+        test_scope = None
+        if key == "rerun":
+            tracked = verification.latest_tracked_test(s.entries)
+            if not tracked or tracked["id"] != body.get("test"):
+                return 409, {"error": "The test result has changed. Use the latest Verification card."}
+            recorded = tracked["args"]
+            args = {"command": recorded["command"], "background": False}
+            if "timeout_s" in recorded:
+                args["timeout_s"] = recorded["timeout_s"]
+            test_scope = (os.path.normcase(root), tuple(tracked["outcome"]["test_files_start"]))
+            label = "Re-run tests from Verification"
         stopped = s.project_command_stop = threading.Event()
         s.running, s.stop, s.phase = True, False, "waiting for command approval"
         entry = s.add(kind="tool", name="run_command", args={**args, "cwd": root}, status="running", project_command=True)
-    threading.Thread(target=run_project_command, args=(s, root, args, label, entry, stopped), daemon=True).start()
+    threading.Thread(target=run_project_command, args=(s, root, args, label, entry, stopped, test_scope), daemon=True).start()
     return 200, {"ok": True}
 
 
@@ -701,7 +715,7 @@ def record_verification(s, entries, changes, review=None):
         s.add(kind="verification", **summary)
 
 
-def run_project_command(s, root, args, label, entry, stopped):
+def run_project_command(s, root, args, label, entry, stopped, test_scope=None):
     rid = ""
     outcome = None
     status = "error"
@@ -711,7 +725,8 @@ def run_project_command(s, root, args, label, entry, stopped):
         began = time.perf_counter()
         with usage.attributed(rid):
             result, failed, outcome = H.run_tool_with_outcome({**args, "description": label}, None, terminal(root),
-                {"session": s.id, "project": root, "kind": "command", "require_approval": True, "stopped": stopped}, owner=s.id, cwd=root)
+                {"session": s.id, "project": root, "kind": "command", "require_approval": True, "stopped": stopped},
+                owner=s.id, cwd=root, test_scope=test_scope)
         status = "stopped" if stopped.is_set() else "error" if failed else "done"
         usage.event(rid, "tool", "run_command", secs=time.perf_counter() - began, ok=not failed,
                     result=usage.result_of(result) if not failed else status)
@@ -1178,7 +1193,17 @@ def do_tool(s, name, args, call_id, entry=None):
                     extra["advice"] = adv
             elif not s.recovering and norm(cmd) in allowed(root):
                 extra["preapproved"] = True
-            text, err, outcome = H.run_tool_with_outcome(args, None, terminal(root), extra, owner=s.id)
+            test_scope = None
+            if s.active_request and not args.get("background") and verification.test_runner(cmd):
+                request = next(e for e in s.entries if e["id"] == s.active_request)
+                resumed = next((e for e in s.entries if e["id"] == request.get("resumes")), None)
+                if resumed:
+                    request = next(e for e in s.entries if e["id"] == resumed["request"])
+                paths = dict.fromkeys(c["path"] for c in reversed(s.changes)
+                                      if not c.get("undone") and c["time"] >= request["time"])
+                if paths:
+                    test_scope = (os.path.normcase(os.path.realpath(root)), tuple(paths)[:12])
+            text, err, outcome = H.run_tool_with_outcome(args, None, terminal(root), extra, owner=s.id, test_scope=test_scope)
             if entry is not None and outcome is not None:
                 s.upd(entry, outcome=outcome)
             return text, not err

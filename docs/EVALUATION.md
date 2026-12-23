@@ -295,6 +295,44 @@ Invoke-RestMethod $healthUrl | Select-Object ok, pid, host_revision
 3. Return to the same Code session. Wait for it to reconnect or refresh and reopen the session from the project list. Expect **Interrupted**, **Last recorded edit · policy.json**, and **Outcome unknown** beside the pending command. The card should remain after a page refresh.
 4. Click **Resume task** once. Look for a fresh file read and a new command approval. Click **Run** and confirm the test passes. The old command remains **Outcome unknown** and the recovery card shows **Resumed**. In PowerShell, `Get-Content (Join-Path $project 'policy.json')` should show floor `12` and route `west-dock-17`.
 
+## Verify changes after tests on Windows
+
+Deploy the updated UI and terminal host and confirm **Update verified**. With your model loaded, create a disposable Code project in PowerShell.
+
+```powershell
+$project = Join-Path $env:TEMP ('alter-test-files-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+$policyPath = Join-Path $project 'policy.json'
+'{"reorder_floor":4,"route":"north-dock"}' | Set-Content -Encoding ASCII $policyPath
+@'
+import json
+import unittest
+from pathlib import Path
+
+class PolicyTest(unittest.TestCase):
+    def test_floor(self):
+        policy = json.loads(Path("policy.json").read_text())
+        self.assertEqual(policy["reorder_floor"], 12)
+'@ | Set-Content -Encoding ASCII (Join-Path $project 'test_policy.py')
+$project
+```
+
+1. Open the printed folder in **Code → Ask** and send the request below. Approve the edit and the test. The Verification card should show **Passed**, **1 test**, and **Tracked files unchanged · policy.json**.
+
+   > Change only reorder_floor to 12 in policy.json. Preserve the route. Run python -B -m unittest -v in the project folder and report the test result.
+
+2. In the same PowerShell window, change the route while keeping the tested floor at 12.
+
+```powershell
+'{"reorder_floor":12,"route":"west-dock-17"}' | Set-Content -Encoding ASCII $policyPath
+```
+
+3. Return to the same Code session. Within a few seconds, expect **Files changed since this test passed · policy.json**. Click **Re-run tests**. The approval card should show `python -B -m unittest -v` and the printed project folder.
+4. Click **Deny** to verify **Not run** and confirm that the file-change warning remains beneath the original pass. Click **Re-run tests** again, then **Run**. The new Verification card should show **Passed**, **1 test**, and **Tracked files unchanged · policy.json**.
+5. Run `Get-Content $policyPath` and confirm the route is still `west-dock-17`.
+
+The comparison covers up to 12 files Alter edited in the task. Files larger than 400,000 bytes and unreadable files can appear as **File comparison unavailable**. Existing test records without saved file versions still show their recorded result.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

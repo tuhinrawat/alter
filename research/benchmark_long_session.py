@@ -162,7 +162,7 @@ class FixtureHost:
         self.deny("edit", "approval", path=extra.get("path"))
         return "deny", None
 
-    def run_tool_with_outcome(self, args, call_id, sess, extra, *, owner):
+    def run_tool_with_outcome(self, args, call_id, sess, extra, *, owner, test_scope=None):
         command = args.get("command")
         background = bool(args.get("background"))
         if command not in (CHECK, *ROOT_LISTINGS) or background or self.stage not in ("baseline", "fix"):

@@ -129,7 +129,7 @@ class Session:
         log(f"terminal restarted: {why}")
         self.start()
 
-    def run(self, command, timeout, entry, *, cwd=None, stopped=None):
+    def run(self, command, timeout, entry, *, cwd=None, stopped=None, test_scope=None):
         with self.run_lock:
             if stopped is not None and stopped.is_set():
                 return "Stopped before the command started.", -1, 0, False, cwd or self.cwd
@@ -139,8 +139,14 @@ class Session:
                 b64 = base64.b64encode(self.go_to.encode("utf-8")).decode()
                 self._send(f"Set-Location -LiteralPath ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
                 self.cwd, self.go_to = self.go_to, None
+            test_paths = ()
             if verification.test_runner(command):
-                transcript.update(entry, start_cwd=os.path.normcase(os.path.realpath(cwd or self.cwd)))
+                start_folder = os.path.realpath(cwd or self.cwd)
+                start_cwd = os.path.normcase(start_folder)
+                transcript.update(entry, start_cwd=start_cwd)
+                if test_scope and test_scope[0] == start_cwd:
+                    test_paths = test_scope[1]
+                    transcript.update(entry, test_files_start=verification.file_versions(start_folder, test_paths))
             marker = "__STRATA_DONE_" + uuid.uuid4().hex[:10]
             b64 = base64.b64encode(command.encode("utf-8")).decode()
             location = ""
@@ -186,6 +192,8 @@ class Session:
                         pass
                     if len(parts) > 2 and os.path.isdir(parts[2]):
                         self.cwd = parts[2]
+                    if test_paths:
+                        transcript.update(entry, test_files_end=verification.file_versions(start_folder, test_paths))
                     return "\n".join(lines), code, errors, False, self.cwd
                 lines.append(line)
                 transcript.append(entry, line + "\n")
@@ -399,7 +407,7 @@ def run_tool(args, call_id, sess=None, extra=None):
     return text, failed
 
 
-def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, cwd=None):
+def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, cwd=None, test_scope=None):
     global last_used
     sess = sess or session
     last_used = time.time()
@@ -442,6 +450,8 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
     transcript.update(entry, status="running")
     t0 = time.time()
     opts = {"cwd": cwd, "stopped": stopped} if cwd else {}
+    if test_scope and verification.test_runner(command):
+        opts["test_scope"] = test_scope
     text, code, errors, restarted, cwd_after = sess.run(command, timeout, entry, **opts)
     secs = time.time() - t0
     seen = pages.noticed(command + "\n" + text, t0, "code" if (extra or {}).get("session") else "chat", private=outbound.holds_private())     # an .html file it made or opened
@@ -450,6 +460,9 @@ def run_tool_with_outcome(args, call_id, sess=None, extra=None, *, owner=None, c
     if owner is not None and verification.test_runner(command):
         # Session.run records the folder inside its run lock, after any pending move.
         evidence = {"start_cwd": entry.get("start_cwd"), "test_count": verification.test_count(command, text)}
+        for key in ("test_files_start", "test_files_end"):
+            if key in entry:
+                evidence[key] = entry[key]
     outcome = transcript.complete(entry, text, code, errors, restarted, secs, cwd_after, owner, evidence=evidence)
     project = (extra or {}).get("project")
     if project and not outcome["failed"] and managed_jobs.ARTIFACT_MARKER in text:

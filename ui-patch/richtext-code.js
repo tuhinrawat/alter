@@ -344,6 +344,7 @@
       <div class="rt-vfy__detail">${E(test.phase)}${Number.isInteger(test.exit) ? ` · Exit ${test.exit}` : ""}
         ${Number.isInteger(test.count) ? ` · ${test.count} ${test.count === 1 ? "test" : "tests"}` : ""}</div>
       ${test.detail ? `<div class="rt-vfy__detail">${E(test.detail)}</div>` : ""}
+      ${test.tracked ? `<div class="rt-vfy__files" data-vfy-files="${E(test.id)}" hidden></div>` : ""}
       ${test.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
       </li>`).join("");
     const requirements = (review.requirements || []).map((r) => `<li>${E(r.text)} ${checkBadge(r.status)}</li>`).join("");
@@ -363,6 +364,30 @@
         ${requirements || findings ? `<details class="rt-vfy__review"${wasOpen ? " open" : ""}><summary>Review details</summary>
           ${requirements ? `<ul>${requirements}</ul>` : ""}${findings ? `<b>Findings</b><ul>${findings}</ul>` : ""}</details>` : ""}
       </div>`;
+  }
+  function updateTestFiles(state) {
+    for (const el of log.querySelectorAll("[data-vfy-files]")) {
+      if (!running) {
+        el.hidden = el.dataset.vfyFiles !== state?.id;
+        if (!el.hidden) {
+          const summary = JSON.stringify(state);
+          if (el.dataset.summary !== summary) {
+            el.dataset.summary = summary;
+            const names = (paths) => paths.map((path) => `<code>${E(path)}</code>`).join(", ");
+            const warnings = [
+              state.changed.length ? `<div><b>Files changed since this test passed</b> · ${names(state.changed)}</div>` : "",
+              state.during.length ? `<div><b>Files changed during this test</b> · ${names(state.during)}</div>` : "",
+              state.unavailable.length ? `<div><b>File comparison unavailable</b> · ${names(state.unavailable)}</div>` : "",
+            ].filter(Boolean);
+            el.innerHTML = warnings.length ? warnings.join("") +
+              `<button type="button" class="rt-code__btn" data-code-rerun="${E(state.id)}">Re-run tests</button>` :
+              `<div>Tracked files unchanged · ${names(state.paths)}</div>`;
+          }
+        }
+      }
+      const button = el.querySelector("[data-code-rerun]");
+      if (button) button.disabled = running || pmode === "plan" || button.dataset.requesting === "1";
+    }
   }
   // ------------------------------------------------------------------ steps folded, as Claude shows them
   // In each exchange, everything between the person's message and Qwen's final answer (reads, edits, runs, reasoning, the short lines in
@@ -529,6 +554,7 @@
       for (const button of view.querySelectorAll("[data-code-stop]")) button.hidden = !running;
       for (const button of log.querySelectorAll("[data-code-resume]")) button.disabled = running;
       pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
+      updateTestFiles(d.test_files);
       changes = d.changes || [];
       view.querySelector("[data-code-undoall]").hidden = !changes.some((c) => !c.undone);
       view.querySelector("[data-code-check]").hidden = running || !changes.some((c) => !c.undone);
@@ -552,6 +578,23 @@
   }
 
   // ------------------------------------------------------------------ sending (the message box, in Code mode)
+  async function rerunTests(button) {
+    if (running || button.disabled || mode !== "code" || !project || !sid) return;
+    const session = sid;
+    button.dataset.requesting = "1";
+    button.disabled = true;
+    try {
+      await api("/agent/project-commands", {session, project: project.root, id: "rerun", test: button.dataset.codeRerun});
+      if (session === sid && mode === "code") {
+        running = true;
+        poll();
+      }
+    } catch (e) {
+      say("warn", "Could not request approval", e.message);
+      button.disabled = false;
+    } finally { delete button.dataset.requesting; }
+  }
+
   async function resumeTask(button) {
     if (running || button.disabled || mode !== "code" || !project || !sid) return;
     const session = sid;
@@ -619,6 +662,7 @@
     else if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
       e.target.closest("[data-code-menu]").setAttribute("aria-expanded", String(!menu.hidden)); }
     else if (e.target.closest("[data-code-run]")) openRunDialog();
+    else if (e.target.closest("[data-code-rerun]")) rerunTests(e.target.closest("[data-code-rerun]"));
     else if (e.target.closest("[data-rail]")) openProject(e.target.closest("[data-rail]").dataset.rail);
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();

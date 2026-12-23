@@ -1,7 +1,59 @@
 """Summarize recorded Code checks without executing another command or model call."""
 
+import hashlib
 import json
+import os
 import re
+import stat
+
+from agent_tools import MAX_READ_BYTES, ToolError, resolve
+
+
+def file_versions(project, paths):
+    """Record bounded byte-level versions of the selected project files."""
+    versions = {}
+    for path in paths:
+        try:
+            full = resolve(project, path)
+            info = os.stat(full)
+            if info.st_size > MAX_READ_BYTES or not stat.S_ISREG(info.st_mode):
+                versions[path] = None
+                continue
+            with open(full, "rb") as f:
+                initial = os.fstat(f.fileno())
+                data = f.read(MAX_READ_BYTES + 1)
+                final = os.fstat(f.fileno())
+            versions[path] = (hashlib.sha256(data).hexdigest()
+                              if len(data) <= MAX_READ_BYTES and len(data) == initial.st_size == final.st_size
+                              and initial.st_mtime_ns == final.st_mtime_ns else None)
+        except FileNotFoundError:
+            versions[path] = "missing"
+        except (OSError, ToolError):
+            versions[path] = None
+    return versions
+
+
+def latest_tracked_test(entries):
+    test_id = next((row["id"] for entry in reversed(entries) if entry.get("kind") == "verification"
+                    for row in reversed(entry["tests"]) if row.get("tracked")), None)
+    if test_id:
+        return next((entry for entry in reversed(entries) if entry["id"] == test_id), None)
+    return None
+
+
+def current_test_files(project, entry):
+    outcome = entry["outcome"]
+    before, after = outcome["test_files_start"], outcome["test_files_end"]
+    now = file_versions(project, before)
+    changed, during, unavailable = [], [], []
+    for path, version in before.items():
+        if version is not None and after[path] is not None and version != after[path]:
+            during.append(path)
+        elif version is not None and now[path] is not None and version != now[path]:
+            changed.append(path)
+        elif version == "missing" or None in (version, after[path], now[path]):
+            unavailable.append(path)
+    return {"id": entry["id"], "paths": list(before), "changed": changed, "during": during, "unavailable": unavailable}
 
 
 _TEST_COMMAND = re.compile(
@@ -139,6 +191,8 @@ def test_row(entry, command, last_edit, project):
             row.update(status="incomplete", detail="The command’s starting folder did not match this Code project.")
         elif type(count) is int and count > 0:
             row.update(status="passed", count=count)
+            if outcome.get("test_files_start") and set(outcome["test_files_start"]) == set(outcome.get("test_files_end") or {}):
+                row.update(id=entry["id"], tracked=True)
         else:
             row.update(status="incomplete", detail="The command exited successfully. No test count was confirmed.")
     return row

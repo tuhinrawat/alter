@@ -1541,6 +1541,8 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-vfy__stage li { margin-block: 2px; }
 .rt-vfy__stage pre { margin: 2px 0; white-space: pre-wrap; }
 .rt-vfy__detail { margin-inline-start: 6px; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
+.rt-vfy__files { margin: 4px 0 4px 6px; font-size: var(--st-fs-xs); }
+.rt-vfy__files .rt-code__btn { margin-top: 4px; }
 .rt-vfy__status { margin-inline-start: 4px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-weight: 600; }
 .rt-vfy__status--passed { color: var(--rt-up); }
 .rt-vfy__status--failed, .rt-vfy__status--findings, .rt-vfy__status--finding { color: var(--rt-down); }
