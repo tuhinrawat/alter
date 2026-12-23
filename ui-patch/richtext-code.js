@@ -149,6 +149,7 @@
       if (changed && gitPushDialog.open) gitPushDialog.close();
       if (changed && gitWorkflowDialog.open) gitWorkflowDialog.close();
       if (changed) W.dispatchEvent(new Event("strata:project-changed"));
+      W.dispatchEvent(new Event("strata:project-info"));
     } catch (e) { say("warn", "Could not open the folder", e.message); return; }
     ls.set("project", project.root);
     view.querySelector(".rt-code__projname").textContent = project.name;
@@ -179,7 +180,7 @@
           <button type="button" class="rt-code__projrow" data-rail="${E(p.root)}">
             <span class="rt-code__projrowname">${E(p.name)}</span>
             <span class="rt-code__projrowmeta">${p.git ? `${E(p.git.branch)}${p.git.changed ? ` · ${p.git.changed} changed` : " · clean"}` : "not a git repo"} · ${p.sessions ? `${p.sessions.length} session${p.sessions.length === 1 ? "" : "s"}` : "no sessions yet"} · ${E(agoRail(p.last))}</span></button>
-          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__iconbtn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="New session in ${E(p.name)}">＋</button>` : ""}</div>
+          <div class="rt-code__sessions">${sessions}${open ? `<button type="button" class="rt-code__btn rt-code__iconbtn rt-code__sessionnew" data-sessionnew="${E(p.root)}" title="New session in ${E(p.name)}">＋ New session</button>` : ""}</div>
         </div>`;
       }).join("")
         : `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
@@ -799,7 +800,7 @@
   const reviewButton = gitEl.querySelector("[data-git-review]");
   const gitReviewHint = gitEl.querySelector("[data-git-review-hint]");
   W.addEventListener("strata:project-changed", () => {
-    if (W.StrataSidebar ? W.StrataSidebar.isOpen("changes") : !gitEl.hidden) gitLoad();
+    if (!W.StrataSidebar && !gitEl.hidden) gitLoad();
   });
   gitEl.addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -887,6 +888,10 @@
       const available = new Set(d.files.map((f) => f.path));
       for (const path of gitSelected) if (!available.has(path)) gitSelected.delete(path);
       gitEl.querySelector(".rt-git__branch").textContent = "⎇ " + (d.branch || "?");
+      if (project.git && d.branch && project.git.branch !== d.branch) {
+        project.git.branch = d.branch;
+        W.dispatchEvent(new Event("strata:project-info"));
+      }
       gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
       drawGitSync(d.sync);
       drawGitActions(d.sync, d.merge);
@@ -1565,7 +1570,7 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, addFileReference, openVerification, rerunVerification,
+    project: () => project, pickProject: pick, addFileReference, openVerification, rerunVerification,
     gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
     used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),

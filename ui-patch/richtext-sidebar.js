@@ -1,5 +1,5 @@
-// richtext-sidebar.js - the right sidebar of Strata's page (local add-on): labeled shortcuts at the right edge and one panel at a
-// time beside the conversation. Panels: Tasks (sessions, helpers, background jobs, GPU queue), Terminal, Changes (git),
+// richtext-sidebar.js - the left navigation and one tool panel at a time beside the conversation.
+// Panels: Tasks (sessions, helpers, background jobs, GPU queue), Terminal, Changes (git),
 // Plan (task list, mode, file changes), System (GPU, memory, context). Other scripts add panels with StrataSidebar.register.
 // Approvals never live here: they stay above the message box so they cannot be missed.
 "use strict";
@@ -19,11 +19,124 @@
       <button type="button" class="rt-sb__x" aria-label="Close the side panel">✕</button></div>
     <div class="rt-sb__body"></div>`;
   const strip = document.createElement("nav");
-  strip.className = "rt-sbstrip"; strip.setAttribute("aria-label", "Side panels");
-  main.append(side, strip);
+  strip.className = "rt-sbstrip"; strip.setAttribute("aria-label", "Alter tools");
+  const sidebar = document.getElementById("sidebar");
+  if (sidebar) sidebar.classList.add("rt-dock");
+  main.append(side);
+  (sidebar || main).append(strip);
   const body = side.querySelector(".rt-sb__body");
   const panels = new Map();       // id -> {id, icon, title, el, show, hide, button}
   let current = null;
+
+  const toolIcons = {
+    session: "M8 7l-5 5 5 5m8-10 5 5-5 5m-2-14-4 18",
+    files: "M3 6h7l2 3h9v10H3z",
+    changes: "M8 5a2 2 0 1 0-4 0 2 2 0 0 0 4 0Zm0 14a2 2 0 1 0-4 0 2 2 0 0 0 4 0Zm12-13a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM6 7v10m0-3c8 0 12-2 12-6",
+    tasks: "M4 5h16v15H4zm5 0V3h6v2m-7 8 2 2 5-5",
+    terminal: "M3 4h18v16H3zm4 4 4 4-4 4m6 0h4",
+    preview: "M3 5h18v14H3zm0 4h18m-10 2 4 2-4 2z",
+    lessons: "M12 6c-4-3-7-3-9-2v15c3-1 6-1 9 2 3-3 6-3 9-2V4c-2-1-5-1-9 2Zm0 0v15",
+    analytics: "M3 4v16h18M7 15v-4m5 4V7m5 8V4",
+    frontier: "m12 2 10 10-10 10L2 12zM8 12h8m-4-4v8",
+    chatsettings: "M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"
+  };
+  const toolIcon = (id, fallback) => toolIcons[id] ? `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"
+    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="${toolIcons[id]}"/></svg>` : E(fallback);
+  const groups = [
+    {title: "Project tools", ids: ["session", "files", "changes", "tasks", "terminal", "preview"], fold: true},
+    {title: "Review & monitor", ids: ["lessons", "analytics", "frontier"]},
+    {title: "Configure", ids: ["chatsettings"]},
+    {title: "All tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], fold: true}
+  ];
+  for (const group of groups) {
+    const section = document.createElement(group.fold ? "details" : "div");
+    section.className = "rt-dock__group";
+    const title = document.createElement(group.fold ? "summary" : "div");
+    title.className = "rt-dock__section";
+    title.textContent = group.title;
+    const items = document.createElement("div");
+    items.className = "rt-dock__items";
+    section.append(title, items);
+    strip.append(section);
+    Object.assign(group, {section, items});
+  }
+  const addShortcut = (button, id) => {
+    const group = groups.find(({ids}) => ids.includes(id)) || groups.at(-1);
+    const position = group.ids.indexOf(id);
+    const next = position < 0 ? null : [...group.items.children].find((b) => group.ids.indexOf(b.dataset.pane) > position);
+    group.items.insertBefore(button, next || null);
+  };
+
+  const context = sidebar && document.createElement("div");
+  if (context) {
+    context.className = "rt-dock__context";
+    context.innerHTML = `<button type="button" class="rt-dock__project" aria-label="Choose a Code project" hidden>
+      <span class="rt-dock__projecticon" aria-hidden="true">${toolIcon("files")}</span><span class="rt-dock__projecttext">
+        <strong></strong><small></small></span><span aria-hidden="true">▾</span></button>
+      <button type="button" class="rt-dock__new" hidden><span aria-hidden="true">＋</span> New chat</button>`;
+    sidebar.prepend(context);
+    context.querySelector(".rt-dock__project").addEventListener("click", () => W.StrataCode?.pickProject?.());
+    context.querySelector(".rt-dock__new").addEventListener("click", () => {
+      (document.getElementById("sidebar-new") || document.getElementById("new-btn"))?.click();
+    });
+  }
+
+  const header = document.querySelector("header.st-header");
+  const tabs = header?.querySelector(".st-tabs");
+  const modeSwitch = tabs && document.querySelector(".rt-mode") && document.createElement("div");
+  if (modeSwitch) {
+    modeSwitch.className = "rt-dock__mode";
+    modeSwitch.setAttribute("role", "group");
+    modeSwitch.setAttribute("aria-label", "Alter mode");
+    modeSwitch.innerHTML = `<button type="button" data-dock-mode="chat">Chat</button><button type="button" data-dock-mode="code">Code</button>`;
+    tabs.before(modeSwitch);
+    document.body.classList.add("rt-dock-mode");
+    modeSwitch.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dock-mode]");
+      if (b) switchMode(b.dataset.dockMode);
+    });
+  }
+  function switchMode(value) {
+    const chat = tabs?.querySelector('.st-tab[data-tab="chat"]');
+    if (chat && chat.getAttribute("aria-selected") !== "true") chat.click();
+    document.querySelector(`.rt-mode [data-mode="${value}"]`)?.click();
+  }
+  const sessionShortcut = document.createElement("button");
+  sessionShortcut.type = "button";
+  sessionShortcut.className = "rt-sbstrip__btn rt-dock__session";
+  sessionShortcut.dataset.pane = "session";
+  sessionShortcut.title = "Session";
+  sessionShortcut.innerHTML = `<span class="rt-sbstrip__icon" aria-hidden="true">${toolIcon("session")}</span><span class="rt-sbstrip__label">Session</span>`;
+  addShortcut(sessionShortcut, "session");
+  sessionShortcut.addEventListener("click", () => { if (current) hide(); switchMode("code"); });
+
+  function updateSelection() {
+    sessionShortcut.setAttribute("aria-pressed", String(mode() === "code" && !current));
+  }
+  function updateProject() {
+    if (!context) return;
+    const project = W.StrataCode?.project();
+    const projectButton = context.querySelector(".rt-dock__project");
+    projectButton.querySelector("strong").textContent = project?.name || "Choose a project";
+    projectButton.querySelector("small").textContent = project?.git?.branch || (project ? "Project folder" : "Open a folder");
+    projectButton.title = project?.root || "";
+  }
+  function syncDock() {
+    const isCode = mode() === "code";
+    if (modeSwitch) for (const b of modeSwitch.children) b.setAttribute("aria-pressed", String(b.dataset.dockMode === mode()));
+    groups[0].section.open = isCode;
+    if (context) {
+      const nativeNew = document.getElementById("sidebar-new") || document.getElementById("new-btn");
+      context.querySelector(".rt-dock__new").hidden = isCode || !nativeNew;
+      context.querySelector(".rt-dock__project").hidden = !isCode;
+      sidebar.classList.toggle("rt-dock--new", !!nativeNew);
+      sidebar.dataset.dockMode = mode();
+      if (isCode) context.after(strip); else sidebar.append(strip);
+    }
+    updateProject();
+    updateSelection();
+  }
+  W.addEventListener("strata:project-info", updateProject);
 
   function register(p) {
     const el = document.createElement("div");
@@ -32,8 +145,8 @@
     const b = document.createElement("button");
     b.type = "button"; b.className = "rt-sbstrip__btn"; b.dataset.pane = p.id;
     b.title = p.title; b.setAttribute("aria-label", p.title);
-    b.innerHTML = `<span class="rt-sbstrip__icon" aria-hidden="true">${E(p.icon)}</span><span class="rt-sbstrip__label">${E(p.title)}</span><span class="rt-sbstrip__badge" hidden></span>`;
-    strip.append(b);
+    b.innerHTML = `<span class="rt-sbstrip__icon" aria-hidden="true">${toolIcon(p.id, p.icon)}</span><span class="rt-sbstrip__label">${E(p.title)}</span><span class="rt-sbstrip__badge" hidden></span>`;
+    addShortcut(b, p.id);
     const entry = {...p, el, button: b};
     panels.set(p.id, entry);
     if (p.mount) p.mount(el);
@@ -45,6 +158,9 @@
     if (current && current !== p) { current.el.hidden = true; current.button.removeAttribute("aria-pressed"); if (current.hide) current.hide(); }
     current = p;
     p.el.hidden = false; side.hidden = false; p.button.setAttribute("aria-pressed", "true");
+    const group = p.button.closest("details");
+    if (group) group.open = true;
+    updateSelection();
     side.querySelector(".rt-sb__title").textContent = p.title;
     side.querySelector(".rt-sb__sub").textContent = "";
     ls.set("open." + mode(), id);
@@ -53,6 +169,7 @@
   function hide() {
     if (current) { current.el.hidden = true; current.button.removeAttribute("aria-pressed"); if (current.hide) current.hide(); }
     current = null; side.hidden = true; ls.set("open." + mode(), null);
+    updateSelection();
   }
   const isOpen = (id) => !!current && current.id === id && !side.hidden;
   function badge(id, n) {
@@ -61,8 +178,13 @@
     b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
   }
   const sub = (t) => { side.querySelector(".rt-sb__sub").textContent = t || ""; };
-  strip.addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b) (isOpen(b.dataset.pane) ? hide() : show(b.dataset.pane)); });
-  side.querySelector(".rt-sb__x").addEventListener("click", hide);
+  strip.addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b && panels.has(b.dataset.pane)) (isOpen(b.dataset.pane) ? hide() : show(b.dataset.pane)); });
+  side.querySelector(".rt-sb__x").addEventListener("click", () => {
+    const trigger = current?.button;
+    hide();
+    if (trigger?.getClientRects().length) trigger.focus({preventScroll: true});
+    else if (phone()) document.querySelector(".rt-m__more")?.focus({preventScroll: true});
+  });
 
   // width: drag the left edge
   side.style.width = ls.get("width", 380) + "px";
@@ -198,7 +320,7 @@
     const p = document.querySelector(".rt-term");
     if (p) { el.append(p); p.hidden = false; p.classList.add("rt-term--docked"); }
     const tb = document.querySelector(".rt-term__toggle");
-    if (tb) tb.hidden = true;                                  // the strip opens it now
+    if (tb) tb.hidden = true;                                  // the tool navigation opens it now
   }, show() { const b = term.el.querySelector(".rt-term__body"); if (b) b.scrollTop = 0; }});   // newest run is at the top
   W.addEventListener("strata:terminal-open", () => { if (!isOpen("terminal")) show("terminal"); });
   setInterval(() => { const n = document.querySelectorAll(".rt-term__chip--running").length; badge("terminal", n); }, 1000);
@@ -215,6 +337,7 @@
     if (has && W.StrataCode.gitLoad) W.StrataCode.gitLoad();
   }});
   W.addEventListener("strata:git-open", () => show("changes"));
+  W.addEventListener("strata:project-changed", () => { if (isOpen("changes")) changes.show(); });
 
   // ================================================================== Plan (task list, mode, file changes of the open session)
   const plan = register({id: "plan", icon: "☑", title: "Plan", mount(el) {
@@ -273,8 +396,16 @@
 
   // ================================================================== start: the panel last open in this mode
   const phone = () => W.matchMedia("(max-width: 720px)").matches;      // on a phone a panel covers the chat: open only on a tap
-  W.addEventListener("strata:mode", () => { const id = ls.get("open." + mode(), null); if (id && !phone()) show(id); else hide(); });
-  const first = ls.get("open." + mode(), null);
-  if (first && panels.has(first) && !phone()) show(first);
+  W.addEventListener("strata:mode", () => {
+    syncDock();
+    const id = ls.get("open." + mode(), null);
+    if (id && panels.has(id) && !phone()) show(id); else hide();
+  });
+  syncDock();
+  // Files and other add-ons register after this script. Restore their saved panel after registration.
+  setTimeout(() => {
+    const first = ls.get("open." + mode(), null);
+    if (!current && first && panels.has(first) && !phone()) show(first);
+  }, 0);
   pollTasks();
 })(window);

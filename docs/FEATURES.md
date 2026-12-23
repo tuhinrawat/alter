@@ -156,11 +156,11 @@ statements), the question, the answer and the pages the model read go to a judge
 contradicted, outdated or not in the sources, with notes where sources disagree. The badge under the answer opens to
 every claim. **Ask the model to correct it** sends the problems back as a follow-up.
 
-## Sidebar panels
+## Docked navigation
 
-Tasks · Terminal · Changes (git) · Plan · System (GPU, memory, context) · Frontier · Instructions (per-project rules)
-· Files (a read-only tree and viewer; step cards link to files) · Preview (your local dev server in a sandboxed frame,
-found automatically from job output) · Integrations · Devices.
+On desktop, **Chat** and **Code** are always available in the header. In **Chat**, the left sidebar shows **New chat** and recent conversations. In **Code**, it shows the active project, its sessions, and shortcuts for **Files**, **Changes**, **Tasks**, **Terminal**, and **Preview**.
+
+**Review & monitor** provides **Lessons**, **Analytics**, and **Frontier**. **Chat settings** and **All tools** provide the remaining controls. Tool panels open beside the conversation. On phones, use the **Panels and more** menu. [Windows verification](EVALUATION.md#verify-docked-navigation-on-windows)
 
 ## Computer (native Windows apps)
 

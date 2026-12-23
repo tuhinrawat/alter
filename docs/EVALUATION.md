@@ -199,6 +199,15 @@ python -u -m http.server 18771 --bind 127.0.0.1
 2. Let active work finish. Use the [terminal host restart block](#update-and-check-the-active-host) with both `managed_project_jobs` checks changed to `host_revision`. Refresh Alter and look for **Update verified**.
 3. On a subsequent UI update, apply the UI patch while leaving the existing tab open. Click the header button to check immediately. **Refresh Alter** means the installed UI changed while the tab was open. Refreshing clears that status. A host update can independently show **Restart terminal host**.
 
+## Verify docked navigation on Windows
+
+Apply the UI patch and refresh. If the left sidebar is collapsed, use the sidebar toggle or **Ctrl+\**.
+
+1. Select **Chat** in the header. Check that **New chat** opens a conversation and that a saved chat still opens from the history list.
+2. Select **Code** and open a project. Confirm the project name and branch are visible. Use **Files**, **Changes**, and **Tasks** from the left and confirm the selected tool is highlighted while its panel opens beside the conversation. Close the panel and check that keyboard focus returns to its shortcut.
+3. Expand **All tools** and open **Plan** or **System**. Switch between **Chat** and **Code** and confirm the appropriate histories and open panels return.
+4. Narrow the window to 720 px or less. Check that the phone's **Panels and more** menu still opens Files and that the message box's **+** menu still switches modes.
+
 ## Verify Files search and sidebar labels on Windows
 
 Deploy the updated page assets and terminal host. Confirm **Update verified** in Alter's header. Create a disposable project from PowerShell:
@@ -211,7 +220,7 @@ Set-Content -Encoding UTF8 -LiteralPath (Join-Path $project 'west\policy.json') 
 $project
 ```
 
-1. Open the printed project in Code mode. The right sidebar should show labels such as **Tasks**, **Terminal**, **Files**, and **Preview** beside their icons. Open **Files** by its label, then choose **Search project**.
+1. Open the printed project in Code mode. The left sidebar shows labels such as **Tasks**, **Terminal**, **Files**, and **Preview** beside their icons. Open **Files** by its label, then choose **Search project**.
 2. Search **Contents** for `reorder_floor`. Expect two rows, `north/policy.json` at line 2 with `12`, and `west/policy.json` at line 3 with `18`. Open each row and confirm the corresponding line is highlighted. Use **Back to search results** between them.
 3. Switch to **File names** and search for `policy.json`. Both paths should appear. Switch to **Browse** to check the folder tree and current-folder filter.
 4. Open a different Code project while Files is visible. Its Files panel should clear the old project's search results and show the new folder.
