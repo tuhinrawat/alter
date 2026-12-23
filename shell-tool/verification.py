@@ -1,5 +1,6 @@
 """Summarize recorded Code checks without executing another command or model call."""
 
+import json
 import re
 
 
@@ -43,6 +44,71 @@ def test_count(command, output):
     if runner == "pytest" and re.search(r"^=*[ \t]*no tests ran in [\d.]+s", cleaned, re.MULTILINE):
         return 0
     return None
+
+
+# Only confirm plain execution requirements here. Timing, success and reporting
+# requirements still depend on their own evidence.
+_RUN_ONCE = re.compile(
+    r"(?:(?:run|execute) (?:the test suite )?(?:exactly )?once (?:using|with) (?P<first>.+)|"
+    r"(?:the )?test suite (?:is|was|must be) (?:run|executed) (?:exactly )?once (?:using|with) (?P<second>.+)|"
+    r"(?:run|execute) (?P<last>.+?) (?:exactly )?once)",
+    re.IGNORECASE,
+)
+
+
+def command_result(entry):
+    outcome = entry.get("outcome") or {}
+    if outcome.get("execution") == "not_run":
+        return "command did not run"
+    if entry.get("outcome_unknown") or outcome.get("interrupted") or entry.get("status") == "stopped":
+        return "command interrupted; outcome unconfirmed"
+    code = outcome.get("exit_code")
+    if type(code) is not int:
+        if entry.get("status") == "done" and isinstance(entry.get("args"), dict) and entry["args"].get("background"):
+            return "command started in the background; completion unconfirmed"
+        return "command execution unconfirmed"
+    count = outcome.get("test_count")
+    result = f"command executed, exit code {code}"
+    if type(count) is int:
+        result += f"; test runner reported {count} tests"
+    if code or outcome.get("failed"):
+        result += "; unsuccessful result"
+    return result
+
+
+def review_steps(entries):
+    lines = []
+    for entry in entries[-30:]:
+        status = (command_result(entry) if entry.get("name") == "run_command"
+                  else "done" if entry.get("status") == "done" else "error")
+        lines.append(f"{entry.get('name')} {json.dumps(entry.get('args'), ensure_ascii=False)[:160]}: {status}")
+    return "\n".join(lines)
+
+
+def confirmed_test_runs(requirements, entries, project):
+    confirmed = set()
+    for ident, need in requirements:
+        match = _RUN_ONCE.fullmatch(" ".join(need.strip().removesuffix(".").replace("`", "").split()))
+        if not match:
+            continue
+        command = next(value for value in match.groups() if value is not None)
+        if not test_runner(command):
+            continue
+        matching = [entry for entry in entries if entry.get("name") == "run_command"
+                    and isinstance(entry.get("args"), dict)
+                    and " ".join(str(entry["args"].get("command") or "").split()) == command
+                    and (entry.get("outcome") or {}).get("execution") != "not_run"]
+        if len(matching) != 1:
+            continue
+        entry = matching[0]
+        outcome = entry.get("outcome") or {}
+        count = outcome.get("test_count")
+        if (type(count) is int and count > 0 and type(outcome.get("exit_code")) is int
+                and outcome.get("start_cwd") == project and not entry["args"].get("background")
+                and not entry.get("outcome_unknown") and not outcome.get("interrupted")
+                and entry.get("status") in ("done", "error")):
+            confirmed.add(ident)
+    return confirmed
 
 
 def test_row(entry, command, last_edit, project):

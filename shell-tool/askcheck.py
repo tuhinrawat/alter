@@ -198,7 +198,7 @@ def review_checks(text, ids, effort, *, compact=False, retry_incomplete=False):
     return checks
 
 
-def look(request, answer, files, want=None, effort="none", steps="", *, compact=False, retry_incomplete=False, report=None):
+def look(request, answer, files, want=None, effort="none", steps="", *, compact=False, retry_incomplete=False, report=None, confirmed=()):
     """files: {name: content} of what was made or changed; steps: what was done, as the tools reported it. -> [(what is wrong, words that show it or "")]"""
     want = want or needs(request)
     shown = {n: seen(n, t) for n, t in files.items()}
@@ -215,15 +215,19 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
             + "\n".join(f"{i}. {'must NOT: ' if i[0] == 'N' else ''}{t}" for i, t in rows)
             + f"\n\nANSWER to the person:\n{answer[:6000] or '(empty)'}\n\n"
             + (result or "FILES: none was made or changed")
-            + (f"\n\nSTEPS that were carried out (they count for what had to be done; they are not part of the result):\n{steps[:4000]}" if steps else ""))
+            + ("\n\nREPORTED STEPS (evidence of actions and outcomes, separate from the answer):\n"
+               "A command that executed with a nonzero exit can satisfy a requirement to run it. A reported positive test count "
+               "shows the suite ran. A requirement for passing tests also needs a successful result. An interrupted, denied, "
+               "or zero-test run does not establish that tests ran.\n" + steps[:4000] if steps else ""))
     checks = review_checks(text, [ident for ident, _ in rows], effort, compact=compact, retry_incomplete=retry_incomplete)
     there = [re.sub(r"\D", "", v) for v in exact(request) if "@" not in v and holds(v, "\n".join([answer, *visible.values()]))]
     said = any(ADMITS.search(s) and ABOUT.search(s) for s in sentences(answer))
     by, hay = dict(rows), flat("\n".join([answer, *shown.values()]))
     findings = set()
+    failed_step = any(marker in steps for marker in ("error", "unsuccessful result", "command did not run", "unconfirmed"))
     for c in checks if isinstance(checks, list) else []:
         i = str(c.get("id") or "") if isinstance(c, dict) else ""
-        if i not in by or c.get("state") != "not met":
+        if i in confirmed or i not in by or c.get("state") != "not met":
             continue
         quote, why = " ".join(str(c.get("quote") or "").split())[:200], " ".join(str(c.get("why") or "").split())[:240]
         if i == "G1" and any(w.startswith(ALWAYS[0][1]) for w, _ in wrong):
@@ -233,7 +237,7 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
                 continue
         if i == "G1" and not (said and any(flat(quote) in flat(s) and re.search(r"\d", s) and STAND_IN.search(s) for s in [answer, *sentences(answer)])):
             continue                                                  # a figure in place of something the answer itself calls missing, nothing else
-        if i == "G2" and (files or steps and "error" not in steps or not OFFERS.search(answer)):        # something was made, or nothing is only offered
+        if i == "G2" and (files or steps and not failed_step or not OFFERS.search(answer)):        # something was made, or nothing is only offered
             continue
         if i[0] == "M" and (files or not CLASH.search(answer)) and honest(by[i], answer):
             continue
@@ -247,12 +251,12 @@ def look(request, answer, files, want=None, effort="none", steps="", *, compact=
         coverage = checks_cover(checks, set(by))
         verdicts = {row["id"]: row["state"] for row in checks} if coverage else {}
         report["requirements"] = [
-            {"text": need, "status": "finding" if ident in findings else
+            {"text": need, "status": "confirmed" if ident in confirmed else "finding" if ident in findings else
              "met" if verdicts.get(ident) == "met" else "unconfirmed"}
             for ident, need in rows if ident.startswith(("M", "N"))
         ]
         report["complete"] = bool(report["requirements"]) and coverage and all(
-            state == "met" or ident in findings for ident, state in verdicts.items())
+            state == "met" or ident in findings or ident in confirmed for ident, state in verdicts.items())
     return wrong[:8]
 
 

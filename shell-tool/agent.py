@@ -2382,10 +2382,10 @@ def against_request(s, task, start_change, start_entry, began, *, report=None):
         answer = next((e.get("text", "") for e in reversed(s.entries) if e.get("kind") == "assistant" and (e.get("text") or "").strip()), "")
         with code_lane.check_scope(s):
             want = askcheck.needs(task)
-            steps = "\n".join(f"{e.get('name')} {json.dumps(e.get('args'), ensure_ascii=False)[:160]}: "
-                              f"{'done' if e.get('status') == 'done' else 'error'}" for e in tools[-30:])
-            wrong = askcheck.look(task, answer, files, want, steps=steps,
-                                  compact=os.environ.get("ALTER_CODE_COMPACT_VERIFICATION") == "on", report=report)
+            confirmed = verification.confirmed_test_runs(want["must"], tools, os.path.normcase(os.path.realpath(s.root)))
+            wrong = askcheck.look(task, answer, files, want, steps=verification.review_steps(tools),
+                                  compact=os.environ.get("ALTER_CODE_COMPACT_VERIFICATION") == "on",
+                                  report=report, confirmed=confirmed)
             inputs = askcheck.tries(task) if any(re.search(r"\.(py|js|mjs|ts|tsx|go|rs|java|cs|rb|php)$", n, re.I) for n in files) else []
     except code_lane.Cancelled:
         if report is not None:

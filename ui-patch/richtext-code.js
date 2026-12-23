@@ -291,7 +291,7 @@
   const VERIFICATION_LABELS = {
     passed: "Passed", failed: "Failed", not_run: "Not run", incomplete: "Unconfirmed",
     earlier: "Earlier version reviewed", findings: "Findings", reviewed: "Reviewed",
-    met: "Reported met", finding: "Finding"
+    met: "Reported met", confirmed: "Confirmed by terminal", finding: "Finding"
   };
   const checkBadge = (status) => `<span class="rt-vfy__status rt-vfy__status--${E(status)}">${E(VERIFICATION_LABELS[status] || status)}</span>`;
   function drawVerification(el, e) {

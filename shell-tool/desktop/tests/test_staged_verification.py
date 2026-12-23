@@ -131,6 +131,37 @@ class Verification(unittest.TestCase):
         self.assertNotIn("exit", denied)
         self.assertNotIn("transcript", denied)
 
+    def test_review_distinguishes_a_failed_test_run_from_a_command_that_never_ran(self):
+        self.edit("0")
+        failed = self.check()
+        self.assertEqual(failed["outcome"]["exit_code"], 1)
+        requirement = ("M1", "The test suite is run exactly once using python -B -m unittest -v.")
+        want = {"must": [requirement], "must_not": [], "rejects": []}
+        check = self.agent.askcheck
+        payloads = []
+
+        def false_finding(text, ids, effort, **_):
+            payloads.append(text)
+            return [{"id": ident, "state": "not met", "why": "The command errored so it did not run."}
+                    if ident == "M1" else {"id": ident, "state": "met"} for ident in ids]
+
+        with patch.object(self.agent.code_lane, "check_scope", return_value=nullcontext()), \
+                patch.object(check, "needs", return_value=want), patch.object(check, "review_checks", side_effect=false_finding):
+            report = {}
+            self.assertFalse(self.agent.against_request(self.session,
+                "Run python -B -m unittest -v exactly once and report the failing tests.", 0, 0, 0, report=report))
+        self.assertIn("command executed, exit code 1; test runner reported 3 tests", payloads[0])
+        self.assertEqual(report["status"], "reviewed")
+        self.assertEqual(report["requirements"], [{"text": requirement[1], "status": "confirmed"}])
+
+        project = os.path.normcase(str(self.root))
+        denied = self.check(decision="deny")
+        self.assertIn("command did not run", verification.review_steps([denied]))
+        self.assertEqual(verification.confirmed_test_runs([requirement], [denied], project), set())
+        self.assertEqual(verification.confirmed_test_runs([requirement], [failed, failed], project), set())
+        self.assertEqual(verification.confirmed_test_runs([("M2", "The project tests pass.")], [failed], project), set())
+        self.assertEqual(verification.confirmed_test_runs([requirement], [failed], str(self.root.parent)), set())
+
     def test_zero_tests_unknown_start_and_interruption_are_never_passes(self):
         self.check(command="python -B -m unittest discover -p does_not_exist.py")
         self.assertEqual(self.summary()["tests"][0]["status"], "not_run")
