@@ -1,7 +1,7 @@
 """M05: run a repeatable long Code session against the local Strata model."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://127.0.0.1:8080"
+sys.path.insert(0, str(ROOT / "research"))
+from prompt_reread_trace import PromptTrace, show as show_prompt_trace
 CASE = "reorder-policy-v4"
 TASK_STATE_CASE = "reorder-policy-task-state-v1"
 COMPACTION_CASE = "reorder-policy-compaction-v2"
@@ -337,10 +339,13 @@ class RepairTiming:
         }
 
 
-def engine_metrics(rows, expected, usage, start, repair=None):
+def engine_metrics(rows, expected, usage, start, repair=None, trace=None):
     end = [row for row in rows if row["e"] == "end"]
     contexts = [row for row in rows if row["e"] == "context"]
     status, samples = read_engine_window(usage, start, expected) if expected else ("no_model_calls", None)
+    prompt_trace = trace.report(status, samples) if trace is not None else None
+    if prompt_trace is not None:
+        status = prompt_trace["engine_log_status"]
     measured = status == "matched"
     counts = usage.engine_totals(samples) if measured else {}
     waits = [row["secs"] for row in rows if row["e"] == "step_wait"]
@@ -361,19 +366,24 @@ def engine_metrics(rows, expected, usage, start, repair=None):
         "median_step_wait_s": round(statistics.median(waits), 2) if waits else None,
         "step_wait_samples": len(waits),
         **(repair.metrics(usage, samples if measured else None) if repair is not None else {}),
+        **({"prompt_trace": prompt_trace} if prompt_trace is not None else {}),
     }
 
 
-def run_case(agent, host, model, window, optimized, warm, progress=print, *, experiment="prompt-efficiency"):
+def run_case(agent, host, model, window, optimized, warm, progress=print, *, experiment="prompt-efficiency",
+             trace_prompts=False, switch_session=False):
+    trace = PromptTrace() if trace_prompts else None
     session = agent.Session(str(host.project), "m05")
     setup = COMPACTION_SETUP if experiment == "compaction" else EARLY
     progress("Baseline: capturing the old failure.")
     if warm:
         progress("Priming the initial prompt prefix outside the timer.")
         prime(agent, session, model, window, setup)
-    def turn(prompt):
-        session.running = True
-        agent.run(session, prompt)
+    def turn(prompt, conversation=None):
+        if conversation is None:
+            conversation = session
+        conversation.running = True
+        agent.run(conversation, prompt)
 
     def answer_since(start_entry):
         return next((e["text"] for e in reversed(session.entries[start_entry:]) if e.get("kind") == "assistant" and e.get("text")), "")
@@ -385,20 +395,24 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
 
     def count_model_call(request, *args, **kwargs):
         nonlocal model_calls, resume_state_sent
-        response = open_request(request, *args, **kwargs)
-        if (isinstance(request, urllib.request.Request) and request.full_url == BASE + "/v1/chat/completions"
-                and request.get_method() == "POST"):
-            model_calls += 1
-            if repair is not None:
-                repair.calls.append(repair.activity if host.stage == "fix" else "other")
-            if experiment == "task-state" and host.stage == "fix" and not resume_state_sent:
-                resume_state_sent = b"[Alter Code task state]" in (request.data or b"")
+        if (not isinstance(request, urllib.request.Request) or request.full_url != BASE + "/v1/chat/completions"
+                or request.get_method() != "POST"):
+            return open_request(request, *args, **kwargs)
+        response = open_request(request, *args, **kwargs) if trace is None else None
+        model_calls += 1
+        if repair is not None:
+            repair.calls.append(repair.activity if host.stage == "fix" else "other")
+        if experiment == "task-state" and host.stage == "fix" and not resume_state_sent:
+            resume_state_sent = b"[Alter Code task state]" in (request.data or b"")
+        if trace is not None:
+            return trace.request(open_request, request, args, kwargs, host.stage)
         return response
 
     log_start = agent.usage.mark()
     start = time.perf_counter()
     # Code turns, summaries and local verification all use this endpoint during the timed workload.
-    with patch.object(urllib.request, "urlopen", count_model_call):
+    trace_scope = trace.observe_agent(agent) if trace is not None else nullcontext()
+    with patch.object(urllib.request, "urlopen", count_model_call), trace_scope:
         turn(setup)
         host.stage = "archive"
         if experiment == "compaction":
@@ -425,8 +439,17 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
             turn(FINAL)
         resumed = time.perf_counter()
         answer = answer_since(resume_entry)
+        if switch_session:
+            host.stage = "switch-away"
+            progress("Running a read-only turn in a second Code session.")
+            alternate = agent.Session(str(host.project), "m05-side")
+            turn(packet(44), alternate)
+            alternate_answer = next((e["text"] for e in reversed(alternate.entries)
+                                     if e.get("kind") == "assistant" and e.get("text")), "")
+            switch_verified = alternate_answer.strip() == "PACKET_RECORDED" and not any(
+                e.get("kind") in ("error", "tool") for e in alternate.entries)
         if experiment == "compaction":
-            host.stage = "follow-up"
+            host.stage = "return" if switch_session else "follow-up"
             progress("Checking the result on the next turn.")
             follow_up_entry = len(session.entries)
             follow_up_start = time.perf_counter()
@@ -454,7 +477,7 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
         "agent_completed_without_error": not errors,
     }
     records = agent.usage.rows(1)
-    metrics = engine_metrics(records, model_calls, agent.usage, log_start, repair)
+    metrics = engine_metrics(records, model_calls, agent.usage, log_start, repair, trace)
     observed = {"diagnostic": report.get("diagnostic"), "pending_outcome": pending_outcome}
     case = CASE
     if experiment == "task-state":
@@ -477,6 +500,9 @@ def run_case(agent, host, model, window, optimized, warm, progress=print, *, exp
                        resume_s=round(resumed - resume_start, 2), follow_up_s=follow_up_s)
         observed["follow_up"] = follow_up or None
         observed["compaction_strategies"] = [row["name"] for row in compactions]
+    if switch_session:
+        case += "-session-switch"
+        evidence["second_session_verified"] = switch_verified
     compacted = sum(e.get("text", "").startswith("Summarised the earlier part") for e in session.entries)
     return {"case": case, "model": model, "context": window, "variant": "optimized" if optimized else "baseline",
             "start": "warm" if warm else "cold", "fast_mode": agent.FAST, "elapsed_s": elapsed, "summaries": compacted,
@@ -507,8 +533,10 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
         allowed = TOOLS
         if experiment == "compaction" and host.stage != "fix":
             allowed = allowed - {"edit_file", "write_file"}
-            if host.stage == "follow-up":
+            if host.stage in ("follow-up", "return"):
                 allowed = allowed - {"run_command"}
+            if host.stage == "switch-away":
+                return []
         tools = [tool for tool in tools_for(session) if tool["function"]["name"] in allowed - {"run_command"}]
         if "run_command" in allowed:
             tools.append(agent.fn("run_command", "Run the fixture policy check or list the fixture's root files. "
@@ -543,6 +571,8 @@ def fixture(agent, work, optimized, engine_log=None, *, experiment="prompt-effic
 def launch(args):
     if args.context == "256k" and args.experiment != "compaction":
         raise ValueError("Use --experiment compaction for the 256k fixture.")
+    if args.switch_session and (args.experiment != "compaction" or not args.trace_prompts):
+        raise ValueError("--switch-session requires --experiment compaction and --trace-prompts.")
     if args.output.exists():
         raise ValueError(f"Choose a new output file. {args.output} already exists.")
     if not args.output.parent.is_dir():
@@ -557,7 +587,9 @@ def launch(args):
         if not model or actual_context != window:
             raise ValueError(f"Expected a loaded {args.context} model ({window} tokens); Strata reports {model or 'no model'} at {actual_context} tokens.")
         with fixture(agent, work, args.variant == "optimized", args.engine_log, experiment=args.experiment) as host:
-            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm", experiment=args.experiment)
+            trace_options = {"trace_prompts": args.trace_prompts, "switch_session": args.switch_session} if args.trace_prompts else {}
+            result = run_case(agent, host, model, window, args.variant == "optimized", args.start == "warm",
+                              experiment=args.experiment, **trace_options)
         if agent.model_info() != (model, window):
             raise ValueError("The Strata model or context changed during the benchmark. Rerun with a stable preset.")
     result["revision"] = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
@@ -584,7 +616,10 @@ def launch(args):
         print("Repair timing (excluding compaction and follow-up): "
               f"prefill {seconds('prefill')}, generation {seconds('generation')}, "
               f"tools {seconds('tools')}, verification {seconds('verification')}.")
-    return not result["verified"]
+    trace = metrics.get("prompt_trace")
+    if trace is not None:
+        show_prompt_trace(trace)
+    return not result["verified"] or (trace is not None and trace["engine_log_status"] != "matched")
 
 
 def compare(paths):
@@ -602,7 +637,7 @@ def compare(paths):
         COMPACTION_CASE: (("Input before", "before_input", 0), ("Input after", "after_input", 0),
                           ("Summary input", "summary_input", 0), ("Compaction s", "compaction_s", 2),
                           ("Resume s", "resume_s", 2), ("Follow-up s", "follow_up_s", 2)),
-    }.get(reports[0]["case"], ())
+    }.get(reports[0]["case"].removesuffix("-session-switch"), ())
     headers = "| Context | Variant | Verified | Median seconds | Prefill s | New tokens | Reused tokens | Peak RAM GiB | Peak VRAM GiB |"
     separator = "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     print(headers + "".join(f" {label} |" for label, _, _ in extra_columns))
@@ -641,6 +676,8 @@ def main():
     run.add_argument("--start", choices=("cold", "warm"), default="cold")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--engine-log", type=Path, help="Active Strata engine log when using a custom log location")
+    run.add_argument("--trace-prompts", action="store_true", help="Report prompt reading and reuse for each model call")
+    run.add_argument("--switch-session", action="store_true", help="Add a second Code session before the compaction fixture's follow-up")
     comparison = actions.add_parser("compare", help="Compare verified results from matching runs")
     comparison.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args()

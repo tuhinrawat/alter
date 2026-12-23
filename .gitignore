@@ -52,6 +52,7 @@ __pycache__/
 !/research/evaluate_local.py
 !/research/evaluate_release.py
 !/research/benchmark_long_session.py
+!/research/prompt_reread_trace.py
 !/research/benchmark_code_scheduling.py
 !/research/benchmark_code_verification.py
 !/research/prepare_verification_ui.py

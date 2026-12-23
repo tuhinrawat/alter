@@ -43,8 +43,56 @@ class LongSession(unittest.TestCase):
             self.scripted_case(bench.load_agent(work), work / "compact", 262144, True, experiment="compaction",
                                compact_verification=True)
 
+    def test_per_call_trace_attributes_switch_compaction_review_and_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = self.scripted_case(bench.load_agent(root), root / "trace", 262144, True,
+                                        experiment="compaction", trace_prompts=True, switch_session=True)
+        self.assertTrue(result["evidence"]["second_session_verified"])
+        self.assertTrue(result["case"].endswith("-session-switch"))
+        trace = result["metrics"]["prompt_trace"]
+        self.assertEqual(trace["engine_log_status"], "matched")
+        calls = trace["calls"]
+        self.assertEqual(trace["api_prompt_counts"], len(calls))
+        self.assertEqual(sum(row["fresh_tokens"] for row in calls), result["metrics"]["fresh_tokens"])
+        self.assertEqual([row["kind"] for row in calls if row["stage"] == "baseline"][:3], ["code"] * 3)
+        self.assertTrue(any(row["kind"] == "verification" and row["stage"] == "baseline" for row in calls))
+        self.assertTrue(any(row["kind"] == "compaction" and row["stage"] == "fix" for row in calls))
+        self.assertTrue(any(row["preceding_tools"] == ["read_file"] and row["tool_wait_ms"] is not None
+                            for row in calls if row["kind"] == "code"))
+        switch = next(row for row in calls if row["stage"] == "switch-away")
+        returned = next(row for row in calls if row["stage"] == "return")
+        self.assertEqual(switch["session"], "side")
+        self.assertEqual(switch["prompt_change"], "first_code_call")
+        self.assertEqual(returned["session"], "primary")
+        self.assertLess(returned["previous_code_call"], switch["call"])
+        self.assertEqual(returned["previous_call_kind"], "code")
+        self.assertIsNotNone(returned["first_output_ms"])
+        self.assertNotIn(bench.DIAGNOSTIC, json.dumps(trace))
+
+    def test_trace_rejects_same_count_rows_with_mismatched_prompt_totals(self):
+        tracer = bench.PromptTrace()
+        call = {"call": 1, "completed": True, "api_error": False, "api_prompt_tokens": 10000,
+                "previous_code_call": None, "prompt_change": "first_code_call", "changed_fields": [],
+                "tool_wait_ms": None}
+        tracer.calls = [call, {**call, "call": 2, "api_prompt_tokens": 11000, "previous_code_call": 1,
+                               "prompt_change": "appended", "tool_wait_ms": 725}]
+        cold = (10000, 0, 10000, 3000, 100, 500)
+        reread = (11000, 17, 10983, 3500, 100, 500)
+        trace = tracer.report("matched", [cold, reread])
+        self.assertEqual(trace["large_low_reuse_calls"], 2)
+        self.assertEqual(trace["append_low_reuse_calls"], 1)
+        self.assertEqual(trace["tool_wait_p90_ms"], 725)
+        bad = tracer.report("matched", [reread, cold])
+        self.assertEqual(bad["engine_log_status"], "api_prompt_count_mismatch")
+        self.assertIsNone(bad["large_low_reuse_calls"])
+        self.assertTrue(all("fresh_tokens" not in row for row in bad["calls"]))
+        self.assertEqual(tracer.report("call_count_mismatch", [cold])["engine_log_status"], "call_count_mismatch")
+        tracer.calls[1]["completed"] = False
+        self.assertEqual(tracer.report("matched", [cold, reread])["engine_log_status"], "incomplete_response")
+
     def scripted_case(self, agent, work, window, optimized, pending_outcome="UNKNOWN", *, experiment="prompt-efficiency",
-                      compact_verification=False):
+                      compact_verification=False, trace_prompts=False, switch_session=False):
         work.mkdir()
         turns = {}
         requests = []
@@ -83,12 +131,22 @@ class LongSession(unittest.TestCase):
                                  "summary": (50, 60), "warmup": (70, 80)}[kind]
             with log.open("a", encoding="utf-8") as sink:
                 sink.write(f"strata serve: prompt 7 tokens = 3 reused + 4 read in {read_ms} ms, 1 generated in {write_ms} ms\n")
-            return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+            if body.get("stream"):
+                events = [{"choices": [{"delta": {"role": "assistant"}}]},
+                          {"choices": [{"delta": {"reasoning_content": "Thinking"}}]},
+                          {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7}}]
+                return io.BytesIO(b"".join(b"data: " + json.dumps(event).encode() + b"\n" for event in events)
+                                  + b"data: [DONE]\n")
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": content}}],
+                                          "usage": {"prompt_tokens": 7}}).encode())
 
         def stream(session, model, entry, *, prepared, after_tools=None):
             request = urllib.request.Request(bench.BASE + "/v1/chat/completions", data=json.dumps(prepared[0]).encode())
             with urllib.request.urlopen(request) as response:
-                response.read()
+                for _ in response:
+                    pass
+            if trace_prompts and after_tools is not None:
+                self.assertIsInstance(after_tools, float)
             last = next(m["content"] for m in reversed(session.messages) if m.get("alter_request"))
             if last == setup:
                 if experiment == "compaction":
@@ -132,6 +190,8 @@ class LongSession(unittest.TestCase):
             rid = session.mrid
             if rid:
                 agent.usage.event(rid, "context", "prompt", estimated_input=prepared[1]["input"], engine_input=5000)
+            if trace_prompts and after_tools is None and session.messages[-1].get("role") == "tool":
+                self.fail("The Code loop should pass the recorded tool-completion time.")
             index = turns.get(stage, 0)
             turns[stage] = index + 1
             if index < len(plan):
@@ -148,7 +208,7 @@ class LongSession(unittest.TestCase):
                 patch.dict(os.environ, {"ALTER_CODE_COMPACT_VERIFICATION": "on" if compact_verification else "off"}), \
                 patch.object(agent.urllib.request, "urlopen", side_effect=send):
             result = bench.run_case(agent, host, "fixture-model", window, optimized, True, progress=lambda _: None,
-                                    experiment=experiment)
+                                    experiment=experiment, trace_prompts=trace_prompts, switch_session=switch_session)
             failed = [key for key, passed in result["evidence"].items() if not passed]
             if pending_outcome == "interrupted":
                 self.assertFalse(result["verified"], result)
@@ -176,7 +236,8 @@ class LongSession(unittest.TestCase):
                 self.assertEqual(result["metrics"]["resume_tool_steps"], 5)
                 self.assertLessEqual(result["metrics"]["resume_s"], result["elapsed_s"])
             if experiment == "compaction":
-                self.assertEqual(result["case"], bench.COMPACTION_CASE)
+                suffix = "-session-switch" if switch_session else ""
+                self.assertEqual(result["case"], bench.COMPACTION_CASE + suffix)
                 self.assertTrue(all(result["evidence"][key] for key in ("compaction_crossed_threshold", "compaction_reduced_input",
                                                                        "compaction_strategy_applied", "follow_up_preserved_result")))
                 self.assertEqual(requests.count("summary"), 1)
@@ -197,6 +258,7 @@ class LongSession(unittest.TestCase):
             self.assertEqual(bench.read_policy(host.project / "policy.json"), bench.EXPECTED)
             self.assertEqual(host.commands, [{"stage": "baseline", "exit": 1}, {"stage": "fix", "exit": 0}])
             self.assertEqual(result["summaries"] > 0, experiment == "compaction" or window == 32768)
+            return result
 
     def test_disallowed_tools_paths_and_commands_do_not_reach_the_adapter(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -822,6 +822,28 @@ Look for `PASS`, `Engine timing matched`, and the `Repair timing` line. The repa
 
 The existing `prefill_s` covers the full benchmark. The four repair timings may leave a remainder from prompt construction, session bookkeeping, and time outside the recorded engine and tool spans. A repair can pass when the engine log is unavailable or the call counts differ. In that case, the report leaves the engine timings blank and retains local tool and verification timings.
 
+## Trace prompt rereading per Code call on Windows
+
+Load **Qwen4 Compact at 256K**, select **Auto** drafting, and let other Strata requests finish. Run this from the Alter checkout with Python 3.11 or newer. Use the active path shown as **Engine log** in the Strata startup output if it differs from the default below.
+
+```powershell
+Set-Location F:\alter
+git pull --ff-only origin main
+python -I -B .\research\evaluate_local.py --only long_session_benchmark --only metrics
+
+$engineLog = Join-Path $env:LOCALAPPDATA 'Strata\launch\compact-256k.engine.log'
+$report = Join-Path $env:TEMP ("alter-prompt-reread-" + [guid]::NewGuid().ToString("N") + ".json")
+python -I -B .\research\benchmark_long_session.py run --experiment compaction --context 256k --variant optimized --start warm --trace-prompts --switch-session --engine-log $engineLog --output $report
+```
+
+The disposable fixture records a failed check, compacts its seeded history, repairs the policy, verifies the edit, and runs a read-only turn in a second Code session before returning to the first. Omit `--switch-session` to profile the original repair and follow-up sequence. The second session uses a separate synthetic prompt, and the original follow-up checks the verified policy. The 256K context window is a limit. Look at the actual prompt token counts for each call because the repair follows compaction.
+
+Look for **PASS** and **Per-call prompt trace: matched**. The table shows the stage, whether the call was Code, compaction, or a local review, and the recent tools when available. The **Prompt change** column compares each outgoing Code request with its previous request in the same session. It compares messages and selected request fields before Strata renders or tokenizes them. The per-call trace in the JSON report contains measurements and structural labels, without prompt or response text.
+
+**First output ms** measures the first streamed text, reasoning, or tool-call fragment. **After tool ms** starts at the end of the preceding tool batch. Non-streaming calls have engine timings and wall time in the JSON. Large prompts with low reuse are calls above 8,000 input tokens that reused less than 30%, including cold calls. An unchanged or appended Code history with low reuse is flagged when the prior Code call in that session also processed more than 8,000 tokens and the tracked request fields stayed stable. The flag is a lead for investigating a miss.
+
+The trace pairs calls and engine records in order, with a matching count and a cross-check against API prompt totals wherever Strata supplies them. A changed log, incomplete response, or mismatch leaves the engine fields unavailable and the command returns a nonzero status. The JSON still preserves the verification result and client-side timing. Run the fixture with the engine to itself because unrelated requests can add entries to the same log.
+
 ### Compact local verification pilot
 
 This paired benchmark gives the full and compact reviewers the same completed repair, changed route, missing audit value, and unsupported preview claim. It freezes the extracted requirements and gives both formats one explicit coverage retry if a full-format reply omits a verdict or otherwise fails coverage. The retry names every required ID. Its time counts in the comparison. Requirement extraction and the full repair turn are outside these timings.
