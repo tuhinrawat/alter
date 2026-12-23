@@ -1,8 +1,7 @@
-"""Strata model switcher: a small local page to pick the served model and context.
+"""Alter model Switcher at 127.0.0.1:8091 (switcher_port in alter.json).
 
-Runs on 127.0.0.1:8091 (alter.json switcher_port) next to the Strata server (127.0.0.1:8080). Models from the model folders in alter.json.
-Official-engine models start with `strata launch` (one preset per model and context); the self-built Q4 entry starts
-with `strata serve` and this switcher tracks its process. Standard library only; started with Strata's bundled Python.
+Strata serves Alter and its model API on 8080. The optional PolyStrata install
+uses 8081 and keeps its own run configs. Switcher loads one engine at a time.
 """
 import ctypes
 import json
@@ -16,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import switcher_core as C
+import switcher_polystrata as P
 
 HOST = "127.0.0.1"   # PORT: alter_paths.SWITCHER_PORT (8091), set below once alter_paths is imported
 
@@ -38,45 +38,94 @@ def commit_charge():
         return None, None, None, None
 
 
+def stop_strata_for_poly(say):
+    if C.serve_pid():
+        if not C.stop_serve(say):
+            return False
+    elif C.fetch_json("/health", 1.0):
+        C.stop_launch(say)
+    return C.wait_port_free(say)
+
+
+def release_poly_for_strata(say):
+    if P.owned_process():
+        return P.stop(say)
+    # A server launched outside Switcher belongs to the person who started it.
+    if P.installed_models() and P.health().get("loaded"):
+        say("Close the separately started PolyStrata server before loading Strata.")
+        return False
+    return True
+
+
 def start_action(action, body):
+    if not isinstance(body, dict):
+        return 400, {"error": "expected an object"}
     on_ok = None
     if action == "switch":
-        models = {m["id"]: m for m in C.installed_models()}
-        m = models.get(body.get("model"))
-        ctx = body.get("context")
-        if not m or ctx not in m["contexts"]:
-            return 400, {"error": "unknown model or context"}
-        target = f'{m["label"]} at {ctx}'
-        if m["kind"] == "serve":
-            steps = [C.stop_launch, C.stop_serve, lambda say: C.start_serve(m["id"], say)]
-            rec = {"kind": "serve", "model": m["id"], "context": ctx}
+        engine, model, ctx = body.get("engine", "strata"), body.get("model"), body.get("context")
+        if engine not in ("strata", "polystrata") or not isinstance(model, str) or not isinstance(ctx, str):
+            return 400, {"error": "unknown engine, model, or context"}
+        if engine == "polystrata":
+            models = P.installed_models()
+            m = next((m for m in models if m["id"] == model and ctx in m["contexts"]), None)
+            if not m:
+                return 400, {"error": "PolyStrata model or context not installed. Run PolyStrata setup first."}
+            target = f'PolyStrata · {m["label"]} at {ctx}'
+            steps = [P.available, stop_strata_for_poly, P.stop, lambda say: P.start(m, say)]
         else:
-            # Strata keeps one launch record per preset name and refuses to reuse one for another model, so each
-            # model + context gets its own preset; --restart frees port 8080 from whatever launch runs there.
-            preset = C.preset_name(m["id"], ctx)
-            args = ["launch", "--family", m["family"], "--model", m["model"], *C.context_args(ctx),
-                    "--data-dir", m["data_dir"], "--save-preset", preset, "--restart", "--yes", "--no-tui"]
-            steps = [C.stop_serve, lambda say: C.run_strata(args, say)]
-            rec = {"kind": "launch", "preset": preset, "model": m["id"], "context": ctx}
-        on_ok = lambda: C.LAST_FILE.write_text(json.dumps(rec), encoding="utf-8")  # noqa: E731
+            m = next((m for m in C.installed_models() if m["id"] == model and ctx in m["contexts"]), None)
+            if not m:
+                return 400, {"error": "unknown Strata model or context"}
+            target = f'Strata · {m["label"]} at {ctx}'
+            if m["kind"] == "serve":
+                steps = [release_poly_for_strata, C.stop_launch, C.stop_serve, lambda say: C.start_serve(m["id"], say)]
+                rec = {"kind": "serve", "model": m["id"], "context": ctx}
+            else:
+                preset = C.preset_name(m["id"], ctx)
+                saved = C.saved_preset(preset)
+                if C.last().get("preset") == preset or (
+                    saved.get("family") == m["family"] and str(saved.get("model", "")).lower() == m["model"].lower()
+                ):
+                    # Reopen the saved preset so its drafting and other launch choices survive a switch.
+                    args = ["launch", "--preset", preset, "--restart", "--yes", "--no-tui"]
+                else:
+                    args = ["launch", "--family", m["family"], "--model", m["model"], *C.context_args(ctx),
+                            "--data-dir", m["data_dir"], "--save-preset", preset, "--restart", "--yes", "--no-tui"]
+                steps = [release_poly_for_strata, C.stop_serve, lambda say: C.run_strata(args, say)]
+                rec = {"kind": "launch", "preset": preset, "model": m["id"], "context": ctx}
+
+            def save_strata_preset():
+                C.LAST_FILE.write_text(json.dumps(rec), encoding="utf-8")
+
+            on_ok = save_strata_preset
     elif action == "stop":
-        target = "stop"
-        steps = [C.stop_serve] if C.serve_pid() else [C.stop_launch]
+        if P.owned_process():
+            target = "Stop PolyStrata"
+            steps = [P.stop]
+        else:
+            target = "Stop Strata"
+            steps = [C.stop_serve] if C.serve_pid() else [C.stop_launch]
     elif action == "start":
         lp = C.last()
         if lp["kind"] == "serve":
-            target = f'last used ({C.SERVE_MODELS[lp["model"]]["label"]})'
-            steps = [lambda say: C.start_serve(lp["model"], say)]
+            target = f'Strata · {C.SERVE_MODELS[lp["model"]]["label"]}'
+            steps = [release_poly_for_strata, lambda say: C.start_serve(lp["model"], say)]
         else:
-            target = f'last used ({lp["preset"]})'
-            steps = [lambda say: C.run_strata(["launch", "--preset", lp["preset"], "--yes", "--no-tui"], say)]
+            target = f'Strata · {lp["preset"]}'
+            steps = [release_poly_for_strata,
+                     lambda say: C.run_strata(["launch", "--preset", lp["preset"], "--yes", "--no-tui"], say)]
     else:
         return 404, {"error": "unknown action"}
     with C.lock:
         if C.state["busy"]:
             return 409, {"error": "another change is still running"}
-        C.state["busy"] = True
-    threading.Thread(target=C.run_job, args=(action, target, steps, on_ok), daemon=True).start()
+        C.state.update(busy=True, action=action, target=target)
+    try:
+        threading.Thread(target=C.run_job, args=(action, target, steps, on_ok), daemon=True).start()
+    except RuntimeError:
+        with C.lock:
+            C.state["busy"] = False
+        return 503, {"error": "Could not start the switch job."}
     return 202, {"started": action, "target": target}
 
 
@@ -91,8 +140,15 @@ def hardware(hw):
 
 
 def status():
-    health = C.fetch_json("/health")
-    metrics = C.fetch_json("/metrics") if health else None
+    strata_health = C.fetch_json("/health") or {}
+    poly_models = P.installed_models()
+    owner = P.owned_process()
+    poly_health = P.health() if poly_models or owner else {}
+    is_poly = bool(owner or (poly_health.get("loaded") and not strata_health.get("loaded")))
+    engine = "polystrata" if is_poly else "strata"
+    base = P.URL if is_poly else C.STRATA_URL
+    health = poly_health if is_poly else strata_health
+    metrics = C.fetch_json("/metrics", base=base) if health else None
     hw = (metrics or {}).get("hardware") or {}
     live = (metrics or {}).get("live") or {}
     lp = C.last()
@@ -101,19 +157,21 @@ def status():
         s = C.SERVE_MODELS[lp["model"]]
         preset = {"family": s["family"], "model": s["model"], "context": 32768}
     else:
-        try:
-            p = Path(os.environ.get("APPDATA", "")) / "Strata" / "launch-presets" / f'{lp["preset"]}.json'
-            d = json.loads(p.read_text(encoding="utf-8"))
-            preset = {"family": d.get("family"), "model": d.get("model"), "context": d.get("context")}
-        except Exception:  # noqa: BLE001
-            pass
+        saved = C.saved_preset(lp["preset"])
+        if saved:
+            preset = {key: saved.get(key) for key in ("family", "model", "context")}
     with C.lock:
         job = dict(C.state, log=list(C.state["log"][-40:]))
     return {
-        "server": {"up": bool(health and health.get("loaded")), "model": (health or {}).get("model"),
-                   "context": (health or {}).get("max_context"), "state": live.get("state"), "tok_s": live.get("tok_s"),
-                   "self_built": C.serve_pid() is not None},
-        "hardware": hardware(hw), "preset": preset, "models": C.installed_models(), "contexts": C.CONTEXTS, "job": job,
+        "server": {"up": bool(health.get("loaded")), "engine": engine, "url": base,
+                   "model": health.get("model"), "context": health.get("max_context"),
+                   "state": live.get("state"), "tok_s": live.get("tok_s"),
+                   "self_built": C.serve_pid() is not None,
+                   "managed": not is_poly or owner is not None, "model_id": owner["model"] if owner else None},
+        "hardware": hardware(hw), "preset": preset, "models": C.installed_models(),
+        "contexts": C.CONTEXTS, "job": job,
+        "polystrata": {"models": poly_models, "directory": str(P.INSTALL_DIR),
+                      "external": bool(poly_health.get("loaded") and not owner)},
     }
 
 

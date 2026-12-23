@@ -9,6 +9,7 @@ import ctypes
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -116,6 +117,15 @@ def preset_name(model_id, ctx):
     return "sw-" + re.sub(r"[^a-z0-9]+", "-", model_id.lower()).strip("-") + "-" + ctx
 
 
+def saved_preset(name):
+    path = Path(os.environ.get("APPDATA", "")) / "Strata" / "launch-presets" / f"{name}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def last():
     try:
         d = json.loads(LAST_FILE.read_text(encoding="utf-8"))
@@ -130,9 +140,9 @@ def last():
 
 # ---------------------------------------------------------------------------------------------- processes
 
-def fetch_json(path, timeout=2.0):
+def fetch_json(path, timeout=2.0, *, base=STRATA_URL):
     try:
-        with urllib.request.urlopen(STRATA_URL + path, timeout=timeout) as r:
+        with urllib.request.urlopen(base + path, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:  # noqa: BLE001
         return None
@@ -156,11 +166,19 @@ def serve_pid():
         return None
 
 
+def port_in_use(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
 def wait_port_free(say, seconds=60):
-    t0 = time.time()
-    while fetch_json("/health", 1.0) is not None:
-        if time.time() - t0 > seconds:
-            say("port 8080 is still answering")
+    deadline = time.monotonic() + seconds
+    while port_in_use(8080):
+        if time.monotonic() >= deadline:
+            say("Port 8080 is still listening. Close the Strata server before switching.")
             return False
         time.sleep(1)
     return True
@@ -264,8 +282,13 @@ def run_job(action, target, steps, on_ok=None):
             ok = False
         if not ok:
             break
-    if ok and on_ok:
-        on_ok()
-    LOG_FILE.write_text("\n".join(lines), encoding="utf-8")
-    with lock:
-        state.update(busy=False, finished=time.time(), ok=ok, log=lines[-200:])
+    try:
+        if ok and on_ok:
+            on_ok()
+        LOG_FILE.write_text("\n".join(lines), encoding="utf-8")
+    except OSError as e:
+        say(f"Could not save Switcher state: {e}")
+        ok = False
+    finally:
+        with lock:
+            state.update(busy=False, finished=time.time(), ok=ok, log=lines[-200:])

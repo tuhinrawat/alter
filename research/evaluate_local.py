@@ -53,6 +53,7 @@ FIXTURES = {
     )),
     "browser_sources": ("test_gather.py", ()),
     "deployment": ("test_deployment.py", ()),
+    "switcher": ("test_switcher.py", ()),
     "browser": ("test_web.py", ()),
     "windows_apps": ("test_computer.py", ()),
     "frontier_handoff": ("test_frontier_handoff.py", ()),

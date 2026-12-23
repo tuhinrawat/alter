@@ -105,9 +105,14 @@ Turning it off in the panel removes the Tailscale Serve setting.
 | Port | What | Reachable from |
 |---|---|---|
 | 8080 | Strata (chat page, OpenAI- and Anthropic-compatible API) | this PC |
+| 8081 | PolyStrata page and API (when selected in Switcher) | this PC |
 | 8091 | Model switcher (8090 is left free for NVIDIA NOCA's router) | this PC |
 | 8092 | Alter host (terminal, agent, frontier, integrations, chats, notifications) | this PC (Strata's page only) |
 | 8095 | Alter Remote gateway | this PC; published only to your tailnet by Tailscale Serve |
+
+## Optional PolyStrata backend
+
+[Install PolyStrata and verify switching on Windows](POLYSTRATA_SWITCHER.md).
 
 ## Updating
 

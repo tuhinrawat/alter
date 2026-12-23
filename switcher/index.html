@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Strata model switcher</title>
+<title>Alter model switcher</title>
 <style>
   /* Alter's fonts (SIL Open Font License), served by the switcher at /fonts/ */
   @font-face{font-family:"Inter";font-style:normal;font-weight:100 900;font-display:swap;src:url("/fonts/inter-normal-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF}
@@ -36,9 +36,17 @@
   .model input { accent-color: var(--accent); }
   .model .l { font-weight:600; } .model .n { color:var(--muted); font-size:13px; }
   .model .tag { margin-left:auto; font-size:12px; color:var(--good); }
+  .engine { padding:0; border:0; margin:0 0 16px; }
+  .engine legend { margin-bottom:8px; color:var(--muted); font-size:13px; font-weight:600; }
+  .engine-options { display:flex; gap:8px; flex-wrap:wrap; }
+  .engine label { display:inline-flex; min-height:38px; align-items:center; gap:8px; padding:6px 12px;
+    border:1px solid var(--line); border-radius:8px; cursor:pointer; }
+  .engine input { accent-color:var(--accent); }
+  .engine label:has(input:checked) { border-color:var(--accent); color:var(--accent); }
+  .now a { color:var(--accent); }
   .ctx { display:flex; gap:8px; flex-wrap:wrap; }
   .ctx label { border:1px solid var(--line); border-radius:8px; padding:6px 14px; cursor:pointer; }
-  .ctx input { display:none; }
+  .ctx input { margin-right:6px; accent-color:var(--accent); }
   .ctx input:checked + span { color: var(--accent); font-weight:600; }
   .ctx label:has(input:checked) { border-color: var(--accent); }
   .hint { color:var(--muted); font-size:13px; margin:10px 0 0; }
@@ -55,12 +63,15 @@
 </head>
 <body>
 <main>
-  <h1>Strata model switcher</h1>
-  <p class="sub">Pick the model and context for the local server at <a href="http://127.0.0.1:8080" target="_blank">127.0.0.1:8080</a>. Claude Code (<code>claude-local</code>) uses whatever is running here.</p>
+  <h1>Alter model switcher</h1>
+  <p class="sub">Choose which engine and model to load on this PC.</p>
 
   <section class="card">
     <h2>Running now</h2>
-    <div class="now"><span class="dot" id="dot"></span><span class="name" id="curName">Checking…</span><span class="pill" id="curCtx" hidden></span><span class="pill" id="curState" hidden></span></div>
+    <div class="now"><span class="dot" id="dot"></span><span class="name" id="curName">Checking…</span>
+      <span class="pill" id="curEngine" hidden></span><span class="pill" id="curCtx" hidden></span><span class="pill" id="curState" hidden></span>
+      <a id="curLink" target="_blank" rel="noopener" hidden></a></div>
+    <p class="hint" id="apiAddress" hidden></p>
     <div class="stats">
       <div class="stat"><div class="k">Graphics memory</div><div class="v" id="sGpuMem">–</div></div>
       <div class="stat"><div class="k">GPU busy</div><div class="v" id="sGpu">–</div></div>
@@ -71,60 +82,159 @@
   </section>
 
   <section class="card">
+    <fieldset class="engine"><legend>Inference engine</legend>
+      <div class="engine-options">
+        <label><input type="radio" name="engine" value="strata" checked>Strata (default)</label>
+        <label><input type="radio" name="engine" value="polystrata">PolyStrata</label>
+      </div>
+    </fieldset>
+    <p class="hint" id="engineNote" hidden></p>
     <h2>Model</h2>
     <div class="models" id="models"></div>
     <h2 style="margin-top:18px">Context</h2>
     <div class="ctx" id="ctx"></div>
-    <p class="hint">Switching restarts the server: it takes 1–3 minutes, and any answer in progress stops. Longer contexts use more memory and answer more slowly as a chat grows. A context that does not fit is refused by Strata, and the log below says why.</p>
+    <p class="hint">Finish active work before switching. The selected model may take a few minutes to load.</p>
     <div class="actions">
       <button class="primary" id="switchBtn">Switch</button>
       <button id="stopBtn">Stop server</button>
-      <button id="startBtn">Start last used</button>
+      <button id="startBtn">Start last Strata model</button>
     </div>
     <div class="job" id="job"><div class="head" id="jobHead"></div><pre id="jobLog"></pre></div>
   </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let last = null, picked = null, pickedCtx = null, renderedKey = null;
-// the contexts the picked model allows (the self-built Q4 entry: 32k only); a pick it does not allow moves to its first
+const names = {strata: "Strata", polystrata: "PolyStrata"};
+let last = null, engine = "strata", renderedKey = null, pending = false;
+const picks = {strata: {}, polystrata: {}};
+const modelsFor = (s, value) => value === "polystrata" ? s.polystrata?.models || [] : s.models;
+
 function renderCtx() {
-  const m = last && last.models.find(x => x.id === picked);
-  const allowed = (m && m.contexts) || (last ? last.contexts : []);
-  if (!allowed.includes(pickedCtx)) pickedCtx = allowed.includes("128k") ? "128k" : allowed[0];
-  $("ctx").innerHTML = allowed.map(c => `<label><input type="radio" name="ctx" value="${c}" ${c === pickedCtx ? "checked" : ""}><span>${c}</span></label>`).join("");
-  document.querySelectorAll("input[name=ctx]").forEach(i => i.onchange = () => { pickedCtx = i.value; updateButtons(); });
+  const pick = picks[engine];
+  const m = modelsFor(last, engine).find(x => x.id === pick.model);
+  const allowed = m?.contexts || [];
+  if (!allowed.includes(pick.context)) {
+    const preferred = m?.family === "qwen4-35b-a3b" ? "256k" : "128k";
+    pick.context = allowed.includes(preferred) ? preferred : allowed[0];
+  }
+  $("ctx").innerHTML = "";
+  for (const c of allowed) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio"; input.name = "ctx"; input.value = c; input.checked = c === pick.context;
+    input.onchange = () => { pick.context = c; updateButtons(); };
+    const span = document.createElement("span");
+    span.textContent = c;
+    label.append(input, span);
+    $("ctx").append(label);
+  }
 }
 function updateButtons() {
   const s = last; if (!s) return;
-  const busy = s.job.busy, runId = modelIdFor(s, s.preset);
-  const same = s.server.up && picked === runId && pickedCtx === (s.server.context ? ctxWord(s.server.context) : null);
-  $("switchBtn").disabled = busy || !picked || same;
+  const pick = picks[engine], runningEngine = s.server.engine || "strata";
+  const busy = pending || s.job.busy, runId = modelIdFor(s);
+  const same = s.server.up && engine === runningEngine && pick.model === runId &&
+    pick.context === (s.server.context ? ctxWord(s.server.context, runningEngine) : null);
+  $("switchBtn").disabled = busy || !pick.model || same;
   $("switchBtn").textContent = same ? "Already running" : "Switch";
-  $("stopBtn").disabled = busy || !s.server.up;
-  $("startBtn").disabled = busy || s.server.up;
+  $("stopBtn").disabled = busy || !s.server.up || s.server.managed === false;
+  $("startBtn").disabled = busy || (s.server.up && runningEngine === "strata");
 }
 const gb = b => b == null ? "–" : (b / 1073741824).toFixed(1);
-const ctxWord = n => n >= 1048576 ? Math.round(n / 1048576) + "m" : n >= 1024 ? Math.round(n / 1024) + "k" : String(n);
-const modelIdFor = (s, p) => {
-  // the running model name looks like "qwen3.8-flash-next-q2_0" / "...-coder-iq1_m"; match it to a folder
-  const name = (s.server.model || "").toLowerCase();
+const ctxWord = (n, value = "strata") => {
+  if (typeof n === "string" && /[km]$/i.test(n)) return n.toLowerCase();
+  if (value === "polystrata") return n % 1024 === 0 ? n / 1024 + "k" : String(n);
+  return n >= 1048576 && (value === "strata" || n % 1048576 === 0) ? Math.round(n / 1048576) + "m" :
+    n >= 1024 ? Math.round(n / 1024) + "k" : String(n);
+};
+const modelIdFor = (s) => {
+  if (s.server.engine === "polystrata") {
+    return s.server.model_id || modelsFor(s, "polystrata").find(m => m.model === s.server.model)?.id;
+  }
+  const p = s.preset, name = (s.server.model || "").toLowerCase();
+  // Match the launched family before the less specific model suffix.
+  if (name.includes("qwen4")) {
+    const model = s.models.find(m => m.family === "qwen4-35b-a3b" && name.endsWith(m.model.toLowerCase()));
+    if (model) return model.id;
+  }
   const hit = s.models.find(m => name.endsWith(m.model.toLowerCase()) && (m.family === "coder") === name.includes("coder"));
   if (hit) return hit.id;
-  if (p) { const q = s.models.find(m => m.model.toLowerCase() === String(p.model).toLowerCase() && m.family === p.family); if (q) return q.id; }
-  return null;
+  return p ? s.models.find(m => m.model.toLowerCase() === String(p.model).toLowerCase() && m.family === p.family)?.id : null;
 };
+
+function renderModels() {
+  const s = last, pick = picks[engine], models = modelsFor(s, engine);
+  const active = s.server.engine || "strata";
+  const runId = active === engine ? modelIdFor(s) : null;
+  const note = $("engineNote");
+  note.textContent = engine === "polystrata"
+    ? (models.length ? "Use the PolyStrata page or API while it runs. Context and drafting come from its installed preset."
+      : "Prepare a PolyStrata model in " + (s.polystrata?.directory || "the PolyStrata folder") + " to see it here.")
+    : "";
+  if (s.polystrata?.external) {
+    note.textContent += " Close the separately started PolyStrata server before switching.";
+  }
+  note.hidden = !note.textContent;
+  if (!models.some(m => m.id === pick.model)) {
+    const fallback = engine === "strata" ? models.find(m => m.id === "qwen4-35b-a3b-compact") : null;
+    pick.model = (models.some(m => m.id === runId) ? runId : fallback?.id) || models[0]?.id;
+  }
+  if (!pick.context) {
+    if (runId === pick.model && s.server.context) pick.context = ctxWord(s.server.context, engine);
+    else if (engine === "strata" && s.preset?.context) pick.context = ctxWord(s.preset.context);
+  }
+  const key = JSON.stringify([engine, models, runId, s.server.up]);
+  if (key === renderedKey) return;
+  renderedKey = key;
+  const list = $("models");
+  list.replaceChildren();
+  for (const m of models) {
+    const label = document.createElement("label");
+    label.className = "model";
+    const input = document.createElement("input");
+    input.type = "radio"; input.name = "model"; input.value = m.id; input.checked = m.id === pick.model;
+    input.onchange = () => { pick.model = m.id; renderCtx(); updateButtons(); };
+    const box = document.createElement("div");
+    const title = document.createElement("div"), detail = document.createElement("div");
+    title.className = "l"; title.textContent = m.label;
+    detail.className = "n"; detail.textContent = m.note || "";
+    box.append(title, detail);
+    label.append(input, box);
+    if (m.id === runId && s.server.up) {
+      const tag = document.createElement("span");
+      tag.className = "tag"; tag.textContent = "Running";
+      label.append(tag);
+    }
+    list.append(label);
+  }
+  if (!models.length && engine === "strata") {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "No complete Strata models found in the model folders listed in alter.json.";
+    list.append(hint);
+  }
+  renderCtx();
+}
 
 function render(s) {
   last = s;
   const job = s.job, busy = job.busy;
   const dot = $("dot");
   dot.className = "dot " + (busy ? "busy" : s.server.up ? "up" : "down");
-  const runId = modelIdFor(s, s.preset);
-  const runModel = s.models.find(m => m.id === runId);
+  const active = s.server.engine || "strata";
+  const runId = modelIdFor(s);
+  const runModel = modelsFor(s, active).find(m => m.id === runId);
   if (busy) $("curName").textContent = job.action === "stop" ? "Stopping…" : "Switching to " + job.target + "…";
   else $("curName").textContent = s.server.up ? (runModel ? runModel.label : s.server.model) : "Server is stopped";
-  $("curCtx").hidden = !s.server.up; $("curCtx").textContent = s.server.context ? ctxWord(s.server.context) + " context" : "";
+  $("curEngine").hidden = !s.server.up; $("curEngine").textContent = names[active];
+  $("curCtx").hidden = !s.server.up || !s.server.context;
+  $("curCtx").textContent = s.server.context ? ctxWord(s.server.context, active) + " context" : "";
+  const link = $("curLink");
+  link.hidden = !s.server.up;
+  link.href = active === "polystrata" ? "http://127.0.0.1:8081/" : "http://127.0.0.1:8080/";
+  link.textContent = active === "polystrata" ? "Open PolyStrata" : "Open Alter";
+  $("apiAddress").hidden = !s.server.up;
+  $("apiAddress").textContent = "OpenAI base URL · " + link.href + "v1";
   $("curState").hidden = !s.server.up || !s.server.state; $("curState").textContent = s.server.state || "";
   const h = s.hardware;
   $("sGpuMem").textContent = h.gpu_mem_used != null ? `${gb(h.gpu_mem_used)} / ${gb(h.gpu_mem_total)} GB` : "–";
@@ -138,21 +248,8 @@ function render(s) {
   }
   $("sTok").textContent = s.server.tok_s ? s.server.tok_s.toFixed(0) + " tok/s" : "–";
 
-  if (picked === null) picked = runId || (s.models[0] && s.models[0].id);
-  if (pickedCtx === null) pickedCtx = s.server.context ? ctxWord(s.server.context) : (s.preset && s.preset.context ? ctxWord(s.preset.context) : "128k");
-  // rebuild the lists only when they change, so a click is never lost to a refresh
-  const listKey = JSON.stringify([s.models.map(m => m.id), s.contexts, s.server.up ? runId : null]);
-  if (listKey !== renderedKey) {
-    renderedKey = listKey;
-    $("models").innerHTML = s.models.map(m => `
-      <label class="model"><input type="radio" name="model" value="${m.id}" ${m.id === picked ? "checked" : ""}>
-        <div><div class="l">${m.label}</div><div class="n">${m.note || ""}</div></div>
-        ${m.id === runId && s.server.up ? '<span class="tag">running</span>' : ""}</label>`).join("") || "<p class='hint'>No complete models found in the model folders listed in alter.json.</p>";
-    document.querySelectorAll("input[name=model]").forEach(i => i.onchange = () => { picked = i.value; renderCtx(); updateButtons(); });
-    renderCtx();
-  }
+  renderModels();
   updateButtons();
-
 
   const show = busy || job.finished;
   $("job").classList.toggle("show", !!show);
@@ -177,13 +274,37 @@ async function poll() {
 }
 
 async function act(action, body) {
-  if (action !== "start" && last && last.server.state && last.server.state !== "idle" &&
+  if (pending) return;
+  if (last?.server.up && last.server.state && last.server.state !== "idle" &&
       !confirm("The model is answering a request right now. Stop it and continue?")) return;
-  const r = await fetch("/api/" + action, { method: "POST", headers: { "Content-Type": "application/json", "X-Strata-Switcher": "1" }, body: JSON.stringify(body || {}) });
-  if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.error || "Could not start: " + r.status); }
-  setTimeout(refresh, 300);
+  pending = true;
+  updateButtons();
+  try {
+    const r = await fetch("/api/" + action, {method: "POST",
+      headers: {"Content-Type": "application/json", "X-Strata-Switcher": "1"}, body: JSON.stringify(body || {})});
+    if (!r.ok) {
+      const e = await r.json().catch(() => ({}));
+      alert(e.error || "Could not start: " + r.status);
+    } else if (action === "start") {
+      engine = "strata";
+      document.querySelector('input[name="engine"][value="strata"]').checked = true;
+      renderModels();
+    }
+    await refresh();
+  } catch (err) {
+    alert("Could not reach Switcher. " + err.message);
+  } finally {
+    pending = false;
+    updateButtons();
+  }
 }
-$("switchBtn").onclick = () => act("switch", { model: picked, context: pickedCtx });
+for (const input of document.querySelectorAll('input[name="engine"]')) {
+  input.onchange = () => {
+    engine = input.value;
+    if (last) { renderModels(); updateButtons(); }
+  };
+}
+$("switchBtn").onclick = () => act("switch", {engine, ...picks[engine]});
 $("stopBtn").onclick = () => act("stop");
 $("startBtn").onclick = () => act("start");
 poll();

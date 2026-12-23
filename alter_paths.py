@@ -7,6 +7,9 @@ Alter is the folder that holds this file (the repository checkout). Machine-spec
                                                      default: this folder, then %LOCALAPPDATA%\\Strata
    "strata_home": "%LOCALAPPDATA%\\\\Strata",          Strata's install (components\\control\\<version>\\serve\\web, install\\, launch\\)
    "model_roots": ["D:\\\\Strata\\\\models"]}            folders with models, each a `strata launch --data-dir`
+In the Switcher, "polystrata_dir" can point to a PolyStrata source checkout. The default is a sibling
+folder named PolyStrata.
+
 Data Alter keeps (chats, project sessions, frontier logs, Remote keys) stays inside the Alter folder and is git-ignored.
 """
 import json
