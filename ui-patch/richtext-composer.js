@@ -25,7 +25,13 @@
     <div class="rt-plusmenu__tip">Shift+Enter: new line · start a line with - or 1. for a list</div>`;
   const hint = document.createElement("span"); hint.className = "rt-cbar__hint";     // kept for the list tips, shown in the menu's footer
   const folderChip = document.createElement("button"); folderChip.type = "button"; folderChip.className = "rt-chip rt-barfolder"; folderChip.hidden = true;
-  if (bar) { bar.prepend(plus); bar.append(menu); const send = bar.querySelector("#send-btn"); bar.insertBefore(hint, send || null); }
+  if (bar) {
+    bar.prepend(plus);
+    bar.append(menu);
+    // The flexible hint must sit before Stop and Send so they stay next to each other.
+    const actionsStart = bar.querySelector("#stop-btn") || bar.querySelector("#send-btn");
+    bar.insertBefore(hint, actionsStart);
+  }
   const mode = bar && bar.querySelector(".rt-mode"); if (mode) mode.after(folderChip);
   const swBox = menu.querySelector(".rt-plusmenu__sw");
   function gather() {                                   // the scripts add their controls next to the box, at their own pace

@@ -1399,6 +1399,14 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
   .rt-m__plus.rt-plus--auto::after { content: ""; position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--st-warn); box-shadow: 0 0 0 2px var(--st-surface); }
   #composer .st-composer__bar > .rt-ctx:not([hidden]) { display: inline-flex !important; grid-area: ctx; justify-self: end; padding: 4px 2px; }
   #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) { width: 40px; height: 40px; }
+  #composer.st-composer:has(> .st-composer__bar > #stop-btn:not([hidden])) {
+    grid-template-columns: 34px minmax(0, 1fr) auto 40px 40px;
+    grid-template-areas: "att att att att att" "input input input input input" "plus . ctx stop send";
+  }
+  #composer .st-composer__bar > #stop-btn:not([hidden]) { grid-area: stop; position: relative; }
+  #composer .st-composer__bar > #stop-btn > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
 }
 
 /* ---- Themes (richtext-themes.js): <html data-look="..."> overrides Strata's own tokens.
