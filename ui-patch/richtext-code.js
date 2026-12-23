@@ -88,6 +88,7 @@
   if (chatList && chatList.parentNode) chatList.parentNode.insertBefore(railList, chatList.nextSibling);
   const todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
+  let failedRequest = false;
   let used = null, contextBudget = null;
   let pmode = "ask", changes = [], lastDone = 0;
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
@@ -185,6 +186,7 @@
   function loadSession(id) {
     if (runDialog.open) runDialog.close();
     sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
+    failedRequest = false;
     used = contextBudget = null;
     markRail();                                    // the rail marks this session under its project
     poll();
@@ -281,14 +283,20 @@
         ${e.status === "done" ? `<button type="button" class="rt-code__btn" data-review-apply="${E(e.id)}">Ask Qwen to address this review</button>` : ""}`;
       el.querySelector(".rt-review__body").innerHTML = e.text ? md(e.text) : "";
       el.dataset.reviewText = e.text || "";
+    } else if (e.kind === "error") {
+      el.className = "rt-c rt-c--error";
+      el.innerHTML = `<strong>Request failed</strong><div>${E(e.text)}</div>${e.restore_request ?
+        `<button type="button" class="rt-code__btn rt-restore-prompt" data-code-restore="${E(e.restore_request)}">Restore prompt</button>` : ""}`;
     } else {
-      el.className = "rt-c rt-c--" + (e.kind === "error" ? "error" : "note");
+      el.className = "rt-c rt-c--note";
       el.textContent = e.text;
     }
     if (fresh) el.scrollIntoView({block: "end"});
   }
   function drawEntries(entries) {
     for (const entry of entries) {
+      if (entry.kind === "user" && !entry.queued) failedRequest = false;
+      else if (entry.kind === "error") failedRequest = true;
       try {
         draw(entry);
       } catch (error) {
@@ -496,7 +504,7 @@
     try {
       const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
       if (d.id !== sid) return;
-      if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; }
+      if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; failedRequest = false; }
       drawEntries(d.entries);
       rev = d.rev;
       drawTodos(d.todos);
@@ -545,17 +553,20 @@
   }
 
   async function send() {
-    const text = box.value.trim();
+    const draft = box.value, text = draft.trim();
     const att = typeof attachments !== "undefined" && Array.isArray(attachments) ? attachments : [];     // what is attached in the message box
     const images = att.filter((a) => a.kind !== "file" && typeof a.url === "string" && a.url.startsWith("data:image/")).map((a) => a.url);
     const files = att.filter((a) => a.kind === "file").map((a) => ({name: a.name, text: a.text}));
     if (!text && !images.length && !files.length) return;
     if (!project) return pick();
     if (!sid) await newSession();
+    const session = sid;
+    failedRequest = false;
     try {
-      const r = await api("/agent/send", {session: sid, message: text, images, files});
+      const r = await api("/agent/send", {session, message: text, images, files});
       if (r.queued) say("info", "Message queued", "Qwen reads it before its next step.");
-      box.value = ""; box.dispatchEvent(new Event("input", {bubbles: true}));
+      if (sid !== session || mode !== "code") return;
+      if (box.value === draft) { box.value = ""; box.dispatchEvent(new Event("input", {bubbles: true})); }
       if (att.length) { try { attachments = []; if (typeof renderAttachments === "function") renderAttachments(); } catch (e) { /* the page's own list */ } }
       running = true; poll();
     } catch (e) { say("warn", "Could not send", e.message); }
@@ -578,6 +589,11 @@
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
+    else if (e.target.closest("[data-code-restore]") && mode === "code") {
+      const id = e.target.closest("[data-code-restore]").dataset.codeRestore;
+      const text = nodes.get(id)?.querySelector(".rt-c__bubble")?.textContent;
+      W.StrataRichLive?.restoreDraft?.(text);
+    }
     else if (e.target.closest("[data-code-undo]")) doUndo(e.target.closest("[data-code-undo]").dataset.codeUndo);
     else if (e.target.closest("[data-code-undoall]")) { if (confirm("Undo every file change Qwen made in this session?")) doUndo(null); }
     else if (e.target.closest("[data-code-expand]")) { const pre = e.target.closest(".rt-c__detail").querySelector(".rt-c__res"); pre.classList.toggle("rt-c__res--all"); }
@@ -890,7 +906,8 @@
   if (approveBar) new ResizeObserver(fit).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, addFileReference, gitLoad: () => gitLoad(), running: () => running, used: () => (mode === "code" && sid ? used : null),
+    project: () => project, addFileReference, gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
+    used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),
     state: () => (mode === "code" && sid ? {session: sid, mode: pmode, todos: lastTodos, changes, running, plan: lastPlan} : null),
     async openSession(root, id) {                     // from the sidebar's Tasks panel

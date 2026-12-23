@@ -1,0 +1,105 @@
+// Run with Node. The model and browser are simulated, with a controllable clock.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const asset = (name) => fs.readFileSync(path.join(__dirname, "../../../ui-patch", name), "utf8");
+
+async function capsule() {
+  const timers = [], pill = {dataset: {}}, notice = {hidden: true, textContent: ""};
+  const label = {textContent: "Reading prompt", closest: () => pill, after(element) { assert.equal(element, notice); }};
+  let live, now = 0, failed = false;
+  const W = {
+    document: {hidden: false, createElement: () => notice, getElementById: () => null,
+      querySelector: () => ({querySelector: (selector) => selector === "#pill-text" ? label : null})},
+    Date: {now: () => now}, AbortSignal,
+    setTimeout: (callback) => timers.push(callback),
+    async fetch(url) { return {ok: true, json: async () => url === "/health" ? {loaded: true} : {live}}; },
+    StrataCode: {mode: () => "code", requestFailed: () => failed},
+  };
+  notice.setAttribute = () => {};
+  W.window = W;
+  vm.runInNewContext(asset("richtext-header.js"), W);
+  async function sample(seconds, value, expected = "") {
+    now = seconds * 1000;
+    live = value;
+    await timers.shift()();
+    assert.equal(notice.hidden ? "" : notice.textContent, expected);
+    assert.equal(!!label.hidden, !!expected);
+  }
+  await sample(1, {state: "reading", prompt_read: 100, elapsed_s: 1});
+  await sample(41, {state: "reading", prompt_read: 200, elapsed_s: 41});
+  await sample(70, {state: "reading", prompt_read: 400, elapsed_s: 70});
+  await sample(114, {state: "reading", prompt_read: 400, elapsed_s: 114});
+  await sample(115, {state: "reading", prompt_read: 400, elapsed_s: 115}, "No progress reported");
+  await sample(116, {state: "reading", prompt_read: 500, elapsed_s: 116});
+  await sample(117, {state: "reading", prompt_read: 500, elapsed_s: 1});
+  await sample(120, {state: "reading", generated: 0, elapsed_s: 4});
+  await sample(162, {state: "reading", generated: 0, elapsed_s: 46}, "No progress reported");
+  failed = true;
+  await sample(163, {state: "reading", generated: 0, elapsed_s: 47}, "Request failed");
+  await sample(164, {state: "generating", generated: 25, elapsed_s: 2});
+  await sample(165, {state: "idle", phase: "prefill", queued: 0}, "Request failed");
+  failed = false;
+  await sample(166, {state: "idle", phase: "prefill", queued: 0});
+  await sample(167, {state: "error", phase: "prefill"}, "Request failed");
+}
+
+function chatRestore() {
+  const code = asset("richtext-live.js");
+  let sent = 0, touched = 0;
+  const draft = {value: "My original draft", focus() {}, setSelectionRange() {}, dispatchEvent: () => touched++,
+    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); }};
+  const user = {role: "user", text: "Read the reorder floor.", files: [], images: []};
+  const failed = {role: "assistant", error: "HTTP 503", text: ""};
+  const messages = [user, failed];
+  const document = {querySelector: () => draft, createElement: () => ({dataset: {}, addEventListener(_, click) { this.click = click; }})};
+  const source = code.slice(code.indexOf("  function requestError("), code.indexOf("  if (typeof updateAssistant"));
+  const bind = new Function("W", "messages", "document", "Event", "fetch", source + "\nreturn {restoreChatButton, chatRequestFailed};");
+  const ui = bind({}, messages, document, Event, () => sent++);
+  const bubble = {button: null, querySelector: () => null, append(b) { this.button = b; }};
+  assert.equal(ui.chatRequestFailed(), true);
+  ui.restoreChatButton(bubble, failed, false);
+  assert.equal(bubble.button.textContent, "Restore prompt");
+  bubble.button.click();
+  bubble.button.click();
+  assert.equal(draft.value, "My original draft\n\nRead the reorder floor.");
+  assert.equal(touched, 1);
+  assert.equal(sent, 0);
+  bubble.button = null;
+  for (const fields of [{tools: [{}]}, {reasoning: "some output"}, {text: "some output"}, {rtLetGo: true}]) {
+    const later = {...failed, ...fields};
+    messages[1] = later;
+    ui.restoreChatButton(bubble, later, false);
+    assert.equal(bubble.button, null);
+  }
+  messages[1] = failed;
+  user.files = [{name: "policy.txt"}];
+  ui.restoreChatButton(bubble, failed, false);
+  assert.equal(bubble.button, null);
+}
+
+function codeRestore() {
+  const code = asset("richtext-code.js");
+  const draw = code.slice(code.indexOf("  function draw(e)"), code.indexOf("  function drawEntries("));
+  const action = code.slice(code.indexOf('    else if (e.target.closest("[data-code-restore]")'),
+    code.indexOf('    else if (e.target.closest("[data-code-undo]")'));
+  const nodes = new Map(), restored = [];
+  const document = {createElement: () => ({firstChild: {}, scrollIntoView() {},
+    querySelector(selector) { return selector === ".rt-c__bubble" ? this.firstChild : null; }})};
+  const fixture = new Function("mode", "nodes", "document", "log", "E", "W", draw +
+    "\nreturn {draw, click(e) { if (false) {}\n" + action + "\n}};");
+  const panel = fixture("code", nodes, document, {append() {}}, (x) => String(x).replaceAll("<", "&lt;"),
+    {StrataRichLive: {restoreDraft: (text) => restored.push(text)}});
+  panel.draw({kind: "user", id: "original", text: "Check the reorder floor."});
+  panel.draw({kind: "error", id: "early", text: "<model unavailable>", restore_request: "original"});
+  panel.draw({kind: "error", id: "late", text: "Tool failed"});
+  assert.match(nodes.get("early").innerHTML, /Request failed[\s\S]*&lt;model unavailable>[\s\S]*Restore prompt/);
+  assert.doesNotMatch(nodes.get("late").innerHTML, /Restore prompt/);
+  assert.deepEqual(restored, []);
+  panel.click({target: {closest: () => ({dataset: {codeRestore: "original"}})}});
+  assert.deepEqual(restored, ["Check the reorder floor."]);
+}
+
+capsule().then(() => { chatRestore(); codeRestore(); console.log("Request status and prompt restore checks passed."); })
+  .catch((error) => { console.error(error); process.exitCode = 1; });

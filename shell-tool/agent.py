@@ -339,7 +339,7 @@ def handle(method, path, q, body):
                 return 200, {"ok": True, "queued": True}
             code_lane.lane.focus(s.id)
             s.running, s.stop = True, False
-        threading.Thread(target=run, args=(s, text, pics), daemon=True).start()
+        threading.Thread(target=run, args=(s, text, pics), kwargs={"restore_plain_prompt": not pics and not docs}, daemon=True).start()
         return 200, {"ok": True}
     if path == "/agent/mode" and method == "POST":
         s = get_session(str(body.get("session") or ""))
@@ -1248,6 +1248,10 @@ def prepare_code_request(s, model, ctx, stable_prefix, *, preview=False):
     return body, {**budget, "preview": preview, "engine_input": None}
 
 
+class ModelReplyError(RuntimeError):
+    pass
+
+
 def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=None):
     """One model turn, streamed into `entry`. Returns (text, tool_calls, finish)."""
     body, budget = prepared or prepare_code_request(s, model, None, stable_prefix)
@@ -1276,6 +1280,10 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
                     d = json.loads(line[5:])
                 except ValueError:
                     continue
+                error = d.get("error")
+                if error:
+                    detail = error.get("message") if isinstance(error, dict) else error
+                    raise ModelReplyError(str(detail or "The model returned an error.")[:300])
                 tokens = (d.get("usage") or {}).get("prompt_tokens")
                 if type(tokens) is int and tokens > 0:
                     engine_input = tokens
@@ -1305,11 +1313,11 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
             except Exception:      # noqa: BLE001
                 pass
             s.response = None
+            s.upd(entry, text=text, reasoning=reasoning, tool_calls_started=bool(calls))
             s.context_budget = {**budget, "engine_input": engine_input}
             if getattr(s, "mrid", ""):
                 usage.event(s.mrid, "context", "prompt", estimated_input=budget["input"], engine_input=engine_input,
                             reply_reserve=budget["reply_reserve"], window=budget["window"], window_reported=budget["window_reported"])
-    s.upd(entry, text=text, reasoning=reasoning)
     return text, [calls[k] for k in sorted(calls)], finish
 
 
@@ -1427,8 +1435,9 @@ def compact(s, model, ctx):
     return {"strategy": strategy, "summary_input": summary_input}
 
 
-def run(s, user_text, pics=None):
+def run(s, user_text, pics=None, *, restore_plain_prompt=False):
     telemetry_start = len(s.entries)
+    user = None
     stable_prefix = stable_prefix_enabled()
     rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled()) if not s.kind else ""
     after_tools = None
@@ -1532,6 +1541,11 @@ def run(s, user_text, pics=None):
                 except urllib.error.HTTPError as e:
                     s.upd(entry, status="done")
                     s.add(kind="error", text=f"Strata answered HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+                    break
+                except ModelReplyError as e:
+                    s.upd(entry, status="done")
+                    if not s.stop:
+                        s.add(kind="error", text=f"Strata reported an error: {e}")
                     break
                 except OSError as e:
                     s.upd(entry, status="done")
@@ -1732,6 +1746,14 @@ def run(s, user_text, pics=None):
                 usage.end(rid, outcome, steps=sum(e.get("kind") == "tool" for e in entries), **telemetry_details)
             s.mrid = ""
         with lock:
+            entries = s.entries[telemetry_start:]
+            if restore_plain_prompt and user and not s.stop:
+                error = next((e for e in reversed(entries) if e.get("kind") == "error"), None)
+                started = any(e.get("kind") in ("tool", "agent", "handoff") or
+                              (e.get("kind") == "assistant" and (e.get("text") or e.get("reasoning") or e.get("tool_calls_started")))
+                              for e in entries)
+                if error and not started and sum(e.get("kind") == "user" for e in entries) == 1:
+                    s.upd(error, restore_request=user["id"])
             again = bool(s.inbox) and not s.stop       # sent just as it finished: go on with it
             s.running = again
             s.phase = "" if not again else s.phase

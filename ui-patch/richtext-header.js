@@ -14,20 +14,27 @@
   const pillText = header.querySelector("#pill-text");
   if (pillText) {
     const pill = pillText.closest(".st-pill");
+    const notice = document.createElement("span");
+    notice.hidden = true;
+    notice.setAttribute("role", "status");
+    pillText.after(notice);
     const connecting = (text) => /^connecting(?:[.…]*)$/i.test(text.trim());
     const quantity = (value) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : "";
-    let owned = null, misses = 0, lastHealth = 0, loaded = null;
+    const NO_PROGRESS_MS = 45000;
+    let owned = null, misses = 0, lastHealth = 0, loaded = null, observation = null;
 
     function capsule(live) {
       const state = String(live.state || "").toLowerCase(), phase = String(live.phase || "").toLowerCase();
-      if (["reading", "prefill"].includes(state) || phase === "prefill" || phase === "reading") {
-        const read = quantity(live.prompt_read), total = quantity(live.prompt_total);
-        return ["reading", "Reading prompt" + (read && total ? ` · ${read}/${total}` : "")];
-      }
+      if (state === "error" || state === "failed") return ["failed", "Request failed"];
+      if (state === "idle" && live.queued <= 0) return [loaded === false ? "offline" : "idle", loaded === false ? "No model loaded" : "Idle"];
       if (state === "generating") {
         const rate = Number.isFinite(live.tok_s) && live.tok_s > 0 ? `${live.tok_s.toFixed(1)} tok/s` : "";
         const count = quantity(live.generated);
         return ["generating", "Generating" + (rate ? ` · ${rate}` : count ? ` · ${count} tokens` : "")];
+      }
+      if (["reading", "prefill"].includes(state) || (["working", "busy", "running"].includes(state) && /^(prefill|reading(?: the prompt)?)$/.test(phase))) {
+        const read = quantity(live.prompt_read), total = quantity(live.prompt_total);
+        return ["reading", "Reading prompt" + (read && total ? ` · ${read}/${total}` : "")];
       }
       if (live.queued > 0 || state === "queued") return ["queued", "Waiting for model"];
       if (state === "idle") return [loaded === false ? "offline" : "idle", loaded === false ? "No model loaded" : "Idle"];
@@ -38,6 +45,35 @@
       return !document.hidden && (connecting(pillText.textContent) || owned === pillText.textContent);
     }
 
+    function noProgress(state, live) {
+      if (state !== "reading" && state !== "generating") { observation = null; return false; }
+      const now = Date.now(), elapsed = live.elapsed_s;
+      const counter = state === "reading" ? live.prompt_read : live.generated;
+      const tokenCount = Number.isFinite(counter) ? counter : null;
+      const elapsedReset = Number.isFinite(elapsed) && Number.isFinite(observation?.elapsed) && elapsed < observation.elapsed;
+      if (observation?.state !== state || elapsedReset || (tokenCount !== null && tokenCount !== observation.counter)) {
+        observation = {state, elapsed, counter: tokenCount, since: now};
+      } else if (Number.isFinite(elapsed)) {
+        observation.elapsed = elapsed;
+      }
+      return now - observation.since >= NO_PROGRESS_MS;
+    }
+
+    function showNotice(kind = "", text = "", detail = "") {
+      if (pill) {
+        if (kind) pill.dataset.alterNotice = kind;
+        else delete pill.dataset.alterNotice;
+      }
+      pillText.hidden = !!kind;
+      notice.hidden = !kind;
+      if (notice.textContent !== text) notice.textContent = text;
+      notice.title = detail;
+    }
+
+    function requestFailed() {
+      return W.StrataCode?.mode() === "code" ? W.StrataCode.requestFailed?.() : W.StrataRichLive?.requestFailed?.();
+    }
+
     function paint(state, text) {
       if (!shouldRead()) return;
       if (pill) pill.dataset.state = state;
@@ -46,8 +82,8 @@
     }
 
     async function readState() {
-      let delay = 1200;
-      if (shouldRead()) {
+      let delay = 2000;
+      if (!document.hidden) {
         try {
           const response = await fetch("/metrics", {cache: "no-store", signal: AbortSignal.timeout(2500)});
           if (!response.ok) throw new Error(String(response.status));
@@ -65,16 +101,24 @@
             } catch (err) { loaded = null; }
           }
           const [state, text] = capsule(live);
+          const quiet = noProgress(state, live);
           paint(state, text);
-          if (state === "generating" || state === "reading") delay = 600;
+          if (state === "failed" || (requestFailed() && (quiet || state === "idle" || state === "offline"))) {
+            showNotice("failed", "Request failed", "See the request’s error in Chat or Code.");
+          } else if (quiet) {
+            showNotice("quiet", "No progress reported", "No token progress has been reported for 45 seconds. Check Monitor or stop the request if it is stuck.");
+          } else showNotice();
+          if (shouldRead() && (state === "generating" || state === "reading")) delay = 600;
+          if (!shouldRead()) owned = null;
         } catch (err) {
-          if (++misses >= 2) paint("offline", "Model status unavailable");
+          observation = null;
+          if (++misses >= 2) {
+            if (requestFailed()) showNotice("failed", "Request failed", "See the request’s error in Chat or Code.");
+            else showNotice("quiet", "Model status unavailable", "Alter cannot read the model status right now.");
+          }
           delay = 2200;
         }
-      } else if (!document.hidden) {
-        owned = null;
-        misses = 0;
-      }
+      } else observation = null;
       setTimeout(readState, delay);
     }
     setTimeout(readState, 1600);

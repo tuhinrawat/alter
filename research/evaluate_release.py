@@ -22,7 +22,7 @@ SUITE = "alter-release-v1"
 FIXTURE_SCOPE = {
     "metrics": "Code", "coding": "Code", "project_search": "Project search", "project_file_search": "Files panel", "pc_file_search": "PC file search",
     "project_commands": "Code", "managed_jobs": "Code", "staged_verification": "Code", "terminal_results": "Code", "tool_observations": "Code", "prompt_prefix": "Code", "context_budget": "Code",
-    "browser_sources": "Browser", "long_session_benchmark": "Code", "code_scheduling": "Code", "session_recovery": "Code", "browser": "Browser",
+    "browser_sources": "Browser", "long_session_benchmark": "Code", "code_scheduling": "Code", "session_recovery": "Code", "request_recovery": "Code", "browser": "Browser",
     "windows_apps": "Windows apps", "research_checks": "Research", "research_sources": "Research",
     "design_preview": "Design", "frontier_handoff": "Frontier", "deployment": "Deployment", "release_evaluation": "Release harness",
 }

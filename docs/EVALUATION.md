@@ -224,6 +224,23 @@ Search skips hidden paths, links, and common dependency and build folders. The r
 2. On the `west/policy.json` result, click **Add to Code prompt**. The original draft should remain, with `Project file "west/policy.json", line 3.` appended. The message box should have focus and the draft should be ready to edit or send.
 3. Click the same action again and confirm there is one reference to West. Add the North result and confirm its path and line 2 appear separately. Under **File names**, adding a result should include its path without a line number.
 
+## Verify failed request recovery on Windows
+
+Deploy the updated UI and terminal host and check for **Update verified**. Leave Switcher open.
+
+1. With the normal model loaded, open a fresh Chat and send `Reply exactly OK`. The request should finish and the header should settle at **Idle**.
+2. Open a disposable project in Code and keep the Alter tab open. With the session idle, click **Stop server** in Switcher. Return to the open Code tab and send `Explain the reorder floor.` The terminal host can receive the Code request while the model server is stopped. The response should show **Request failed** and **Restore prompt**.
+3. Type `Keep this draft.` without sending it. Click **Restore prompt**. Confirm the existing text stays and the failed prompt appears below it. The restored prompt is editable. Use **Start last used** in Switcher to reload your model before sending again.
+4. Run the scripted checks below to reproduce a slow request with advancing tokens, a request with 45 seconds of unchanged progress, a confirmed failure, and recovery. These checks use simulated responses, so you can exercise the status transitions without waiting for a real stall.
+
+```powershell
+Set-Location F:\alter
+python -I -B .\research\evaluate_local.py --only request_recovery
+node .\shell-tool\desktop\tests\request_status.cjs
+```
+
+The JavaScript check uses Node. The packaged Alter UI does not need Node to use these features. In a live session, **No progress reported** describes the progress metrics Alter received. It can appear during a long prefill when the server does not publish token counters.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

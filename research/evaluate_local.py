@@ -38,6 +38,7 @@ FIXTURES = {
     "long_session_benchmark": ("test_long_session_benchmark.py", ()),
     "code_scheduling": ("test_code_scheduling.py", ()),
     "session_recovery": ("test_session_store.py", ()),
+    "request_recovery": ("test_request_recovery.py", ()),
     "research_checks": ("test_askcheck.py", ("Claims",)),
     "research_sources": ("test_gather.py", ("Gather.test_the_facts_come_back_in_a_table_and_as_proof",
                                            "Gather.test_a_value_that_is_not_on_the_page_never_counts",

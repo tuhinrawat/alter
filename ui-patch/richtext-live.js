@@ -133,6 +133,40 @@
     }
     for (; i < old.length; i++) old[i].remove();
   }
+  function requestError(m) {
+    return m?.role === "assistant" && !!m.error && !m.rtLetGo &&
+      !/^(?:AbortError|(?:stopped|cancelled|canceled) by (?:you|the user))\b/i.test(String(m.error));
+  }
+  function chatRequestFailed() {
+    return typeof messages !== "undefined" && (typeof busy === "undefined" || !busy) && requestError(messages.at(-1));
+  }
+  function restoreDraft(text) {
+    const input = document.querySelector("#composer textarea");
+    if (!input || typeof text !== "string" || !text.trim()) return;
+    const draft = input.value;
+    if (draft !== text && !draft.endsWith("\n\n" + text)) {
+      input.setRangeText((draft ? "\n\n" : "") + text, draft.length, draft.length, "end");
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+    }
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+  function restoreChatButton(bubble, message, streaming) {
+    bubble.querySelector("[data-rt-restore-chat]")?.remove();
+    if (streaming || !requestError(message) || message.text || message.reasoning || message.tools?.length ||
+        message.tool_calls?.length || typeof messages === "undefined") return;
+    const index = messages.indexOf(message), user = messages[index - 1];
+    if (user?.role !== "user" || typeof user.text !== "string" || !user.text.trim() || user.images?.length || user.files?.length || user.attachments?.length) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rt-f__btn rt-restore-prompt";
+    button.dataset.rtRestoreChat = "";
+    button.textContent = "Restore prompt";
+    button.addEventListener("click", () => {
+      if (W.StrataCode?.mode() !== "code" && messages.indexOf(message) >= 0) restoreDraft(user.text);
+    });
+    bubble.append(button);
+  }
   if (typeof updateAssistant === "function") {
     const orig = updateAssistant;
     W.updateAssistant = function (el, m, streaming) {
@@ -143,6 +177,7 @@
       finally {
         if (bubble) delete bubble.innerHTML;
         if (!plain) { try { enhance(el, bubble, m, streaming); } catch (e) { console.warn("richtext:", e); } }
+        if (bubble) restoreChatButton(bubble, m, streaming);
       }
     };
   }
@@ -438,6 +473,6 @@
   new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
     .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  W.StrataRichLive = {morph, enhance, richHtml, mermaidSvg, NOTE};
+  W.StrataRichLive = {morph, enhance, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
   redrawAll();
 })(window);
