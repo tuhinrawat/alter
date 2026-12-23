@@ -4,6 +4,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
+import threading
 from urllib.parse import urlsplit
 
 import model_backend
@@ -25,19 +26,38 @@ CSP = ("frame-ancestors 'none'; frame-src http://127.0.0.1:* http://localhost:*;
        "base-uri 'self'; object-src 'none'")
 
 BOOTSTRAP = Path(__file__).with_name("workspace.js")
+REPAIR = threading.Lock()
 
 
-def installed_web():
-    # Import the same locator Turbo uses to update the app on this PC.
-    from apply_ui_patch import JS_TAG, web_dirs
+def installed_web(repair=False):
+    from apply_ui_patch import apply, has_workspace, web_dirs
     dirs = sorted(web_dirs(), key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.parent.name)),
                   reverse=True)
-    for folder in dirs:
-        try:
-            if JS_TAG in (folder / "index.html").read_text(encoding="utf-8") and (folder / "richtext-code.js").is_file():
-                return folder
-        except OSError:
-            continue
+
+    def patched():
+        for folder in dirs:
+            try:
+                if has_workspace(folder, (folder / "index.html").read_text(encoding="utf-8")):
+                    return folder
+            except OSError:
+                continue
+        return None
+
+    folder = patched()
+    if folder or not repair:
+        return folder
+    # An engine update may install a stock page. Use the normal patcher once on entry,
+    # never while serving individual static files.
+    with REPAIR:
+        folder = patched()
+        if folder:
+            return folder
+        for candidate in dirs:
+            try:
+                if not apply(candidate).startswith("SKIPPED"):
+                    return candidate
+            except OSError:
+                continue
     return None
 
 
@@ -81,7 +101,7 @@ def serve(handler, active):
 
 
 def asset(handler, path):
-    folder = installed_web()
+    folder = installed_web(repair=path == "/")
     if not folder:
         return handler._send(503, {"error": "The patched Strata page was not found. Run ui-patch/apply_ui_patch.py."})
     if path == "/":

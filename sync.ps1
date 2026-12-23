@@ -55,7 +55,7 @@ function Stop-AlterProcess {
 }
 
 function Assert-ServedAddons {
-    param([string]$Page)
+    param([string]$Page, [string]$AssetBase)
     foreach ($name in 'richtext-code.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js') {
         $tag = '<script\b[^>]*\bsrc=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
         $count = [regex]::Matches($Page, $tag, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
@@ -63,7 +63,7 @@ function Assert-ServedAddons {
         $source = Join-Path $STRATA "ui-patch\$name"
         $download = [IO.Path]::GetTempFileName()
         try {
-            Invoke-WebRequest "$pageBase/web/$name" -Headers @{'Cache-Control' = 'no-cache'} -UseBasicParsing -OutFile $download -TimeoutSec 8
+            Invoke-WebRequest "$AssetBase/web/$name" -Headers @{'Cache-Control' = 'no-cache'} -UseBasicParsing -OutFile $download -TimeoutSec 8
             if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $download).Hash) {
                 throw "Strata served an old or different $name. Reapply the page patch for the active Strata installation."
             }
@@ -128,11 +128,20 @@ if (-not $hostProcess.CommandLine -or $hostProcess.CommandLine -notmatch $expect
 }
 
 Write-Host '== verify ==' -ForegroundColor Cyan
+$workspaceBase = "$switcherBase/alter"
+try {
+    $workspace = (Invoke-WebRequest "$workspaceBase/" -UseBasicParsing -TimeoutSec 12).Content
+} catch {
+    throw 'The Alter workspace did not load through Switcher. Run sync.ps1 -Full to reload the workspace server.'
+}
+Assert-ServedAddons $workspace $workspaceBase
+'Switcher is serving the updated Alter workspace.'
+
 "Terminal host PID: $newHostPid (previous: $oldHostPid)"
 "Full Code context meter: $($health.code_context_budget -eq $true)"
 $page = try { (Invoke-WebRequest "$pageBase/" -UseBasicParsing -TimeoutSec 8).Content } catch { $null }
 if ($null -ne $page) {
-    Assert-ServedAddons $page
+    Assert-ServedAddons $page $pageBase
     'Strata is serving the updated Code, context, Analytics, and chapter export files.'
 } else {
     'Strata page is down. Start the model, then refresh Alter.'
