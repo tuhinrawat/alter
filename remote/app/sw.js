@@ -1,13 +1,19 @@
 // Alter Remote service worker: no caching of Strata itself (always the live page), an offline page when the PC cannot be
 // reached, and notifications (Alter Remote R4: an approval waiting, a task finished or failed).
 const OFFLINE = "/_app/offline.html";
+const OFFLINE_FONT = "/_app/font-sans.woff2";
+const CACHE_NAME = "alter-remote-v3";
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open("alter-remote-v2").then((c) => c.addAll([OFFLINE, "/_app/icon-192.png", "/_app/font-sans.woff2"])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll([OFFLINE, "/_app/icon-192.png", OFFLINE_FONT])).then(() => self.skipWaiting()));
 });
-self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== "alter-remote-v2")
+self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE_NAME)
   .map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (e) => {
-  if (e.request.mode !== "navigate") return;                       // everything else goes straight to the network
+  if (e.request.url === new URL(OFFLINE_FONT, self.location.origin).href) {
+    e.respondWith(caches.match(e.request, {cacheName: CACHE_NAME}).then((font) => font || fetch(e.request)));
+    return;
+  }
+  if (e.request.mode !== "navigate") return;
   e.respondWith(fetch(e.request).catch(() => caches.match(OFFLINE)));
 });
 self.addEventListener("push", (e) => {

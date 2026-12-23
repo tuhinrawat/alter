@@ -8,7 +8,8 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHELL = os.path.dirname(os.path.dirname(HERE))
@@ -175,6 +176,38 @@ class Problems(Base):
         self.engine((30000, 100, 29900, 40000, 10, 100))
         M.end(rid, "checked")
         self.assertTrue(any("read again from the start: 40 s" in t for t in self.titles()))
+
+    def test_review_receives_aggregate_measurements_only(self):
+        rid = self.run_one(outcome="error", tools=[("private.tool", "error")])
+        self.run_one(outcome="error", tools=[("private.tool", "error")])
+        self.run_one(tools=[("private.tool", "done")])
+        response = {"suggestions": [{"kind": "instruction", "text": "Check each requirement.", "reason": "2 errors."},
+                                    {"kind": "apply", "text": "Run something.", "reason": "No."}]}
+        ask = Mock(return_value=json.dumps(response))
+        with patch.dict(sys.modules, frontier=SimpleNamespace(local_ask=ask)):
+            status, review = M.handle("POST", "/metrics/review", lambda k: "1", {"prompt": "private instructions"})
+        self.assertEqual(status, 200)
+        self.assertEqual(review["suggestions"], response["suggestions"][:1])
+        prompt = ask.call_args.args[0]
+        for private in (rid, "private.tool", "private instructions"):
+            self.assertNotIn(private, prompt)
+        self.assertIn('"error_requests": 2', prompt)
+        self.assertIn('"tool failures": 2', prompt)
+        issues = M.summary(1)["problems"]
+        self.assertIn(rid, {r["rid"] for p in issues for r in p["examples"]})
+        self.assertTrue(all(r["at"] and "steps" not in r for p in issues for r in p["examples"]))
+
+    def test_review_empty_unavailable_and_malformed(self):
+        ask = Mock()
+        with patch.dict(sys.modules, frontier=SimpleNamespace(local_ask=ask)):
+            self.assertEqual(M.handle("POST", "/metrics/review", lambda k: "1", {})[0], 400)
+            ask.assert_not_called()
+            self.run_one()
+            for reply, status in (("", 503), ("Try changing the settings.", 502),
+                                  ('{"suggestions":[]}', 200)):
+                with self.subTest(reply=reply):
+                    ask.return_value = reply
+                    self.assertEqual(M.handle("POST", "/metrics/review", lambda k: "1", {})[0], status)
 
     def test_summary_and_the_page(self):
         rid = self.run_one(tools=[("run_command", "done")], cards=[("allow", 2), ("deny", 1)], checks=[["requirement"]])

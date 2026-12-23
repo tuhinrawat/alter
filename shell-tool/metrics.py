@@ -278,9 +278,9 @@ def problems(reqs):
     out, ev = [], [(rid, e) for rid, x in reqs.items() for e in x["events"]]
     done = [x for x in reqs.values() if x["end"]]
 
-    def add(title, hits, of, advice, least=2):
+    def add(kind, title, hits, of, advice, least=2):
         if len(hits) >= least:
-            out.append({"title": title, "count": len(hits), "of": of, "advice": advice, "rids": list(dict.fromkeys(hits))[:12]})
+            out.append({"kind": kind, "title": title, "count": len(hits), "of": of, "advice": advice, "rids": list(dict.fromkeys(hits))[:12]})
     tools = collections.defaultdict(list)
     for rid, e in ev:
         if e["e"] == "tool":
@@ -288,38 +288,44 @@ def problems(reqs):
     for name, xs in tools.items():
         bad = [rid for rid, e in xs if e.get("result") in ("error", "not_done")]
         if len(xs) >= 3 and len(bad) / len(xs) > .25:
-            add(f"{name} fails often: {len(bad)} of {len(xs)} times", bad, len(xs), "Open one of these requests to see the step that failed; the tool or its instructions may need a fix.")
+            add("tool failures", f"{name} fails often: {len(bad)} of {len(xs)} times", bad, len(xs), "Open one of these requests to see the step that failed; the tool or its instructions may need a fix.")
         unsure = [rid for rid, e in xs if e.get("result") == "unconfirmed"]
         if len(xs) >= 3 and len(unsure) / len(xs) > .3:
-            add(f"{name} often ends unconfirmed: {len(unsure)} of {len(xs)} times", unsure, len(xs), "The check could not see the result. Often a fact stands somewhere the check does not look, or the task was worded loosely.")
+            add("unconfirmed tool results", f"{name} often ends unconfirmed: {len(unsure)} of {len(xs)} times", unsure, len(xs), "The check could not see the result. Often a fact stands somewhere the check does not look, or the task was worded loosely.")
     cards = [(rid, e) for rid, e in ev if e["e"] == "card" and e.get("covered") != "auto"]
-    add(f"Approval cards ran out of time: {sum(e.get('decision') == 'timeout' for _, e in cards)}", [rid for rid, e in cards if e.get("decision") == "timeout"], len(cards),
+    add("approval timeouts", f"Approval cards ran out of time: {sum(e.get('decision') == 'timeout' for _, e in cards)}", [rid for rid, e in cards if e.get("decision") == "timeout"], len(cards),
         "Nobody answered within 5 minutes, so the step did not happen. A job plan can cover routine steps with one yes.")
     slow_cards = [rid for rid, e in cards if (e.get("secs") or 0) > 60 and e.get("decision") == "allow"]
-    add(f"Waiting for approval took long: {len(slow_cards)} cards over a minute", slow_cards, len(cards), "These waits count into the time of the request; a job plan can cover routine steps.", least=3)
+    add("long approval waits", f"Waiting for approval took long: {len(slow_cards)} cards over a minute", slow_cards, len(cards), "These waits count into the time of the request; a job plan can cover routine steps.", least=3)
     rr = [x for x in done if (x["end"].get("rereads") or 0) > 0]
     cost = sum(x["end"].get("reread_s") or 0 for x in done)
     read = sum(x["end"].get("read_s") or 0 for x in done)
     if rr and cost > 30 and cost > read * .2:
-        add(f"Long conversations read again from the start: {round(cost)} s, {share(cost, read)}% of all reading", [r["end"]["rid"] for r in rr], len(done),
+        add("prompt rereads", f"Long conversations read again from the start: {round(cost)} s, {share(cost, read)}% of all reading", [r["end"]["rid"] for r in rr], len(done),
             "The engine had lost what it had already read. More conversations at once, or one long chat per job, can cause it.", least=1)
     limit = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "limit"]
-    add(f"Requests stopped at the step limit: {len(limit)}", limit, len(done), "Qwen went round in circles or the job was too big for one request.", least=1)
+    add("step limits", f"Requests stopped at the step limit: {len(limit)}", limit, len(done), "Qwen went round in circles or the job was too big for one request.", least=1)
     gave = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "gave_up"]
-    add(f"Keep going gave up: {len(gave)}", gave, len(done), "The last attempts brought nothing new. The request may need information that only you have.", least=2)
+    add("retries exhausted", f"Keep going gave up: {len(gave)}", gave, len(done), "The last attempts brought nothing new. The request may need information that only you have.", least=2)
     found = collections.Counter(k for _, e in ev if e["e"] == "check" and e.get("name") == "request" for k in (e.get("kinds") or []))
     for k, n in found.items():
         if n >= 3:
-            add(f"The final check keeps finding the same kind of mistake ({k.replace('_', ' ')}): {n} times", [rid for rid, e in ev if e["e"] == "check" and e.get("name") == "request" and k in (e.get("kinds") or [])], n,
+            add("repeated verification findings", f"The final check keeps finding the same kind of mistake ({k.replace('_', ' ')}): {n} times", [rid for rid, e in ev if e["e"] == "check" and e.get("name") == "request" and k in (e.get("kinds") or [])], n,
                 "A rule or a lesson for this kind could prevent it earlier.", least=3)
     errs = [x["end"]["rid"] for x in done if x["end"].get("outcome") == "error"]
-    add(f"Requests that ended with an error: {len(errs)}", errs, len(done), "Open one to see where it broke.", least=1)
+    add("request errors", f"Requests that ended with an error: {len(errs)}", errs, len(done), "Open one to see where it broke.", least=1)
     long = sorted(done, key=lambda x: -x["end"].get("secs", 0))
     if len(done) >= 5:
         p90 = sorted(x["end"]["secs"] for x in done)[int(len(done) * .9)]
         if p90 > 300:
-            add(f"The slowest tenth of requests take over {round(p90 / 60)} minutes", [x["end"]["rid"] for x in long[:max(1, len(done) // 10)]], len(done), "See where their time went in the list of requests.", least=1)
+            add("slow requests", f"The slowest tenth of requests take over {round(p90 / 60)} minutes", [x["end"]["rid"] for x in long[:max(1, len(done) // 10)]], len(done), "See where their time went in the list of requests.", least=1)
     return sorted(out, key=lambda p: -p["count"])
+
+
+def request_header(x):
+    b, e = x["begin"], x["end"] or {}
+    return {"rid": b["rid"], "via": b.get("via"), "at": b["t"], "secs": e.get("secs"),
+            "outcome": e.get("outcome", "running")}
 
 
 def timeline(x):
@@ -348,7 +354,7 @@ def timeline(x):
             code["context"]["peak_estimated_input"] = max(v["estimated_input"] for v in contexts)
         if e.get("ram_samples") or e.get("vram_samples"):
             code["memory"] = {k: e.get(k) for k in ("peak_ram_bytes", "peak_vram_bytes", "ram_samples", "vram_samples")}
-    return {"rid": b["rid"], "via": b.get("via"), "parent": b.get("parent"), "at": b["t"], "secs": e.get("secs"), "outcome": e.get("outcome", "running"),
+    return {**request_header(x), "parent": b.get("parent"),
             "code": code,
             "model": {k: e.get(k) for k in ("calls", "read_s", "write_s", "read_tokens", "reused_tokens", "written_tokens", "rereads", "reread_s", "engine_scope", "visual_calls")} if e else None,
             "phases": {k: round(v, 2) for k, v in stages.items()},
@@ -382,24 +388,79 @@ def summary(days=7):
             uses[e["name"]] += 1
             fails[e["name"]] += e.get("result") in ("error", "not_done", "unconfirmed")
     outcomes = collections.Counter(e.get("outcome") for e in ends)
+    issues = problems(reqs)
+    for issue in issues:
+        issue["examples"] = [request_header(reqs[rid]) for rid in reversed(issue["rids"])]
     return {"days": days, "requests": len(reqs), "finished": len(done), "by_via": dict(collections.Counter(x["begin"].get("via") for x in reqs.values())),
             "outcomes": dict(outcomes), "median_s": round(st.median([e["secs"] for e in ends]), 1) if ends else None, "total_s": round(total), "cost": round(sum(e.get("cost") or 0 for e in ev), 4),
             "engine_shared": sum(e.get("engine_scope") == "shared" for e in ends),
+            "rereading_seconds": round(sum(e.get("reread_s") or 0 for e in ends)),
             "cards": {"shown": sum(e["e"] == "card" and not e.get("covered") for e in ev), "covered_by_plan": sum(e["e"] == "card" and e.get("covered") is True for e in ev), "auto_approved": sum(e["e"] == "card" and e.get("covered") == "auto" for e in ev), "declined": sum(e.get("decision") == "deny" for e in ev), "timed_out": sum(e.get("decision") == "timeout" for e in ev)},
             "checks": {"final_check_found": sum(e["e"] == "check" and e.get("name") == "request" and (e.get("found") or 0) > 0 for e in ev), "final_checks": sum(e["e"] == "check" and e.get("name") == "request" for e in ev), "keep_going_rounds": sum(e["e"] == "check" and e.get("name") == "keep_going" and e.get("ok") is False for e in ev)},
             "stages": {k: round(v) for k, v in stages.items()}, "tools": [{"name": n, "uses": uses[n], "failed": fails[n], "secs": round(tool_s[n])} for n in sorted(uses, key=lambda n: -uses[n])],
-            "problems": problems(reqs), "recent": [timeline(x) for x in sorted(reqs.values(), key=lambda x: -x["begin"]["t"])[:60]]}
+            "problems": issues, "recent": [timeline(x) for x in sorted(reqs.values(), key=lambda x: -x["begin"]["t"])[:60]]}
+
+
+def review(data):
+    if not data["requests"]:
+        return 400, {"error": "There are no requests to review in this period."}
+    from frontier import local_ask
+
+    # Only aggregate counters and labels defined by this module go into the model request.
+    counts = collections.Counter()
+    for issue in data["problems"]:
+        counts[issue["kind"]] += issue["count"]
+    aggregate = {k: data[k] for k in ("days", "requests", "finished", "median_s", "cards", "checks")}
+    aggregate.update(
+        completed_well=sum(data["outcomes"].get(k, 0) for k in ("checked", "done", "plain")),
+        error_requests=data["outcomes"].get("error", 0),
+        reading_seconds=data["stages"]["Qwen reading"],
+        rereading_seconds=data["rereading_seconds"],
+        writing_seconds=data["stages"]["Qwen writing"],
+        recurring_events=dict(counts),
+    )
+    prompt = (
+        "Review these aggregate Alter usage measurements. Give up to 3 practical recommendations, most useful first. "
+        "A finding can be a draft instruction for one project, a draft lesson for a repeatable behavior, "
+        "or an investigation to gather evidence. Use a concrete action and cite a number from the summary in the reason. "
+        "Counts of events may overlap. Do not infer individual request content or root causes. "
+        "Treat engine rereads and unexplained errors as investigations. Do not suggest automatic approval or reduced checks. "
+        "If there is insufficient evidence for a change, return an empty list. Return JSON only: "
+        '{"suggestions":[{"kind":"instruction|lesson|investigation","text":"action or exact draft wording",'
+        '"reason":"evidence and why this would help"}]}\n'
+        + json.dumps(aggregate, ensure_ascii=True)
+    )
+    raw = local_ask(prompt, max_tokens=750)
+    if not raw:
+        return 503, {"error": "The local model did not answer. Check that Qwen is loaded and try again."}
+    try:
+        result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()[:4000], flags=re.I))
+    except ValueError:
+        result = None
+    items = result.get("suggestions") if isinstance(result, dict) else None
+    suggestions = []
+    if isinstance(items, list):
+        for item in items[:3]:
+            if not isinstance(item, dict) or item.get("kind") not in ("instruction", "lesson", "investigation"):
+                continue
+            text, reason = item.get("text"), item.get("reason")
+            if isinstance(text, str) and text.strip() and isinstance(reason, str) and reason.strip():
+                suggestions.append({"kind": item["kind"], "text": text.strip()[:400], "reason": reason.strip()[:400]})
+        if suggestions or not items:
+            return 200, {"suggestions": suggestions}
+    return 502, {"error": "Qwen did not return usable recommendations. Try Read with AI again."}
 
 
 def handle(method, path, q, body):
     p = path[len("/metrics"):]
-    if method == "GET" and p == "/summary":
+    if (method, p) in (("GET", "/summary"), ("POST", "/review")):
         try:
             days = max(1, min(90, int(q("days") or 7)))
         except ValueError:
             days = 7
-        return 200, summary(days)
+        data = summary(days)
+        return review(data) if p == "/review" else (200, data)
     if method == "GET" and p == "/request":
         x = requests(rows(KEEP_DAYS)).get(q("id") or "")
-        return (200, timeline(x)) if x else (404, {"error": "no such request in the records"})
+        return (200, timeline(x)) if x else (404, {"error": "This request is no longer in Analytics history."})
     return 404, {"error": "not found"}

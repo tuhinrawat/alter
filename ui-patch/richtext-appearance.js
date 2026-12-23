@@ -5,11 +5,12 @@
 (function (W) {
   const KEY = "strata.look";
   const STACK = {
-    sans: ', system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+    sans: ', system-ui, -apple-system, "Segoe UI", "Segoe UI Symbol", "Cambria Math", "Segoe UI Emoji", Roboto, sans-serif',
     serif: ', "Iowan Old Style", Georgia, "Times New Roman", serif',
     mono: ', ui-monospace, "Cascadia Code", Consolas, monospace',
   };
   const ANSWER = [
+    ["inter", "Inter", "sans", "Clear and consistent with the interface"],
     ["source-serif-4", "Source Serif 4", "serif", "Warm and editorial; easy on long answers"],
     ["newsreader", "Newsreader", "serif", "Sharper, modern; the classic look Claude used"],
     ["lora", "Lora", "serif", "Softer, with gentle calligraphic curves"],
@@ -22,10 +23,11 @@
     ["outfit", "Outfit", "sans", "Strata's original font"],
   ];
   const CODE = [
+    ["inter", "Inter", "sans", "Matches the interface"],
     ["jetbrains-mono", "JetBrains Mono", "mono", "Tall letters, clear spacing"],
     ["fira-code", "Fira Code", "mono", "Developer look; optional ligatures"],
   ];
-  const DEF = {answer: "source-serif-4", ui: "plus-jakarta-sans", code: "jetbrains-mono", liga: false};
+  const DEF = {answer: "inter", ui: "inter", code: "inter", liga: false};
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const get = () => { try { return {...DEF, ...JSON.parse(localStorage.getItem(KEY) || "{}")}; } catch (e) { return {...DEF}; } };
   const put = (v) => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { /* storage blocked */ } };
@@ -37,9 +39,9 @@
     const ui = fam(UI, v.ui), code = fam(CODE, v.code);
     root.setProperty("--rt-sans", css(ui));
     root.setProperty("--rt-mono", css(code));
-    if (v.answer === "same") root.setProperty("--rt-answer", "var(--rt-sans)");
-    else { root.removeProperty("--rt-answer"); root.setProperty("--rt-serif", css(fam(ANSWER, v.answer))); }
+    root.setProperty("--rt-answer", v.answer === "same" ? "var(--rt-sans)" : css(fam(ANSWER, v.answer)));
     root.setProperty("--rt-liga", v.liga && v.code === "fira-code" ? "normal" : "none");
+    W.dispatchEvent(new Event("strata:look"));
   }
   apply();
 

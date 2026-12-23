@@ -8,11 +8,11 @@
   const KEY = "strata.look.theme";
   const THEMES = [
     ["default", "Strata", "The look you have now: light or dark, green accent", "#10b981", "#f9fafb", "#221e1f"],
-    ["hacker", "Hacker", "Near-black, phosphor green, everything monospace", "#2bd94a", "#050805", "#b8ffb8"],
+    ["hacker", "Hacker", "Near-black and phosphor green", "#2bd94a", "#050805", "#b8ffb8"],
     ["professional", "Professional", "Slate blues, sharp corners, corporate calm", "#2563eb", "#f4f6f8", "#1a2230"],
     ["sunburn", "Sunburn", "Warm cream paper, orange accent, soft corners", "#ea580c", "#fff8ef", "#3a2418"],
     ["reader", "Reader", "Paper-white, high contrast, minimal chrome", "#1a1a1a", "#ffffff", "#111111"],
-    ["magazine", "Magazine", "Editorial serif, warm ivory, book-like feel", "#8b5e34", "#faf6ee", "#2a2018"],
+    ["magazine", "Magazine", "Warm ivory and generous line spacing", "#8b5e34", "#faf6ee", "#2a2018"],
     ["catppuccin", "Catppuccin", "Soft pastel lavender-pink; the everything-matches one", "#cba6f7", "#1e1e2e", "#cdd6f4"],
     ["dracula", "Dracula", "Vampire purple and pink on deep charcoal", "#ff79c6", "#282a36", "#f8f8f2"],
     ["rosepine", "Rose Pine", "Elegant low-contrast plum, warm natural accents", "#eb6f92", "#191724", "#e0def4"],

@@ -178,7 +178,7 @@
   // ------------------------------------------------------------------ chat list: resizable, collapsible
   const side = document.getElementById("sidebar");
   if (side) {
-    const KEY = "strata.side.w", MIN = 200, MAX = 480, DEF = side.classList.contains("rt-dock") ? 236 : 272;
+    const KEY = "strata.side.w", MIN = 200, MAX = 480, DEF = side.classList.contains("rt-dock") ? 344 : 272;
     const setW = (w) => document.documentElement.style.setProperty("--rt-side-w", Math.max(MIN, Math.min(MAX, w)) + "px");
     try { const w = +localStorage.getItem(KEY); if (w) setW(w); } catch (e) { /* storage blocked */ }
     const grip = document.createElement("div");

@@ -727,6 +727,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=learned)
         if u.path.startswith("/plan/"):
             return self._notify("POST", u, body, mod=jobplan)
+        if u.path == "/metrics/review":
+            return self._notify("POST", u, body, mod=metrics)
         if u.path.startswith("/autoapprove/"):
             return self._notify("POST", u, body, mod=autoapprove)
         if u.path.startswith("/workfolder/"):

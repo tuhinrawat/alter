@@ -13,7 +13,9 @@
   const UPDOWN = {light: {up: "#008a17", down: "#d63a3b"}, dark: {up: "#0aac23", down: "#eb6263"}};
   function theme() {
     const dark = document.documentElement.dataset.theme === "dark", mode = dark ? "dark" : "light";
-    return {dark, pal: PAL[mode], up: UPDOWN[mode].up, down: UPDOWN[mode].down,
+    const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--rt-sans").trim()
+      || '"Inter", system-ui, sans-serif';
+    return {dark, fontFamily, pal: PAL[mode], up: UPDOWN[mode].up, down: UPDOWN[mode].down,
             ink: dark ? "#efefef" : "#191919", muted: dark ? "#9c9c9c" : "#666666",
             grid: dark ? "rgba(255,255,255,.08)" : "rgba(0,0,0,.08)", axis: dark ? "rgba(255,255,255,.25)" : "rgba(0,0,0,.25)",
             tip: dark ? "#232323" : "#ffffff", surface: dark ? "#191919" : "#ffffff"};
@@ -130,7 +132,7 @@
     const fmt = (v) => (v == null || isNaN(v) ? "–" : `${c.prefix}${compact(+v)}${c.suffix}`);
     const base = {
       backgroundColor: "transparent", color: t.pal, animationDuration: 400,
-      textStyle: {fontFamily: "Outfit, 'Segoe UI', system-ui, sans-serif", color: t.ink},
+      textStyle: {fontFamily: t.fontFamily, color: t.ink},
       title: c.title ? {text: c.title, subtext: c.subtitle, left: 0, top: 0, textStyle: {color: t.ink, fontSize: 15, fontWeight: 600},
                         subtextStyle: {color: t.muted, fontSize: 12}} : undefined,
       tooltip: {trigger: "axis", backgroundColor: t.tip, borderColor: t.axis, textStyle: {color: t.ink, fontSize: 12},
@@ -303,7 +305,7 @@
       if (!box.isConnected) return;
       const t = theme();
       const chart = W.echarts.init(el, t.dark ? "dark" : null, {renderer: "svg"});
-      const opt = raw ? {backgroundColor: "transparent", color: t.pal, ...raw} : build(conf, t);
+      const opt = raw ? {backgroundColor: "transparent", color: t.pal, ...raw, textStyle: {fontFamily: t.fontFamily, ...raw.textStyle}} : build(conf, t);
       chart.setOption(opt, true);
       const x = {el, chart, conf, raw};
       live.add(x);
@@ -321,7 +323,7 @@
       try {
         x.chart.dispose();
         x.chart = W.echarts.init(x.el, t.dark ? "dark" : null, {renderer: "svg"});
-        x.chart.setOption(x.raw ? {backgroundColor: "transparent", color: t.pal, ...x.raw} : build(x.conf, t), true);
+        x.chart.setOption(x.raw ? {backgroundColor: "transparent", color: t.pal, ...x.raw, textStyle: {fontFamily: t.fontFamily, ...x.raw.textStyle}} : build(x.conf, t), true);
         new ResizeObserver(() => x.chart.resize()).observe(x.el);
       } catch (e) { console.warn("richtext charts:", e); }
     }

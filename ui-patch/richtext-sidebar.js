@@ -62,7 +62,7 @@
     {title: "Project tools", ids: ["session", "files", "changes", "tasks", "terminal", "preview"], icon: "files", nav: projectStrip},
     {title: "Review & monitor", ids: ["lessons", "analytics", "frontier"]},
     {title: "Configure", ids: ["chatsettings"]},
-    {title: "All tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], icon: "tasks"}
+    {title: "More tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], icon: "tasks"}
   ];
   for (const group of groups) {
     const section = document.createElement(group.icon ? "details" : "div");
@@ -87,6 +87,7 @@
     group.items.insertBefore(button, next || null);
   };
 
+  let history = null;
   const context = sidebar && document.createElement("div");
   if (context) {
     context.className = "rt-dock__context";
@@ -96,8 +97,18 @@
       <button type="button" class="rt-dock__new" hidden><span aria-hidden="true">＋</span> New chat</button>`;
     const head = sidebar.querySelector(".sidebar-head");
     if (head?.parentElement === sidebar) head.after(context); else sidebar.prepend(context);
+    const search = sidebar.querySelector("#sidebar-search");
+    const list = sidebar.querySelector("#sidebar-list");
+    const foot = sidebar.querySelector("#sidebar-foot");
+    const historyParts = [search, list, foot].filter((el) => el?.parentElement === sidebar);
+    if (historyParts.length) {
+      history = document.createElement("div");
+      history.className = "rt-dock__history";
+      context.after(history);
+      history.append(context.querySelector(".rt-dock__new"), ...historyParts);
+    }
     context.querySelector(".rt-dock__project").addEventListener("click", () => W.StrataCode?.pickProject?.());
-    context.querySelector(".rt-dock__new").addEventListener("click", () => {
+    sidebar.querySelector(".rt-dock__new").addEventListener("click", () => {
       (document.getElementById("sidebar-new") || document.getElementById("new-btn"))?.click();
     });
   }
@@ -161,7 +172,9 @@
     groups[0].section.open = isCode;
     if (context) {
       const nativeNew = document.getElementById("sidebar-new") || document.getElementById("new-btn");
-      context.querySelector(".rt-dock__new").hidden = isCode || !nativeNew;
+      if (history) history.hidden = isCode;
+      context.hidden = !isCode && !!history;
+      sidebar.querySelector(".rt-dock__new").hidden = isCode || !nativeNew;
       context.querySelector(".rt-dock__project").hidden = !isCode;
       sidebar.classList.toggle("rt-dock--new", !!nativeNew);
       sidebar.dataset.dockMode = mode();
