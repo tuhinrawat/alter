@@ -1532,6 +1532,9 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-job__log pre { max-height: 260px; overflow: auto; }
 
 .rt-c--verification { padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 8px; }
+.rt-c--interruption { display: grid; justify-items: start; gap: 6px; padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 8px; }
+.rt-c--interruption ul { margin: 0; padding-inline-start: 20px; }
+.rt-c--interruption code { overflow-wrap: anywhere; }
 .rt-vfy__heading { font-weight: 650; }
 .rt-vfy__stage { margin-top: 8px; min-width: 0; overflow-wrap: anywhere; }
 .rt-vfy__stage ul { margin: 3px 0; padding-inline-start: 20px; }

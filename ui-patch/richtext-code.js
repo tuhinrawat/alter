@@ -88,6 +88,7 @@
   if (chatList && chatList.parentNode) chatList.parentNode.insertBefore(railList, chatList.nextSibling);
   const todosEl = view.querySelector(".rt-code__todos");
   let mode = ls.get("mode", "chat"), project = null, sid = ls.get("session", null), rev = 0, running = false, timer = 0;
+  let sessionInstance = "", pollRequest = 0;
   let failedRequest = false;
   let used = null, contextBudget = null;
   let pmode = "ask", changes = [], lastDone = 0;
@@ -118,6 +119,7 @@
     if (search) search.hidden = isCode;                           // chats-ui.js owns it; the project list has its own rows
     if (isCode) loadRail();
     if (isCode && !project) openLast();
+    else if (isCode && changed) poll();
   }
   sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
 
@@ -186,6 +188,7 @@
   function loadSession(id) {
     if (runDialog.open) runDialog.close();
     sid = id; ls.set("session", id); rev = 0; nodes.clear(); log.innerHTML = ""; todosEl.hidden = true;
+    sessionInstance = "";
     failedRequest = false;
     used = contextBudget = null;
     markRail();                                    // the rail marks this session under its project
@@ -240,7 +243,7 @@
     } else if (e.kind === "tool") {
       const [icon, label] = TOOL[e.name] || ["🔧", e.name];
       const exit = e.project_command && Number.isInteger(e.outcome?.exit_code) ? `Exit ${e.outcome.exit_code}` : "";
-      const st = e.status === "stopped" ? "Stopped" : exit || ({running: "…", done: "✓", error: "✗"}[e.status] || "");
+      const st = e.outcome_unknown ? "Outcome unknown" : e.status === "stopped" ? "Stopped" : exit || ({running: "…", done: "✓", error: "✗"}[e.status] || "");
       const open = el.querySelector("details")?.open ?? Boolean(e.project_command);
       el.className = `rt-c rt-c--tool rt-c--${e.status}${e.project_command ? " rt-c--project-command" : ""}`;
       el.dataset.tool = e.name;
@@ -255,6 +258,15 @@
       if (e.change) el.dataset.change = e.change;
     } else if (e.kind === "verification") {
       drawVerification(el, e);
+    } else if (e.kind === "interruption") {
+      el.className = "rt-c rt-c--interruption";
+      const actions = e.actions.map((a) => `<li><code>${E(a.action || a.tool)}</code> · Outcome unknown</li>`).join("");
+      el.innerHTML = `<strong>Interrupted</strong>
+        <div>The terminal host restarted before this task finished.</div>
+        <div>${e.edits.length ? `Last recorded edit · <code>${E(e.edits[0])}</code>` : "No edit was recorded for this task."}</div>
+        ${actions ? `<ul>${actions}</ul>` : ""}
+        ${e.status === "open" ? `<button type="button" class="rt-code__btn" data-code-resume="${E(e.id)}">Resume task</button>` :
+          e.status === "resumed" ? "<div>Resumed</div>" : ""}`;
     } else if (e.kind === "frontier") {
       drawFrontier(el, e);
     } else if (e.kind === "handoff") {
@@ -356,7 +368,7 @@
   // In each exchange, everything between the person's message and Qwen's final answer (reads, edits, runs, reasoning, the short lines in
   // between) folds into one line - "9 steps · read 2 · edited 4 · ran 3" - that opens to every step, Undo buttons included. While Qwen works
   // the line shows the step it is on. Errors, reviews, plans and hand-offs stay in view. Nothing moves: steps are only hidden.
-  const KEEP = /\brt-c--(user|error|verification)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
+  const KEEP = /\brt-c--(user|error|verification|interruption)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
   const VERB = {read_file: "read", read_files: "read", list_files: "looked at", search_files: "searched", code_map: "mapped", find_symbol: "traced", edit_file: "edited", write_file: "wrote", run_command: "ran",
                 read_output: "checked", delegate: "asked a helper", update_todos: "planned", use_browser: "used the browser", computer_result: "used the browser",
                 change_files: "changed files", web_search: "searched the web", web_fetch: "read a page"};
@@ -501,16 +513,21 @@
   async function poll() {
     clearTimeout(timer);
     if (!sid || mode !== "code") { timer = setTimeout(poll, 2000); return; }
+    const request = ++pollRequest;
     try {
-      const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
-      if (d.id !== sid) return;
-      if (d.rev < rev) { rev = 0; nodes.clear(); log.innerHTML = ""; failedRequest = false; }
+      const d = await api(`/agent/session?id=${encodeURIComponent(sid)}&since=${rev}&instance=${encodeURIComponent(sessionInstance)}${project ? "&project=" + encodeURIComponent(project.root) : ""}`);
+      if (d.id !== sid || request !== pollRequest) return;
+      if ((sessionInstance && d.instance !== sessionInstance) || d.rev < rev) {
+        nodes.clear(); log.innerHTML = ""; failedRequest = false;
+      }
+      sessionInstance = d.instance || "";
       drawEntries(d.entries);
       rev = d.rev;
       drawTodos(d.todos);
       const wasRunning = running;
       running = d.running;
       for (const button of view.querySelectorAll("[data-code-stop]")) button.hidden = !running;
+      for (const button of log.querySelectorAll("[data-code-resume]")) button.disabled = running;
       pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
       changes = d.changes || [];
       view.querySelector("[data-code-undoall]").hidden = !changes.some((c) => !c.undone);
@@ -531,10 +548,27 @@
       const row = railList.querySelector(`[data-session="${CSS.escape(sid)}"]`);      // the session's node in the rail shows its live title
       if (row && d.title) { const t = row.querySelector(".rt-code__sessionrowname"); if (t.textContent.replace(/^● /, "") !== d.title) t.textContent = (d.running ? "● " : "") + d.title; }
     } catch (e) { /* the terminal host may be starting */ }
-    timer = setTimeout(poll, running ? 400 : 3000);
+    if (request === pollRequest) timer = setTimeout(poll, running ? 400 : 3000);
   }
 
   // ------------------------------------------------------------------ sending (the message box, in Code mode)
+  async function resumeTask(button) {
+    if (running || button.disabled || mode !== "code" || !project || !sid) return;
+    const session = sid;
+    button.disabled = true;
+    try {
+      await api("/agent/resume", {session, project: project.root, interruption: button.dataset.codeResume});
+      if (session === sid && mode === "code") {
+        running = true;
+        failedRequest = false;
+        poll();
+      }
+    } catch (e) {
+      button.disabled = false;
+      say("warn", "Could not resume the task", e.message);
+    }
+  }
+
   function addFileReference(root, path, line) {
     if (mode !== "code" || !project || project.root !== root) {
       say("warn", "Could not add file reference", "Open the search result’s project in Code mode.");
@@ -589,6 +623,7 @@
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();
     else if (e.target.closest("[data-code-stop]")) api("/agent/stop", {session: sid}).then(poll);
+    else if (e.target.closest("[data-code-resume]")) resumeTask(e.target.closest("[data-code-resume]"));
     else if (e.target.closest("[data-code-restore]") && mode === "code") {
       const id = e.target.closest("[data-code-restore]").dataset.codeRestore;
       const text = nodes.get(id)?.querySelector(".rt-c__bubble")?.textContent;

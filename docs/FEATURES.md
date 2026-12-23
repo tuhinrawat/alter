@@ -53,6 +53,7 @@ Switch the message box from Chat to **Code** and pick a project: a folder, or a 
 - **Code memory guard pilot.** Background Code turns can wait for RAM or GPU memory to recover before getting a model slot. Tasks shows the memory reading behind the hold. [Windows memory guard benchmark](EVALUATION.md#p04-code-memory-backpressure-on-windows)
 - **Long sessions.** As the context fills, Alter uses the recorded task state and short excerpts to summarize older turns. It keeps the current request and its tool results available in full.
 - **Resuming Code work.** When you reopen a saved session and send a message, Alter gives the local model a short record of earlier requests, edits, test results, and actions whose outcomes are unknown. The Code session shows a note when it loads that record. Alter also includes this record after summarising older conversation context.
+- **Interrupted Code tasks.** After a terminal host restart, an interrupted request shows its last recorded edit and any actions with an unknown outcome. **Resume task** asks Qwen to inspect the current project and continue the original request. Shell commands proposed during recovery each require approval. [Windows verification](EVALUATION.md#verify-interrupted-code-task-recovery-on-windows)
 - **Git panel:** status, diff, stage, commit and branch, from the sidebar.
 
 ## Frontier supervision

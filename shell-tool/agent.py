@@ -107,6 +107,7 @@ class Session:
         self.messages = []            # what the model sees (OpenAI format, without the system prompt)
         self.context_budget = None     # numeric estimate for the latest prepared request
         self.entries = []             # what the page shows
+        self.instance = uuid.uuid4().hex
         self.todos = []
         self.rev = 0
         self.running = False
@@ -119,6 +120,8 @@ class Session:
         self.inbox = []               # messages sent while it works (steering)
         self.notes = []               # things the model should hear with the next message (e.g. an Undo)
         self.resume_pending = False   # a reopened session can attach its task state to the next user request
+        self.active_request = None
+        self.recovering = False
         self.last_change = None
         self.parent = None            # sub-agents: the session that delegated, the kind, and whose tab approves
         self.kind = None
@@ -138,7 +141,7 @@ class Session:
         with lock:
             revision, payload = self.checkpoint.snapshot({"id": self.id, "root": self.root, "title": self.title, "created": self.created,
                     "messages": self.messages, "entries": self.entries, "todos": self.todos, "mode": self.mode,
-                    "context_budget": self.context_budget,
+                    "context_budget": self.context_budget, "active_request": self.active_request,
                     "changes": self.changes, "reads": self.reads, "notes": self.notes,
                     "parent": self.parent, "kind": self.kind, "owner": self.owner, "branch": self.branch, "home": self.home,
                     "plan": self.plan, "plan_next": self.plan_next, "private": self.private})
@@ -159,18 +162,47 @@ class Session:
         s.private = bool(d.get("private"))
         s.resume_pending = bool(s.entries) and not s.kind
         repaired_messages = recover_messages(s.messages)
-        interrupted = len(repaired_messages) != len(s.messages)
+        missing_results = len(repaired_messages) != len(s.messages)
+        interrupted = missing_results
         s.messages = repaired_messages
+        last_request = next((e for e in reversed(s.entries) if e["kind"] == "user" and not e.get("queued")), None)
+        request = next((e for e in s.entries if e["id"] == d.get("active_request")), None)
+        # Older checkpoints only recorded the in-flight entry, without an active request ID.
+        legacy_cut = False
         for e in s.entries:                          # a run cut off by a restart is not running any more
-            if e.get("status") in ("running", "waiting", "streaming"):
-                e["status"] = "stopped"
-                if e.get("kind") == "tool" and e.get("name") not in READ_ONLY:
-                    e["outcome_unknown"] = True
+            if e.get("status") in ("running", "waiting", "streaming", "fixing"):
+                outcome = e.get("outcome") or {}
+                known = type(outcome.get("exit_code")) is int and not outcome.get("interrupted")
+                unknown = e.get("kind") == "tool" and e.get("name") not in READ_ONLY and not known
+                status = ("error" if outcome["exit_code"] else "done") if known else "stopped"
+                s.upd(e, status=status, **({"outcome_unknown": True} if unknown else {}))
+                legacy_cut |= bool(last_request and not e.get("project_command") and e["time"] >= last_request["time"])
                 interrupted = True
-        if interrupted:
+        if not s.kind and (request or ("active_request" not in d and (legacy_cut or missing_results))):
+            s.record_interruption(request or last_request)
+        if request or interrupted:
             s.reads.clear()
             s.notes.append("The previous session stopped before every outcome was recorded. Re-read the current project and verify pending effects before retrying any action.")
         return s
+
+    def record_interruption(self, request):
+        if request is None:
+            return
+        previous = next((e for e in self.entries if e["id"] == request.get("resumes")), None)
+        source_id = previous["request"] if previous else request["id"]
+        source = next(e for e in self.entries if e["id"] == source_id)
+        current = [e for e in self.entries if e["time"] >= request["time"]]
+        edits = [c for c in self.changes if c["time"] >= source["time"]]
+        state = task_state.capture(current, edits, [], TEST_RX)
+        paths = state.get("recorded_edit_paths", [])
+        pending = state.get("interrupted_actions", [])
+        if previous and not pending and not state.get("recorded_test_results"):
+            pending = previous.get("actions", [])
+        for entry in self.entries:
+            if entry["kind"] == "interruption" and entry["status"] == "open":
+                self.upd(entry, status="closed")
+        self.add(kind="interruption", status="open", id="interrupted-" + request["id"], request=source_id,
+                 edits=paths, actions=pending)
 
     # display entries
     def add(self, **e):
@@ -204,8 +236,7 @@ def get_session(sid, root=None):
         if r and os.path.isfile(os.path.join(pdir(r), "sessions", sid + ".json")):
             s = Session.load(r, sid)
             with lock:
-                sessions[sid] = s
-            return s
+                return sessions.setdefault(sid, s)
     return None
 
 
@@ -306,8 +337,11 @@ def handle(method, path, q, body):
             if s.context_budget is None:
                 s.context_budget = preview
         with lock:
+            instance = one("instance")
+            if (instance and instance != s.instance) or since > s.rev:
+                since = 0
             changed = [dict(e) for e in s.entries if e.get("rev", 0) > since]
-            return 200, {"id": s.id, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
+            return 200, {"id": s.id, "instance": s.instance, "title": s.title, "root": s.root, "rev": s.rev, "running": s.running, "used": round(weight(s.messages) / 3.2),
                          "context_budget": s.context_budget, "entries": changed, "todos": s.todos, "mode": s.mode,
                          "plan": s.plan, "plan_next": s.plan_next,
                          "changes": [{k: c[k] for k in ("id", "path", "created", "undone", "time")} for c in s.changes]}
@@ -340,6 +374,21 @@ def handle(method, path, q, body):
             code_lane.lane.focus(s.id)
             s.running, s.stop = True, False
         threading.Thread(target=run, args=(s, text, pics), kwargs={"restore_plain_prompt": not pics and not docs}, daemon=True).start()
+        return 200, {"ok": True}
+    if path == "/agent/resume" and method == "POST":
+        s = get_session(str(body.get("session") or ""), str(body.get("project") or "") or None)
+        if not s or s.kind:
+            return 404, {"error": "no such Code session"}
+        with lock:
+            if s.running:
+                return 409, {"error": "Wait for the current Code request to finish."}
+            card = next((e for e in reversed(s.entries) if e["kind"] == "interruption" and e["status"] == "open"), None)
+            if not card or card["id"] != body.get("interruption"):
+                return 409, {"error": "This interruption is no longer available to resume."}
+            s.reads.clear()
+            code_lane.lane.focus(s.id)
+            s.running, s.stop, s.recovering = True, False, True
+        threading.Thread(target=run, args=(s, "Resume the interrupted task."), kwargs={"recovery": card}, daemon=True).start()
         return 200, {"ok": True}
     if path == "/agent/mode" and method == "POST":
         s = get_session(str(body.get("session") or ""))
@@ -1120,12 +1169,14 @@ def do_tool(s, name, args, call_id, entry=None):
                 return "error: plan mode is read-only and runs no commands. Finish the plan first.", False
             extra = {"session": s.owner or s.id, "kind": "command", "agent": s.kind,
                      "project": s.home, "project_cwd": root, "branch": s.branch}
+            if s.recovering:
+                extra["require_approval"] = True
             cmd = str(args.get("command") or "")
             if RISKY_CMD_RX.search(cmd):                       # M4: a risky command never runs without asking
                 adv = risk_advice(s, "command", cmd, current_task(s))
                 if adv:
                     extra["advice"] = adv
-            elif norm(cmd) in allowed(root):
+            elif not s.recovering and norm(cmd) in allowed(root):
                 extra["preapproved"] = True
             text, err, outcome = H.run_tool_with_outcome(args, None, terminal(root), extra, owner=s.id)
             if entry is not None and outcome is not None:
@@ -1435,7 +1486,7 @@ def compact(s, model, ctx):
     return {"strategy": strategy, "summary_input": summary_input}
 
 
-def run(s, user_text, pics=None, *, restore_plain_prompt=False):
+def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
     telemetry_start = len(s.entries)
     user = None
     stable_prefix = stable_prefix_enabled()
@@ -1451,21 +1502,38 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
         if s.notes and user_text:
             note = "\n\n[Note from the app: " + " ".join(s.notes) + "]"
             s.notes = []
+        task = user_text
+        if recovery:
+            task = next((e["text"] for e in s.entries if e["id"] == recovery["request"]), user_text)
+            task = task.partition("\n\n[Attached file:")[0]
+            note += ("\n\n[Note from the app: Resume the original task below. Re-read current project files and check "
+                     "the effects of interrupted actions before doing more work. Preserve intervening user edits. "
+                     "Follow any later user instructions in this session. Use recorded results as history and complete "
+                     "only the remaining work.]\n" + task)
         if user_text:
             content = user_text + note
             if pics:                                    # pictures go to the model as image parts (Strata reads them)
                 content = [{"type": "text", "text": content}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics]
             with lock:
-                recorded = task_state.capture(s.entries, s.changes, s.todos, TEST_RX) if s.resume_pending and task_state_enabled(s) else {}
+                recorded = task_state.capture(s.entries, s.changes, s.todos, TEST_RX) if recovery or (s.resume_pending and task_state_enabled(s)) else {}
                 s.resume_pending = False
                 if recorded:
                     s.add(kind="note", text="Reopened this Code session with its recorded task state.")
                 user = s.add(kind="user", text=user_text + (f"\n\n📎 {len(pics)} picture{'s' if len(pics) > 1 else ''} attached" if pics else ""))
+                if not s.kind:
+                    s.active_request = user["id"]
+                    if recovery:
+                        s.upd(user, resumes=recovery["id"])
+                    else:
+                        for card in s.entries[:telemetry_start]:
+                            if card["kind"] == "interruption" and card["status"] == "open":
+                                s.upd(card, status="closed")
                 message = {"role": "user", "content": content, "alter_request": True, "alter_request_id": user["id"]}
                 if recorded:
                     message["alter_task_state"] = recorded
                 s.messages.append(message)
-        task = user_text
+            if not s.kind:
+                s.save()
         model, ctx = model_info()
         if not model:
             s.add(kind="error", text=f"Strata is not running a model. Load one in the switcher ({AP.SWITCHER_URL}) and try again.")
@@ -1480,7 +1548,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
                 lessons_fired(s.home)
             except Exception as e:      # noqa: BLE001
                 H.log(f"lesson counts: {e!r}")
-        tri = triage(s, user_text or task or "")
+        tri = triage(s, task or "")
         s.last_tri = tri
         rs = {"seen": start_entry, "sigs": {}, "test_fail": 0, "calls": {}, "bad_json": 0, "idle": 0, "rescues": 0,
               "tri": tri, "start_change": start_change}
@@ -1509,6 +1577,10 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
                     for e in s.entries:
                         if e.get("id") == qid:
                             s.upd(e, queued=False)
+                    if not s.kind:
+                        s.active_request = qid
+                if queued and not s.kind:
+                    s.save()
                 prepared = prepare_code_request(s, model, ctx, stable_prefix)
                 budget = prepared[1]
                 if budget["input"] > budget["summary_at"]:
@@ -1571,6 +1643,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
                         s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": "Stopped by the user."})
                         continue
                     name = tc["function"]["name"]
+                    checkpoint_tool = False
                     try:
                         args = json.loads(tc["function"]["arguments"] or "{}")
                         if not isinstance(args, dict):
@@ -1582,10 +1655,15 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
                     else:
                         te = s.add(kind="tool", name=name, args=args, status="running")
                         s.last_change = None
+                        checkpoint_tool = s.active_request is not None and name not in READ_ONLY
+                        if checkpoint_tool:
+                            s.save()
                         result, ok = early[tc["id"]] if tc["id"] in early else measured_tool(s, name, args, tc["id"], te)
                         s.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": s.last_change} if s.last_change else {}))
                     s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": prompt_tool_result(result)})
+                    if checkpoint_tool:
+                        s.save()
                 after_tools = time.perf_counter()
                 track_acceptance(s, [e for e in s.entries[rs["seen"]:] if e.get("kind") == "tool"])
                 maybe_rescue(s, rs, start_entry)
@@ -1747,6 +1825,9 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
             s.mrid = ""
         with lock:
             entries = s.entries[telemetry_start:]
+            if recovery and any(e.get("kind") == "tool" or
+                                (e.get("kind") == "assistant" and e.get("text")) for e in entries):
+                s.upd(recovery, status="resumed")
             if restore_plain_prompt and user and not s.stop:
                 error = next((e for e in reversed(entries) if e.get("kind") == "error"), None)
                 started = any(e.get("kind") in ("tool", "agent", "handoff") or
@@ -1756,6 +1837,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False):
                     s.upd(error, restore_request=user["id"])
             again = bool(s.inbox) and not s.stop       # sent just as it finished: go on with it
             s.running = again
+            s.active_request, s.recovering = None, False
             s.phase = "" if not again else s.phase
             s.finished = time.time()
             s.rev += 1
@@ -1884,6 +1966,7 @@ def delegate(parent, args):
     child = Session(root, sid=f"{parent.id}~{n}", title=title)
     child.parent, child.kind, child.owner, child.branch = parent.id, kind, parent.owner or parent.id, branch
     child.home = parent.home
+    child.recovering = parent.recovering
     child.mode = "plan" if kind in ("explore", "plan") else ("accept" if parent.mode == "accept" else "ask")
     with lock:
         sessions[child.id] = child

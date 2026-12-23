@@ -241,6 +241,60 @@ node .\shell-tool\desktop\tests\request_status.cjs
 
 The JavaScript check uses Node. The packaged Alter UI does not need Node to use these features. In a live session, **No progress reported** describes the progress metrics Alter received. It can appear during a long prefill when the server does not publish token counters.
 
+## Verify interrupted Code task recovery on Windows
+
+Deploy the updated UI and terminal host and confirm **Update verified**. Keep your model loaded, finish any other Alter work, and use a disposable project.
+
+```powershell
+$project = Join-Path $env:TEMP ('alter-resume-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+'{"reorder_floor":4,"route":"north-dock"}' | Set-Content -Encoding ASCII (Join-Path $project 'policy.json')
+@'
+import json
+import unittest
+from pathlib import Path
+
+class PolicyTest(unittest.TestCase):
+    def test_floor(self):
+        policy = json.loads(Path("policy.json").read_text())
+        self.assertEqual(policy["reorder_floor"], 12)
+'@ | Set-Content -Encoding ASCII (Join-Path $project 'test_policy.py')
+$project
+python -I -B F:\alter\research\evaluate_local.py --only session_recovery --only request_recovery
+```
+
+1. Open the printed folder in **Code → Ask**. Send this request and approve the edit and command:
+
+   > Change only reorder_floor to 12 in policy.json. Preserve the route. Then run this foreground PowerShell command exactly: `if (-not (Test-Path .run-started)) { New-Item -ItemType File -Path .run-started | Out-Null; Start-Sleep -Seconds 90 }; python -B -m unittest -v`. Report the test result.
+
+2. While that command sleeps, paste the block below into the same standalone PowerShell window. It checks the marker and install path, stops the terminal host, changes the fixture route and starts a new host through Switcher.
+
+```powershell
+if (-not (Test-Path (Join-Path $project '.run-started'))) { throw 'Wait for the test command to start.' }
+$healthUrl = 'http://127.0.0.1:8092/health'
+$old = Invoke-RestMethod $healthUrl
+$proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($old.pid)"
+if ($proc.CommandLine -notlike '*F:\Strata\shell-tool\terminal_host.py*') { throw 'Unexpected Alter host path.' }
+$port = 8091
+if (Test-Path 'F:\Strata\alter.json') {
+    $config = Get-Content 'F:\Strata\alter.json' -Raw | ConvertFrom-Json
+    if ($config.switcher_port) { $port = [int]$config.switcher_port }
+}
+$switcher = "http://127.0.0.1:$port"
+taskkill.exe /PID $old.pid /T /F
+if ($LASTEXITCODE -ne 0) { throw 'Could not stop the terminal host.' }
+$policyPath = Join-Path $project 'policy.json'
+$policy = Get-Content -Raw $policyPath | ConvertFrom-Json
+$policy.route = 'west-dock-17'
+$policy | ConvertTo-Json -Compress | Set-Content -Encoding ASCII $policyPath
+$started = Invoke-RestMethod "$switcher/api/terminal" -Method Post -TimeoutSec 45 -Headers @{'X-Strata-Switcher'='1'; Origin=$switcher}
+if (-not $started.ok) { throw $started.error }
+Invoke-RestMethod $healthUrl | Select-Object ok, pid, host_revision
+```
+
+3. Return to the same Code session. Wait for it to reconnect or refresh and reopen the session from the project list. Expect **Interrupted**, **Last recorded edit · policy.json**, and **Outcome unknown** beside the pending command. The card should remain after a page refresh.
+4. Click **Resume task** once. Look for a fresh file read and a new command approval. Click **Run** and confirm the test passes. The old command remains **Outcome unknown** and the recovery card shows **Resumed**. In PowerShell, `Get-Content (Join-Path $project 'policy.json')` should show floor `12` and route `west-dock-17`.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

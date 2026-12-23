@@ -99,7 +99,35 @@ function codeRestore() {
   assert.deepEqual(restored, []);
   panel.click({target: {closest: () => ({dataset: {codeRestore: "original"}})}});
   assert.deepEqual(restored, ["Check the reorder floor."]);
+
+  const interruption = {kind: "interruption", id: "interrupted-original", status: "open",
+    edits: ["<orders>.py"], actions: [{tool: "run_command", action: "python -B -m unittest -v"}]};
+  panel.draw(interruption);
+  assert.match(nodes.get(interruption.id).innerHTML, /Interrupted[\s\S]*&lt;orders>\.py[\s\S]*Outcome unknown[\s\S]*Resume task/);
+  panel.draw({...interruption, status: "resumed"});
+  assert.doesNotMatch(nodes.get(interruption.id).innerHTML, /data-code-resume/);
 }
 
-capsule().then(() => { chatRestore(); codeRestore(); console.log("Request status and prompt restore checks passed."); })
+async function codeResume() {
+  const code = asset("richtext-code.js");
+  const source = code.slice(code.indexOf("  async function resumeTask("), code.indexOf("  function addFileReference("));
+  const calls = [];
+  let done;
+  const response = new Promise((resolve) => { done = resolve; });
+  const bind = new Function("api", "poll", "say", "let running = false, failedRequest = true, mode = 'code'; " +
+    "const project = {root: 'fixture'}, sid = 'session';\n" + source + "\nreturn resumeTask;");
+  let polls = 0;
+  const resume = bind(async (path, body) => { calls.push([path, body]); return response; },
+    () => polls++, (...args) => assert.fail(args.join(" ")));
+  const button = {disabled: false, dataset: {codeResume: "interrupted-original"}};
+  const first = resume(button);
+  await resume(button);
+  assert.equal(button.disabled, true);
+  assert.deepEqual(calls, [["/agent/resume", {session: "session", project: "fixture", interruption: "interrupted-original"}]]);
+  done({ok: true});
+  await first;
+  assert.equal(polls, 1);
+}
+
+capsule().then(async () => { chatRestore(); codeRestore(); await codeResume(); console.log("Request status, prompt restore, and Code resume checks passed."); })
   .catch((error) => { console.error(error); process.exitCode = 1; });
