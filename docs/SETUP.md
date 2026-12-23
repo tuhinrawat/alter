@@ -117,9 +117,11 @@ git pull
 python -I ui-patch\apply_ui_patch.py
 ```
 
-Or wait a minute: the switcher re-checks everything every minute. After a Strata update, Alter puts its additions back
-by itself. The **⚡ Alter** button turns amber ("Back to Alter") if something needs a repair, and clicking it repairs
-right away.
+The Switcher rechecks the installation every minute and can restore the page add-ons after a Strata update. Refresh the
+page once after installing update verification. The header button shows **Update verified** when the tab and the running
+terminal host match the installed builds. **Refresh Alter** means the tab needs a reload. **Restart terminal host** means
+the host needs a restart after active work has finished. If both are stale, the button lists both actions. Clicking the
+button checks again and repairs the existing setup issues. [Windows verification steps](EVALUATION.md#verify-an-alter-update-on-windows)
 
 ## Uninstalling
 

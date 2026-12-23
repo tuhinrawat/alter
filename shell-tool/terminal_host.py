@@ -33,6 +33,13 @@ sys.path.insert(0, HERE)            # started with -I (no script folder on the p
 sys.path.insert(1, os.path.join(HERE, "pylib"))    # the Anthropic SDK lives here (installed with pip --target)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import alter_paths as AP             # noqa: E402  ports and folders
+import deployment                    # noqa: E402
+
+try:
+    HOST_REVISION = deployment.host_revision(AP.ROOT)
+except OSError:
+    HOST_REVISION = None
+
 import agent                        # noqa: E402  Code mode
 import managed_jobs                 # noqa: E402
 import verification                 # noqa: E402
@@ -629,7 +636,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path.startswith("/chats/"):
             return self._module("chats", "GET", u)
         if u.path == "/health" and self._host_ok():
-            return self._reply(200, {"ok": True, "pid": os.getpid(), "code_context_budget": True, "managed_project_jobs": True, "staged_verification": True, "browser_sources": True})
+            return self._reply(200, {"ok": True, "pid": os.getpid(), "host_revision": HOST_REVISION,
+                                     "code_context_budget": True, "managed_project_jobs": True, "staged_verification": True, "browser_sources": True})
         if not self._page():
             return self._reply(403, {"error": "not allowed"})
         if u.path == "/pending":

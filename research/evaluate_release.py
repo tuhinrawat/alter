@@ -24,7 +24,7 @@ FIXTURE_SCOPE = {
     "project_commands": "Code", "managed_jobs": "Code", "staged_verification": "Code", "terminal_results": "Code", "tool_observations": "Code", "prompt_prefix": "Code", "context_budget": "Code",
     "browser_sources": "Browser", "long_session_benchmark": "Code", "code_scheduling": "Code", "session_recovery": "Code", "browser": "Browser",
     "windows_apps": "Windows apps", "research_checks": "Research", "research_sources": "Research",
-    "design_preview": "Design", "frontier_handoff": "Frontier", "release_evaluation": "Release harness",
+    "design_preview": "Design", "frontier_handoff": "Frontier", "deployment": "Deployment", "release_evaluation": "Release harness",
 }
 MANUAL_LIVE = {
     "Project search": "Representative live project search is pending.",

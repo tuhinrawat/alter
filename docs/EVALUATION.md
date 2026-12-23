@@ -193,6 +193,12 @@ python -u -m http.server 18771 --bind 127.0.0.1
 3. Check that a Markdown table in the comparison summary renders as a table. Open **Browser sources**. Both rows should be titled **Reorder Policy**. Check that North Dock's URL is paired with **12** and West Dock's URL with **18**, each with its own supporting quote.
 4. Repeat with the same north URL and `http://127.0.0.1:18772/west.html` as the second URL. Leave port 18772 outside Accounts. The task should show **Partial result · 1 of 2 pages read**. North should still show **12**, and the second source should show **Unread** with the reason. Press **Ctrl+C** in the server window when finished.
 
+## Verify an Alter update on Windows
+
+1. With Switcher and the Alter page open, pull `main` in `F:\alter` and `F:\Strata`. Run `python -I F:\Strata\ui-patch\apply_ui_patch.py` in standard PowerShell. Press **Ctrl+F5** once to load the update checker. If the terminal host is still from before this update, expect **Restart terminal host**.
+2. Let active work finish. Use the [terminal host restart block](#update-and-check-the-active-host) with both `managed_project_jobs` checks changed to `host_revision`. Refresh Alter and look for **Update verified**.
+3. On a subsequent UI update, apply the UI patch while leaving the existing tab open. Click the header button to check immediately. **Refresh Alter** means the installed UI changed while the tab was open. Refreshing clears that status. A host update can independently show **Restart terminal host**.
+
 ## Run the local regression baseline
 
 From the repository root, use the same Python environment for the baseline and candidate.

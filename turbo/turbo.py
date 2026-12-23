@@ -56,7 +56,7 @@ def _sha(path):
         return None
 
 
-def check_ui():
+def check_ui(metadata):
     """[(control version, problem)] for page add-ons that are missing or out of date."""
     out = []
     for web in P.web_dirs():
@@ -73,6 +73,13 @@ def check_ui():
         if P.JS_TAG not in html or P.CSS_TAG not in html or (P.EARLY_ANCHOR in html and P.EARLY_TAG not in html) or \
                 (getattr(P, "MONITOR_ANCHOR", None) and P.MONITOR_ANCHOR in mon and P.MONITOR_TAG not in mon):
             out.append((ver, "add-ons not loaded by the page"))
+            continue
+        try:
+            stamp = (web / P.BUILD_FILE).read_text(encoding="utf-8")
+        except OSError:
+            stamp = ""
+        if stamp != P.build_script(metadata):
+            out.append((ver, "page build information is missing or older"))
             continue
         for f in P.FILES + getattr(P, "FONTS", ()):
             name = os.path.basename(f)
@@ -192,20 +199,20 @@ def running_config():
 
 
 def ensure(start_host=None, quiet=False):
-    """Check everything and repair what is off. Returns {ok, fixed, problems, needs_reload, versions}."""
+    """Repair the Alter installation and report its problems and expected build identifiers."""
     fixed, problems = [], []
     # 1. page add-ons
-    bad = check_ui()
-    if bad:
-        try:
+    metadata = None
+    try:
+        metadata = P.build_metadata()
+        bad = check_ui(metadata)
+        if bad:
             for web in P.web_dirs():
-                P.apply(web)
+                P.apply(web, metadata)
             fixed.append("page add-ons re-applied to Strata " + ", ".join(sorted({v for v, _ in bad})))
-        except Exception as e:      # noqa: BLE001
-            problems.append(f"could not re-apply the page add-ons: {e}")
-        still = check_ui()
-        if still:
-            problems += [f"page {v}: {why}" for v, why in still]
+            problems.extend(f"page {v}: {why}" for v, why in check_ui(metadata))
+    except Exception as e:      # noqa: BLE001
+        problems.append(f"could not check or re-apply the page add-ons: {e}")
     # 2. model configs
     touched = []
     for p in configs():
@@ -259,7 +266,7 @@ def ensure(start_host=None, quiet=False):
         except Exception as e:      # noqa: BLE001
             problems.append(f"Alter Remote check failed: {e}")
     rep = {"ok": not problems, "fixed": fixed, "problems": problems, "needs_reload": needs_reload,
-           "versions": [w.parent.parent.name for w in P.web_dirs()], "time": time.time()}
+           "versions": [w.parent.parent.name for w in P.web_dirs()], "deployment": metadata, "time": time.time()}
     if fixed or problems or not quiet:
         log(json.dumps({k: rep[k] for k in ("ok", "fixed", "problems", "needs_reload")}))
     return rep

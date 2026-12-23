@@ -49,6 +49,7 @@ FIXTURES = {
         "PagesTest.test_phone_is_recognised",
     )),
     "browser_sources": ("test_gather.py", ()),
+    "deployment": ("test_deployment.py", ()),
     "browser": ("test_web.py", ()),
     "windows_apps": ("test_computer.py", ()),
     "frontier_handoff": ("test_frontier_handoff.py", ()),
