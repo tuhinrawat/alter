@@ -295,6 +295,8 @@ The elevated PowerShell attempts ended before the browser handshake in both laun
 
 The structured source cards rendered in both runs. The comparison summary in the first run displayed the generated Markdown table as plain text. [Windows reproduction steps](EVALUATION.md#c01-browser-source-attribution-on-windows)
 
+After deploying `8609ce4` and refreshing Alter, the Windows operator confirmed that the comparison table rendered correctly. The partial-source rerun took 7.1 s and showed **Partial result · 1 of 2 pages read**. North's evidence still showed 12 units. The unread West card retained the requested URL and access refusal reason. Bold markers around the linked Read and Unread labels were still visible in the summary.
+
 ## Reproduce the checks
 
 From an Alter checkout with the baseline Git object available, run:
