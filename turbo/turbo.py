@@ -31,7 +31,7 @@ VRAM_RESERVE_MIB = "2048"
 # start (up to 84 s). The RAM they may take, and what stays free, is bounded by the engine's own options.
 KEEP_CHATS = {"--vram-reserve-mib": VRAM_RESERVE_MIB, "--conversation-cache-slots": "16", "--conversation-cache-min-tokens": "1500"}
 # web search goes through mcp_launch.py, which asks outbound.py before anything is sent
-MCP = {"exa": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "mcp_launch.py"), "--url", "exa", "https://mcp.exa.ai/mcp"]},
+MCP = {"exa": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "mcp_launch.py"), "--url", "exa", AP.EXA_MCP_URL]},
        "shell": {"command": AP.PYTHON, "args": ["-I", os.path.join(AP.HOST, "shell_mcp.py")]}}
 MCP_TIMEOUT = 660
 MCP_ROUNDS = 60             # how often one chat answer may use tools (Strata's own default is 8): a long job needs many

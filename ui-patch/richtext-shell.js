@@ -47,7 +47,7 @@
                  : `<pre class="rt-approve__cmd"><code class="hljs">${i.kind === "desktop" || i.kind === "outbound" ? E(i.command) : codeHtml(i.command)}</code></pre>`}
         <div class="rt-approve__foot"><span class="rt-approve__cwd">in ${E(i.cwd)}</span>
           <span class="rt-approve__btns"><button type="button" class="st-btn rt-approve__deny" data-shell-decide="deny" data-id="${E(i.id)}">Deny</button>
-          ${mine(i) && i.session && !i.diff && !i.require_approval ? `<button type="button" class="st-btn rt-approve__always" data-shell-always data-session="${E(i.session)}" data-id="${E(i.id)}" title="Run it now, and run this exact command without asking in this project from now on">Always allow</button>` : ""}
+          ${mine(i) && i.session && (i.kind || "command") === "command" && !i.diff && !i.require_approval ? `<button type="button" class="st-btn rt-approve__always" data-shell-always data-session="${E(i.session)}" data-id="${E(i.id)}" title="Run it now, and run this exact command without asking in this project from now on">Always allow</button>` : ""}
           ${mine(i) ? `<button type="button" class="st-btn st-btn--primary rt-approve__run" data-shell-decide="allow" data-id="${E(i.id)}">${i.diff ? "Apply" : i.kind === "desktop" ? (i.steps && i.steps.length > 1 ? `Allow all ${i.steps.length}` : "Allow") : i.kind === "outbound" ? "Send" : "Run"}</button>` : ""}</span></div>
         ${mine(i) ? "" : `<div class="rt-approve__other">Asked by a reply in another Strata tab or window, so it can only be run from there.</div>`}
       </div>`).join("");

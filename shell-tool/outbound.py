@@ -72,12 +72,12 @@ def holds_private():
         return state["private"] is not False or time.time() - state["at"] > CHAT_KNOWN_S
 
 
-def foreign(text):
+def foreign(text, *, code_request=None):
     """What a text says that the person did not say. Empty: nothing private can be in it."""
     with lock:
-        known = set(state["words"])
+        known = set(state["words"]) if code_request is None else words(code_request)
         exact = {t for t in strong(text) if t in kept and not words(t) <= known}
-    return sorted((words(text) - known if holds_private() else set()) | exact)
+    return sorted((words(text) - known if code_request is not None or holds_private() else set()) | exact)
 
 
 def flat(args):
@@ -89,14 +89,16 @@ def flat(args):
     return "" if args is None or isinstance(args, bool) else str(args)
 
 
-def check(body, ask):
+def check(body, ask, *, code_request=None):
     """One call of an online tool. ask(text, why, call_id) shows the card. -> (allowed, what to tell the model)"""
     name, tool, args = str(body.get("server") or "?"), str(body.get("tool") or "?"), body.get("arguments") or {}
-    more = foreign(flat(args))
+    more = foreign(flat(args), code_request=code_request)
     if not more:
         return True, ""
     shown = flat(args) if len(args) == 1 else json.dumps(args, ensure_ascii=False, indent=1)
-    d = ask(f"{tool} at {name}:\n{shown[:6000]}", "This chat has seen something from your accounts or apps. Not in your own words: " + ", ".join(more[:12]) + (" ..." if len(more) > 12 else ""), str(body.get("call_id")))
+    context = ("Code can read your project files. This request includes terms you did not enter: " if code_request is not None
+               else "This chat has seen something from your accounts or apps. Not in your own words: ")
+    d = ask(f"{tool} at {name}:\n{shown[:6000]}", context + ", ".join(more[:12]) + (" ..." if len(more) > 12 else ""), str(body.get("call_id")))
     if d == "allow":
         return True, ""
     return False, ("The person did not allow this to be sent, because it could carry private information. Do not try it another way. Go on without it, or ask with a search that uses only the person's own words."

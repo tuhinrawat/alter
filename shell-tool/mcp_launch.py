@@ -23,7 +23,6 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import frontier_keys as K   # noqa: E402
 import shell_mcp as HOST    # noqa: E402  the same line to the host as the terminal tool has
 
 import os as _os, sys as _sys  # noqa: E401
@@ -52,6 +51,8 @@ def entry(iid):
 
 def secrets(it):
     """{KEY: value} for the secrets that are set; stops when a required one is missing."""
+    import frontier_keys as K
+
     out = {}
     for s in it.get("secrets") or []:
         v = K.get_cred(f"Strata/integration/{it['id']}/{s['key']}")
@@ -184,8 +185,9 @@ def send(obj):
 
 
 class Bridge:
-    def __init__(self, it, sec):
+    def __init__(self, it, sec, *, respond=send, timeout=600):
         self.url, self.name = it["url"], it["id"]
+        self.respond, self.timeout = respond, timeout
         self.headers = {}
         for s in it.get("secrets") or []:
             if s["key"] in sec and s.get("header"):
@@ -202,7 +204,7 @@ class Bridge:
         req = urllib.request.Request(self.url, data=json.dumps(msg).encode(), headers=h, method="POST")
         mid = msg.get("id")
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 sid = r.headers.get("Mcp-Session-Id")
                 if sid:
                     self.session = sid
@@ -216,7 +218,8 @@ class Bridge:
                         if line.startswith("data:"):
                             data.append(line[5:].lstrip())
                         elif not line and data:
-                            self.emit("\n".join(data))
+                            if self.emit("\n".join(data)):
+                                return
                             data = []
                     if data:
                         self.emit("\n".join(data))
@@ -228,23 +231,26 @@ class Bridge:
             if mid is not None:
                 why = {401: "the key was refused (401)", 403: "not allowed with this key (403)",
                        404: "the session expired or the address is wrong (404)"}.get(e.code, f"HTTP {e.code}")
-                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"{why}"}})
+                self.respond({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"{why}"}})
             if e.code == 404:
                 self.session = None
         except Exception as e:      # noqa: BLE001
             if mid is not None:
-                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"could not reach the server: {e}"}})
+                self.respond({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": f"could not reach the server: {e}"}})
 
     def emit(self, text):
         try:
             obj = json.loads(text)
         except ValueError:
             return
+        done = False
         for m in obj if isinstance(obj, list) else [obj]:
             res = m.get("result") if isinstance(m, dict) else None
             if isinstance(res, dict) and res.get("protocolVersion"):
                 self.protocol = res["protocolVersion"]
-            send(m)
+            if self.respond(m):
+                done = True
+        return done
 
     def run(self):
         def forward(msg):

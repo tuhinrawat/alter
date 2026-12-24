@@ -25,8 +25,8 @@ Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relati
 
 ## Web search
 
-Exa's MCP server (`web_search_exa`, `web_fetch_exa`) is added to every model config, and the chat is told it has
-the web. Answers cite the pages they used.
+Chat and Code use Exa to search the public web and read pages. Answers can cite the pages they used. In Code, a web request
+with terms beyond the user's request can bring up a **Send / Deny** card showing what will be sent to Exa.
 
 ## Browser sources
 

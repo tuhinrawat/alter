@@ -106,13 +106,22 @@ class Launcher(unittest.TestCase):
         self.assertEqual(went, [])
 
     def test_a_question_does_not_block_the_others(self):
-        gate, went = threading.Event(), []
+        gate, forwarded, went = threading.Event(), threading.Event(), []
         real = L.HOST.call
         self.addCleanup(setattr, L.HOST, "call", real)
-        L.HOST.call = lambda *a: gate.wait(5) and {"allow": True}
-        L.pump([json.dumps(self.CALL), json.dumps({"id": 9, "method": "ping"})], went.append, "exa", went.append)
-        self.assertEqual([m["id"] for m in went], [9])
-        gate.set()
+        L.HOST.call = lambda _path, _body, timeout: gate.wait(5) and {"allow": True}
+
+        def forward(message):
+            went.append(message)
+            if message["id"] == self.CALL["id"]:
+                forwarded.set()
+
+        L.pump([json.dumps(self.CALL), json.dumps({"id": 9, "method": "ping"})], forward, "exa", forward)
+        try:
+            self.assertEqual([m["id"] for m in went], [9])
+        finally:
+            gate.set()
+            self.assertTrue(forwarded.wait(2))
 
 
 if __name__ == "__main__":

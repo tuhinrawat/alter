@@ -41,6 +41,7 @@ TURBO = here("turbo")                # the self-repair ("Alter guard")
 SWITCHER = here("switcher")          # the model switcher (127.0.0.1:SWITCHER_PORT)
 REMOTE = here("remote")              # Alter Remote: gateway, home-screen app, keys (git-ignored)
 INTEGRATIONS = here("integrations")  # catalog (committed) + your installed connectors and skills (git-ignored)
+EXA_MCP_URL = "https://mcp.exa.ai/mcp"
 CHATS = here("chats")
 PROJECTS = here("projects")
 PROJECTS_DATA = here("projects-data")
