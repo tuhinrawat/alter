@@ -1042,6 +1042,7 @@ def system_prompt(s, *, stable_prefix=False, state=None):
          "a set of things with a short description each (services and ports, files and what they do) goes in a table, never in a code block. "
          "In a list, each item starts with a short bold label, then one or two sentences; more detail goes in sub-points. "
          "Use `inline code` only for file names, commands, settings and values; ordinary words and numbers stay plain text. "
+         "When citing a known location, use a project-relative file and exact line in inline code, for example `src/orders.py:24`. "
          "Headings only in a long reply.\n"
          "- Skills are expert instructions (design, testing, research, writing) shared by every project. When a task matches one, "
          "call list_skills, then read_skill with its name, and follow it before doing the task.\n"

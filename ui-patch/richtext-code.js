@@ -105,6 +105,7 @@
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
   const nodes = new Map();
   const responseParts = new WeakMap();
+  const verificationEntries = new WeakMap();
   const scroller = view.closest(".chat-scroll");
   let projectRequest = 0;
 
@@ -291,6 +292,42 @@
     return e.commit_test ? `${e.commit_test.slice(0, 10)} · ${a.command}` :
       a.path || a.command || a.task || a.title || (Array.isArray(a.symbols) ? a.symbols.join(", ") : "") || (Array.isArray(a.files) ? a.files.map((f) => f && f.path).join(", ") : "") || a.name || a.pattern || a.job_id || a.run_id || (a.todos ? `${a.todos.length} items` : "") || "";
   }
+  function linkFileReferences(bubble) {
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+    for (const node of textNodes) {
+      if (node.parentElement.closest("a, button, pre, math, svg, .katex, .st-code")) continue;
+      const text = node.data;
+      const inline = node.parentElement.matches("code");
+      const pattern = inline ? /^(?<reference>(?<path>.+):(?<line>[1-9]\d*))$/g
+        : /(?:^|[\s([{"'“])(?<reference>(?<path>[\w./\\@+-]+\.[\w-]+):(?<line>[1-9]\d*))(?=$|[\s)\]}"'”,.!?;])/g;
+      const fragment = document.createDocumentFragment();
+      let end = 0;
+      for (const match of text.matchAll(pattern)) {
+        const {reference, path, line} = match.groups;
+        const relative = path.replace(/\\/g, "/");
+        if (!Number.isSafeInteger(Number(line)) || relative.startsWith("/") || relative.includes("//") ||
+            relative.split("/").includes("..") || /[:\u0000-\u001f<>*?|"`]/.test(relative)) continue;
+        const start = match.index + match[0].length - reference.length;
+        fragment.append(text.slice(end, start));
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "rt-c__file-link";
+        button.textContent = reference;
+        button.dataset.codeFile = relative;
+        button.dataset.codeLine = line;
+        button.title = `Open ${relative}, line ${line}`;
+        fragment.append(button);
+        end = start + reference.length;
+      }
+      if (end) {
+        fragment.append(text.slice(end));
+        node.replaceWith(fragment);
+      }
+    }
+  }
+
   function draw(e) {
     let el = nodes.get(e.id);
     const fresh = !el;
@@ -319,7 +356,9 @@
       el.hidden = !streaming && !(e.text || e.reasoning || e.files?.length);
       const text = e.text || "";
       const renderer = mathRenderer();
-      if (response.text !== text || response.math !== renderer) {
+      const changed = response.text !== text || response.math !== renderer;
+      const settled = response.streaming && !streaming;
+      if (changed) {
         const html = md(text);
         if (W.StrataRichLive) W.StrataRichLive.morph(bubble, html);
         else bubble.innerHTML = html;
@@ -333,6 +372,7 @@
       try { renderer?.hydrate?.(bubble); }
       catch (error) { console.warn("Alter Code could not display math", error); }
       W.StrataRichLive?.enhance(el, bubble, response);
+      if (!streaming && (changed || settled)) linkFileReferences(bubble);
     } else if (e.kind === "files") {
       el.className = "rt-c";
       W.StrataRichLive?.deliverablesAtEnd?.(el, {files: e.files});
@@ -441,6 +481,7 @@
 
   function drawVerification(el, e) {
     el.className = "rt-c rt-c--verification";
+    verificationEntries.set(el, e);
     const files = (e.files || []).map((file) => ({
       ...file,
       checks: file.checks?.length ? file.checks : [{name: "No checker available", status: "not_run"}],
@@ -454,10 +495,10 @@
     const summary = Object.entries(counts).filter(([, count]) => count).map(([state, count]) =>
       `<li>${checkBadge(state, `${count} ${VERIFICATION_LABELS[state].toLowerCase()}`)}</li>`).join("");
 
-    const testRows = tests.map((test) => {
+    const testRows = tests.map((test, index) => {
       const meta = [test.phase, Number.isInteger(test.exit) ? `Exit ${test.exit}` : "",
         Number.isInteger(test.count) ? `${test.count} ${test.count === 1 ? "test" : "tests"} reported` : ""].filter(Boolean);
-      return `<li class="rt-vfy__result">
+      return `<li class="rt-vfy__result" data-vfy-test-row="${index}">
         ${checkBadge(verificationOutcome(test.status))}
         <div class="rt-vfy__result-main">
           <code title="${E(test.cwd || "")}">${E(test.command)}</code>
@@ -539,8 +580,9 @@
     });
   }
 
-  function updateDeliverables() {
+  function updateReplyActions() {
     const candidates = [];
+    const verifications = new Map();
     let last = null;
     for (const row of log.children) {
       const response = responseParts.get(row);
@@ -550,6 +592,8 @@
       } else if (response) {
         if (response.text?.trim() && !response.streaming) last = row;
         else if (response.streaming) last = null;
+      } else if (last && verificationEntries.has(row)) {
+        verifications.set(last, verificationEntries.get(row));
       } else if (row.matches(".rt-c--tool, .rt-c--agent, .rt-c--error, .rt-c--interruption, .rt-c--stopped")) {
         last = null;
       }
@@ -559,6 +603,23 @@
     for (const row of log.querySelectorAll(".rt-c--ai")) {
       const response = responseParts.get(row);
       if (!response) continue;
+      const verification = verifications.get(row);
+      if (response.verification !== verification) {
+        response.verification = verification;
+        row.querySelector(".rt-c__evidence")?.remove();
+        if (verification) {
+          const evidence = document.createElement("div");
+          evidence.className = "rt-c__evidence";
+          const tests = verification.tests || [];
+          const target = `data-code-verification="${E(verification.id)}"`;
+          evidence.innerHTML = tests.length ? `<b>Verification</b><ul>${tests.map((test, index) =>
+            `<li><button type="button" class="rt-c__evidence-link" ${target} data-code-test-index="${index}">
+              <strong>${E(VERIFICATION_LABELS[verificationOutcome(test.status)])}</strong> <code>${E(test.command)}</code>
+              ${test.phase ? `<span>${E(test.phase)}</span>` : ""}</button></li>`).join("")}</ul>`
+            : `<button type="button" class="rt-c__evidence-link" ${target}>View verification</button>`;
+          row.insertBefore(evidence, row.querySelector(":scope > .rt-created"));
+        }
+      }
       W.StrataRichLive?.deliverablesAtEnd?.(row, {
         files: response.streaming ? [] : response.files,
         chapter: eligible.has(row) ? response : null,
@@ -698,7 +759,7 @@
         if (b && c && c.undone) { b.disabled = true; b.textContent = "Undone"; }
       }
       updateActivity();
-      updateDeliverables();
+      updateReplyActions();
       if (follow) scroller.scrollTop = scroller.scrollHeight;
       used = typeof d.used === "number" ? d.used : used;
       contextBudget = d.context_budget || null;
@@ -738,15 +799,33 @@
     if (!sameRunTarget(target)) throw new Error("The open Code session has changed.");
   }
 
-  async function openVerification(target) {
+  const returnToReply = document.createElement("button");
+  returnToReply.type = "button";
+  returnToReply.className = "rt-c__evidence-link rt-c__evidence-back";
+  returnToReply.textContent = "← Back to reply";
+
+  async function openVerification(target, origin) {
     await selectVerificationSession(target);
     if (!nodes.has(target.card)) await poll();
     const card = nodes.get(target.card);
-    if (!card || !sameRunTarget(target)) throw new Error("The Verification card could not be found in this session.");
+    if (!card?.matches(".rt-c--verification") || !sameRunTarget(target)) throw new Error("The Verification card could not be found in this session.");
+    if (origin && !origin.isConnected) return;
+    const result = Number.isInteger(target.testIndex) ? card.querySelector(`[data-vfy-test-row="${target.testIndex}"]`) : card;
+    if (!result) throw new Error("This test result is unavailable in the Verification card.");
     W.StrataSidebar?.hide();
-    card.tabIndex = -1;
-    card.focus({preventScroll: true});
-    card.scrollIntoView({block: "center"});
+    returnToReply.remove();
+    if (origin) {
+      (result.querySelector(".rt-vfy__result-main, .rt-vfy__head") || result).append(returnToReply);
+      returnToReply.onclick = () => {
+        returnToReply.remove();
+        if (!origin.isConnected || !sameRunTarget(target)) return;
+        origin.focus({preventScroll: true});
+        origin.scrollIntoView({block: "center"});
+      };
+    }
+    result.tabIndex = -1;
+    result.focus({preventScroll: true});
+    result.scrollIntoView({block: "center"});
   }
 
   async function rerunVerification(target) {
@@ -816,6 +895,18 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
+    const fileLink = e.target.closest("[data-code-file]");
+    if (fileLink) {
+      W.StrataFiles?.openReplyFile(fileLink.dataset.codeFile, Number(fileLink.dataset.codeLine), fileLink);
+      return;
+    }
+    const testLink = e.target.closest("[data-code-verification]");
+    if (testLink && project && sid) {
+      const target = {project: project.root, session: sid, card: testLink.dataset.codeVerification,
+        testIndex: Number(testLink.dataset.codeTestIndex)};
+      openVerification(target, testLink).catch((err) => say("warn", "Could not open Verification", err.message));
+      return;
+    }
     if (e.target.closest(".rt-code__menuitem")) {
       view.querySelector(".rt-code__menu").hidden = true;
       view.querySelector("[data-code-menu]").setAttribute("aria-expanded", "false");

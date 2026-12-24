@@ -225,38 +225,52 @@
       if (request === fileRequest && proj()?.root === p.root) el.querySelector(".rt-files__list").innerHTML = `<div class="rt-sb__empty">${E(e.message)}</div>`;
     }
   }
-  async function openFile(path, line, fromSearch = false) {
+  async function openFile(path, line, fromSearch = false, origin = null) {
     const p = syncFilesProject(), el = files.el;
     if (!p) return;
     if (!W.StrataSidebar.isOpen("files")) W.StrataSidebar.show("files");
     const request = ++fileRequest;
     try {
       const d = await api(`/agent/file?project=${encodeURIComponent(p.root)}&path=${encodeURIComponent(path)}`);
-      if (request !== fileRequest || proj()?.root !== p.root) return;
+      if (request !== fileRequest || proj()?.root !== p.root || !W.StrataSidebar.isOpen("files") ||
+          (origin && !origin.isConnected)) return;
       openPath = d.path;
       const ext = (d.path.split(".").pop() || "").toLowerCase(), lang = LANG[ext];
       let html = E(d.text);
       if (W.hljs && d.text.length < 300000) {
         try { html = lang && W.hljs.getLanguage(lang) ? W.hljs.highlight(d.text, {language: lang, ignoreIllegals: true}).value : html; } catch (e) {}
       }
-      const lines = html.split("\n");
+      let lines = html.split("\n");
+      // A highlight spanning multiple lines would nest the line-number wrappers.
+      if (lines.some((row) => (row.match(/<span\b/g) || []).length !== (row.match(/<\/span>/g) || []).length)) {
+        lines = E(d.text).split("\n");
+      }
       const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) : ".";
       setFilesView(fromSearch ? "search" : "browse", true);
       const back = fromSearch ? `<button type="button" data-files-back>← Back to search results</button>`
         : `<button type="button" data-dir="${E(dir)}">← ${E(dir === "." ? p.name : dir)}</button>`;
       el.querySelector(".rt-files__crumbs").innerHTML = `${back} / <b>${E(d.path.split("/").pop())}</b>`;
       const viewer = el.querySelector(".rt-files__view");
+      const missing = line && line > lines.length;
       const rows = lines.map((text, i) => {
         const hit = i + 1 === line;
         return `<span class="rt-files__ln${hit ? " rt-files__ln--hit" : ""}"${hit ? ' tabindex="-1"' : ""} data-line="${i + 1}"><i>${i + 1}</i>${text || " "}</span>`;
       });
-      viewer.innerHTML = `<div class="rt-files__meta">${E(d.path)} · ${lines.length} lines${d.cut ? " · only the first 400 KB" : ""} · read-only</div>
+      viewer.innerHTML = `${origin ? '<div class="rt-files__reply"><button type="button" class="rt-f__btn">← Back to reply</button></div>' : ""}
+        <div class="rt-files__meta">${E(d.path)} · ${lines.length} lines${d.cut ? " · only the first 400 KB" : ""} · read-only</div>
+        ${missing ? `<div class="rt-files__meta" role="status" tabindex="-1">Line ${line} is outside ${d.cut ? "the portion shown" : "the current file"}.</div>` : ""}
         <pre class="rt-files__code hljs">${rows.join("\n")}</pre>`;
+      viewer.querySelector(".rt-files__reply button")?.addEventListener("click", () => {
+        W.StrataSidebar.hide();
+        if (!origin.isConnected) return;
+        origin.focus({preventScroll: true});
+        origin.scrollIntoView({block: "nearest"});
+      });
       W.StrataSidebar.sub(d.path);
-      const target = line && viewer.querySelector(`[data-line="${line}"]`);
+      const target = line && viewer.querySelector(missing ? '[role="status"]' : `[data-line="${line}"]`);
       if (target) {
         target.scrollIntoView({block: "center"});
-        if (fromSearch) target.focus({preventScroll: true});
+        if (fromSearch || origin) target.focus({preventScroll: true});
       }
     } catch (e) {
       if (request === fileRequest && proj()?.root === p.root && typeof toast === "function") toast("warn", "Could not open the file", e.message);
@@ -272,7 +286,7 @@
     const m = sum.textContent.trim();
     if (m) openFile(m.replace(/\\/g, "/"));
   }, true);
-  W.StrataFiles = {openFile};
+  W.StrataFiles = {openFile, openReplyFile: (path, line, origin) => openFile(path, line, false, origin)};
 
   // ================================================================== Preview
   let url = null, job = null, opened = false, width = "full";
