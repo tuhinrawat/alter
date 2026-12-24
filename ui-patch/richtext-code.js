@@ -428,41 +428,82 @@
     }
   }
   const VERIFICATION_LABELS = {
-    passed: "Passed", failed: "Failed", not_run: "Not run", incomplete: "Unconfirmed",
+    passed: "Passed", failed: "Failed", not_run: "Not run", skipped: "Skipped", incomplete: "Unconfirmed",
     earlier: "Earlier version reviewed", findings: "Findings", reviewed: "Reviewed",
     met: "Reported met", confirmed: "Confirmed by terminal", finding: "Finding"
   };
-  const checkBadge = (status) => `<span class="rt-vfy__status rt-vfy__status--${E(status)}">${E(VERIFICATION_LABELS[status] || status)}</span>`;
+  const checkBadge = (status, label = VERIFICATION_LABELS[status] || status) =>
+    `<span class="rt-vfy__status rt-vfy__status--${E(status)}">${E(label)}</span>`;
+  function verificationOutcome(status) {
+    if (status === "not_run" || status === "skipped") return "skipped";
+    return status === "passed" || status === "failed" ? status : "incomplete";
+  }
+
   function drawVerification(el, e) {
     el.className = "rt-c rt-c--verification";
-    const review = e.review;
-    const files = e.files.map((file) => `<li><code>${E(file.path)}</code>
-      ${file.checks.length ? `<ul>${file.checks.map((c) => `<li>${E(c.name)} ${checkBadge(c.status)}
-        ${c.detail ? `<pre>${E(c.detail)}</pre>` : ""}</li>`).join("")}</ul>` : checkBadge("not_run")}</li>`).join("");
-    const tests = e.tests.map((test) => `<li><div><code title="${E(test.cwd || "")}">${E(test.command)}</code> ${checkBadge(test.status)}</div>
-      <div class="rt-vfy__detail">${E(test.phase)}${Number.isInteger(test.exit) ? ` · Exit ${test.exit}` : ""}
-        ${Number.isInteger(test.count) ? ` · ${test.count} ${test.count === 1 ? "test" : "tests"}` : ""}</div>
-      ${test.detail ? `<div class="rt-vfy__detail">${E(test.detail)}</div>` : ""}
-      ${test.tracked ? `<div class="rt-vfy__files" data-vfy-files="${E(test.id)}" hidden></div>` : ""}
-      ${test.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
-      </li>`).join("");
+    const files = (e.files || []).map((file) => ({
+      ...file,
+      checks: file.checks?.length ? file.checks : [{name: "No checker available", status: "not_run"}],
+    }));
+    const tests = e.tests || [];
+    const review = e.review || {status: "not_run", detail: "No request review was recorded."};
+    const counts = {failed: 0, passed: 0, skipped: 0, incomplete: 0};
+    for (const result of [...files.flatMap((file) => file.checks), ...tests]) {
+      counts[verificationOutcome(result.status)]++;
+    }
+    const summary = Object.entries(counts).filter(([, count]) => count).map(([state, count]) =>
+      `<li>${checkBadge(state, `${count} ${VERIFICATION_LABELS[state].toLowerCase()}`)}</li>`).join("");
+
+    const testRows = tests.map((test) => {
+      const meta = [test.phase, Number.isInteger(test.exit) ? `Exit ${test.exit}` : "",
+        Number.isInteger(test.count) ? `${test.count} ${test.count === 1 ? "test" : "tests"} reported` : ""].filter(Boolean);
+      return `<li class="rt-vfy__result">
+        ${checkBadge(verificationOutcome(test.status))}
+        <div class="rt-vfy__result-main">
+          <code title="${E(test.cwd || "")}">${E(test.command)}</code>
+          ${meta.length ? `<div class="rt-vfy__detail">${meta.map(E).join(" · ")}</div>` : ""}
+          ${test.detail ? `<div class="rt-vfy__reason">${E(test.detail)}</div>` : ""}
+          ${test.tracked ? `<div class="rt-vfy__files" data-vfy-files="${E(test.id)}" hidden></div>` : ""}
+          ${test.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
+        </div>
+      </li>`;
+    }).join("");
+    const fileRows = files.flatMap((file) => file.checks.map((check) => `<li class="rt-vfy__result">
+      ${checkBadge(verificationOutcome(check.status))}
+      <div class="rt-vfy__result-main">
+        <code>${E(file.path)}</code><div class="rt-vfy__detail">${E(check.name)}</div>
+        ${check.detail ? `<pre class="rt-vfy__reason">${E(check.detail)}</pre>` : ""}
+      </div>
+    </li>`)).join("");
     const requirements = (review.requirements || []).map((r) => `<li>${E(r.text)} ${checkBadge(r.status)}</li>`).join("");
     const findings = (review.findings || []).map((finding) => `<li>${E(finding)}</li>`).join("");
     const wasOpen = el.querySelector(".rt-vfy__review")?.open;
-    el.innerHTML = `<div class="rt-vfy__heading">Verification</div>
-      <div class="rt-vfy__stage"><b>File checks</b>
-        ${files ? `<ul>${files}</ul>` : `<span class="rt-vfy__detail">No Code edits recorded in this run.</span>`}
-        ${e.file_count > e.files.length ? `<div class="rt-vfy__detail">Showing ${e.files.length} of ${e.file_count} edited files.</div>` : ""}</div>
-      <div class="rt-vfy__stage"><b>Project tests</b>
-        ${tests ? `<ul>${tests}</ul>` : `<span class="rt-vfy__detail">No test command recorded in this run.</span>`}
-        ${e.awaits_rerun ? `<div class="rt-vfy__detail">No test command recorded after the last edit.</div>` : ""}
-        ${e.test_runs > e.tests.length ? `<div class="rt-vfy__detail">Showing ${e.tests.length} of ${e.test_runs} recorded commands.</div>` : ""}</div>
-      <div class="rt-vfy__stage"><b>Local request review</b> ${checkBadge(review.status)}
+    const shortened = e.test_runs > tests.length || e.file_count > files.length;
+    el.innerHTML = `<header class="rt-vfy__head">
+        <h3 class="rt-vfy__heading">Verification</h3>
+        ${summary ? `<ul class="rt-vfy__summary" aria-label="Recorded file checks and test runs">${summary}</ul>` : ""}
+      </header>
+      ${e.awaits_rerun ? '<div class="rt-vfy__notice">No test command recorded after the last edit.</div>' : ""}
+      ${shortened ? '<div class="rt-vfy__detail rt-vfy__scope">Counts cover the results shown below.</div>' : ""}
+      <section class="rt-vfy__stage">
+        <h4>Project tests</h4>
+        ${testRows ? `<ul class="rt-vfy__results">${testRows}</ul>` : '<div class="rt-vfy__detail">No test command recorded in this run.</div>'}
+        ${e.test_runs > tests.length ? `<div class="rt-vfy__detail">Showing ${tests.length} of ${E(e.test_runs)} recorded commands.</div>` : ""}
+      </section>
+      <section class="rt-vfy__stage">
+        <h4>File checks</h4>
+        ${fileRows ? `<ul class="rt-vfy__results">${fileRows}</ul>` : '<div class="rt-vfy__detail">No Code edits recorded in this run.</div>'}
+        ${e.file_count > files.length ? `<div class="rt-vfy__detail">Showing ${files.length} of ${E(e.file_count)} edited files.</div>` : ""}
+      </section>
+      <section class="rt-vfy__stage">
+        <div class="rt-vfy__review-head"><h4>Local request review</h4>
+          ${checkBadge(review.status === "not_run" ? "skipped" : review.status || "incomplete")}</div>
         ${review.detail ? `<div class="rt-vfy__detail">${E(review.detail)}</div>` : ""}
-        ${review.inputs ? `<div class="rt-vfy__detail">${review.inputs} suggested cases to check.</div>` : ""}
+        ${Number.isInteger(review.inputs) && review.inputs > 0 ? `<div class="rt-vfy__detail">${review.inputs} suggested cases to check.</div>` : ""}
         ${requirements || findings ? `<details class="rt-vfy__review"${wasOpen ? " open" : ""}><summary>Review details</summary>
-          ${requirements ? `<ul>${requirements}</ul>` : ""}${findings ? `<b>Findings</b><ul>${findings}</ul>` : ""}</details>` : ""}
-      </div>`;
+          ${requirements ? `<ul>${requirements}</ul>` : ""}${findings ? `<b>Findings</b><ul>${findings}</ul>` : ""}
+        </details>` : ""}
+      </section>`;
   }
   function updateTestFiles(state) {
     for (const el of log.querySelectorAll("[data-vfy-files]")) {
@@ -478,6 +519,7 @@
               state.during.length ? `<div><b>Files changed during this test</b> · ${names(state.during)}</div>` : "",
               state.unavailable.length ? `<div><b>File comparison unavailable</b> · ${names(state.unavailable)}</div>` : "",
             ].filter(Boolean);
+            el.classList.toggle("rt-vfy__notice", warnings.length > 0);
             el.innerHTML = warnings.length ? warnings.join("") +
               `<button type="button" class="rt-code__btn" data-code-rerun="${E(state.id)}">Re-run tests</button>` :
               `<div>Tracked files unchanged · ${names(state.paths)}</div>`;

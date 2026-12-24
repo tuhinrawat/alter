@@ -1713,23 +1713,48 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-job__log { margin: 10px 0; }
 .rt-job__log pre { max-height: 260px; overflow: auto; }
 
-.rt-c--verification { padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 8px; }
+.rt-c--verification { min-width: 0; padding: 12px 14px; background: var(--st-surface); border: 1px solid var(--st-line); border-radius: 12px; }
 .rt-c--interruption { display: grid; justify-items: start; gap: 6px; padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 8px; }
 .rt-c--interruption ul { margin: 0; padding-inline-start: 20px; }
 .rt-c--interruption code { overflow-wrap: anywhere; }
-.rt-vfy__heading { font-weight: 650; }
-.rt-vfy__stage { margin-top: 8px; min-width: 0; overflow-wrap: anywhere; }
-.rt-vfy__stage ul { margin: 3px 0; padding-inline-start: 20px; }
-.rt-vfy__stage li { margin-block: 2px; }
-.rt-vfy__stage pre { margin: 2px 0; white-space: pre-wrap; }
+.rt-vfy__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
+.rt-vfy__heading { margin: 0; font-size: var(--st-fs-md); font-weight: 700; }
+.rt-vfy__summary { display: flex; flex-wrap: wrap; gap: 5px; list-style: none; margin: 0; padding: 0; }
+.rt-vfy__stage { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--st-line-soft); min-width: 0; overflow-wrap: anywhere; }
+.rt-vfy__stage h4 { margin: 0 0 4px; font-size: var(--st-fs-sm); font-weight: 650; }
+.rt-vfy__results { list-style: none; margin: 0; padding: 0; }
+.rt-vfy__result { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); align-items: start; gap: 4px 10px; padding: 5px 0; }
+.rt-vfy__result + .rt-vfy__result { border-top: 1px solid var(--st-line-soft); }
+.rt-vfy__result-main > code { font-size: var(--st-fs-sm); overflow-wrap: anywhere; }
+.rt-vfy__reason { margin: 2px 0; font-size: var(--st-fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rt-vfy__detail { margin-inline-start: 6px; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
-.rt-vfy__files { margin: 4px 0 4px 6px; font-size: var(--st-fs-xs); }
+.rt-vfy__stage .rt-vfy__detail, .rt-vfy__scope { margin-inline-start: 0; }
+.rt-vfy__scope { margin-top: 6px; }
+.rt-vfy__notice { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: var(--st-warn-tint); color: var(--st-warn-text); font-size: var(--st-fs-xs); }
+.rt-vfy__files { margin-top: 4px; font-size: var(--st-fs-xs); }
 .rt-vfy__files .rt-code__btn { margin-top: 4px; }
+.rt-vfy__result .rt-c__expand { padding-inline: 0; }
 .rt-vfy__status { margin-inline-start: 4px; color: var(--st-ink-muted); font-size: var(--st-fs-xs); font-weight: 600; }
 .rt-vfy__status--passed { color: var(--rt-up); }
 .rt-vfy__status--failed, .rt-vfy__status--findings, .rt-vfy__status--finding { color: var(--rt-down); }
-.rt-vfy__review { margin-top: 4px; }
+.rt-c--verification .rt-vfy__status {
+  display: inline-block; justify-self: start; margin: 0; padding: 2px 7px; border-radius: 6px;
+  background: var(--st-surface-2); line-height: 1.4;
+}
+.rt-c--verification .rt-vfy__status--passed { background: color-mix(in srgb, var(--rt-up) 12%, var(--st-surface)); }
+.rt-c--verification :is(.rt-vfy__status--failed, .rt-vfy__status--findings, .rt-vfy__status--finding) { background: var(--st-danger-tint); color: var(--st-danger-text); }
+.rt-c--verification :is(.rt-vfy__status--incomplete, .rt-vfy__status--earlier) { background: var(--st-warn-tint); color: var(--st-warn-text); }
+.rt-vfy__review-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.rt-vfy__review { margin-top: 4px; font-size: var(--st-fs-sm); }
 .rt-vfy__review summary { cursor: pointer; }
+.rt-vfy__review ul { margin-block: 4px; padding-inline-start: 20px; }
+@media (max-width: 720px) {
+  .rt-c--verification { padding: 10px; }
+  .rt-vfy__head { flex-direction: column; align-items: flex-start; }
+  .rt-vfy__result { grid-template-columns: 5.75rem minmax(0, 1fr); gap: 4px 6px; }
+  .rt-vfy__result .rt-c__expand, .rt-vfy__files .rt-code__btn, .rt-vfy__review summary { min-height: 44px; }
+  .rt-vfy__review summary { padding-block: 12px; }
+}
 
 .rt-pc__summary { min-width: 0; overflow-wrap: anywhere; }
 .rt-pc__summary > p:first-child { margin-top: 0; }
