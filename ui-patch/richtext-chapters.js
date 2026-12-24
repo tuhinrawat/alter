@@ -82,48 +82,76 @@
     pages.scrollTop = 0;
   }
 
+  const formatLabel = (format) => format === "pdf" ? "PDF" : "Word document";
+
+  function snapshot(bubble, markdown) {
+    const heading = bubble.querySelector(":scope > h1, :scope > p:first-child > strong:first-child, :scope > h2");
+    const title = heading?.textContent.trim().replace(/\.$/, "") || "Alter chapter";
+    return {title, markdown, bubble};
+  }
+
+  function createJob({title, markdown, bubble}) {
+    const blocks = [...bubble.querySelectorAll(".st-code[data-rt-done='1']")]
+      .filter((box) => KINDS.has(box.dataset.rtLang))
+      .map((box) => ({kind: box.dataset.rtLang, source: box.querySelector(":scope > pre")?.textContent || ""}));
+    return {title, markdown, blocks};
+  }
+
+  async function request(job, format, signal) {
+    job.figures ??= await figures(job.blocks);
+    signal?.throwIfAborted();
+    const response = await fetch(W.StrataHostBase + "/chapters/export", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({format, title: job.title, markdown: job.markdown, figures: job.figures}),
+      signal, cache: "no-store",
+    });
+    if (!response.ok) {
+      const failure = await response.json().catch(() => ({}));
+      throw new Error(failure.error || "The chapter exporter did not respond. Check that the Alter host is updated.");
+    }
+    return response;
+  }
+
+  function figureWarning(job) {
+    const rendered = new Set(job.figures.map(({kind, source}) => kind + "\n" + source));
+    return job.blocks.some(({kind, source}) => !rendered.has(kind + "\n" + source))
+      ? "Some figures appear as source text." : "";
+  }
+
+  async function download(job, format, signal) {
+    const response = await request(job, format, signal);
+    const blob = await response.blob();
+    signal?.throwIfAborted();
+    const name = /filename="([a-z0-9.-]+)"/i.exec(response.headers.get("Content-Disposition") || "")?.[1];
+    const link = document.createElement("a"), url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = name || `alter-chapter.${format}`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return [`${formatLabel(format)} download started.`, figureWarning(job)].filter(Boolean).join(" ");
+  }
+
   async function render(job, format) {
     buttonState(job, true);
     const preview = format === "preview";
-    status.textContent = preview ? "Preparing the chapter preview…" : `Creating the ${format === "pdf" ? "PDF" : "Word document"}…`;
+    status.textContent = preview ? "Preparing the chapter preview…" : `Creating the ${formatLabel(format)}…`;
     try {
-      if (!job.figures) job.figures = await figures(job.blocks);
-      if (active !== job) return;
-      const payload = {format, title: job.title, markdown: job.markdown, figures: job.figures};
-      const response = await fetch(W.StrataHostBase + "/chapters/export", {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
-        signal: job.abort.signal, cache: "no-store",
-      });
-      if (!response.ok) {
-        const failure = await response.json().catch(() => ({}));
-        throw new Error(failure.error || "The chapter exporter did not respond. Check that the Alter host is updated.");
-      }
       if (preview) {
+        const response = await request(job, format, job.abort.signal);
         const result = await response.json();
         if (active !== job) return;
         if (!Array.isArray(result.pages) || !result.pages.length) throw new Error("No preview pages were returned.");
         showPages(result);
-        job.limited = result.limited;
         job.ready = true;
+        status.textContent = [
+          result.limited ? "The preview shows the first pages. The PDF contains the full chapter." : "",
+          figureWarning(job)
+        ].filter(Boolean).join(" ");
       } else {
-        const blob = await response.blob();
-        if (active !== job) return;
-        const name = /filename="([a-z0-9.-]+)"/i.exec(response.headers.get("Content-Disposition") || "")?.[1];
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = name || `alter-chapter.${format}`;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-      }
-      if (active === job) {
-        const saved = preview ? "" : "Download started. ";
-        const included = new Set(job.figures.map((figure) => figure.kind + "\n" + figure.source));
-        const hasSource = job.blocks.some(({kind, source}) => !included.has(kind + "\n" + source));
-        status.textContent = saved + (job.limited ? "The preview shows the first pages. The PDF contains the full chapter. " : "") +
-          (hasSource ? "Some figures could not be rendered and appear as source text." : "");
+        const message = await download(job, format, job.abort.signal);
+        if (active === job) status.textContent = message;
       }
     } catch (error) {
       if (active === job) status.textContent = error?.message || "Chapter export failed.";
@@ -132,14 +160,9 @@
     }
   }
 
-  function open(button, bubble, markdown) {
+  function open(button, chapter) {
     if (active || dialog.open) return;
-    const heading = bubble.querySelector(":scope > h1, :scope > p:first-child > strong:first-child, :scope > h2");
-    const title = heading?.textContent.trim().replace(/\.$/, "") || "Alter chapter";
-    const blocks = [...bubble.querySelectorAll(".st-code[data-rt-done='1']")]
-      .filter((box) => KINDS.has(box.dataset.rtLang))
-      .map((box) => ({kind: box.dataset.rtLang, source: box.querySelector(":scope > pre")?.textContent || ""}));
-    const job = {button, title, markdown, blocks, abort: new AbortController(), ready: false};
+    const job = {...createJob(chapter), button, abort: new AbortController(), ready: false};
     active = job;
     dialog.showModal();
     render(job, "preview");
@@ -159,25 +182,45 @@
     if (job?.button.isConnected) job.button.focus();
   });
 
-  function attach(el, bubble, message, streaming) {
-    const meta = el.querySelector(".st-msg__meta, .rt-response__actions");
-    if (!meta) return;
-    let button = meta.querySelector("[data-rt-chapter]");
-    if (streaming || !message.text?.trim()) {
-      if (button) button.hidden = true;
-      return;
+  const chapters = new WeakMap();
+
+  function attach(row, bubble, markdown) {
+    let controls = chapters.get(row);
+    if (!controls) {
+      row.innerHTML = `
+        <span class="rt-created__name"></span>
+        <div class="rt-created__actions" role="group" aria-label="Chapter actions">
+          <button type="button" class="st-btn st-btn--secondary" data-chapter="preview" aria-haspopup="dialog" aria-label="Preview chapter">Preview</button>
+          <button type="button" class="st-btn st-btn--secondary" data-chapter="pdf" aria-label="Download chapter as PDF">PDF</button>
+          <button type="button" class="st-btn st-btn--secondary" data-chapter="docx" aria-label="Download chapter as Word">Word</button>
+        </div>
+        <div class="rt-created__status" role="status"></div>`;
+      const name = row.querySelector(".rt-created__name");
+      const notice = row.querySelector(".rt-created__status");
+      const actions = row.querySelector(".rt-created__actions");
+      const buttons = [...actions.querySelectorAll("button")];
+      controls = {name};
+      chapters.set(row, controls);
+      actions.addEventListener("click", async (event) => {
+        const button = event.target.closest("[data-chapter]");
+        if (!button || actions.getAttribute("aria-busy") === "true") return;
+        const format = button.dataset.chapter;
+        if (format === "preview") return open(button, controls.chapter);
+        actions.setAttribute("aria-busy", "true");
+        for (const action of buttons) action.setAttribute("aria-disabled", "true");
+        notice.textContent = `Creating the ${formatLabel(format)}…`;
+        try {
+          notice.textContent = await download(createJob(controls.chapter), format);
+        } catch (error) {
+          notice.textContent = error?.message || "Chapter export failed.";
+        } finally {
+          actions.removeAttribute("aria-busy");
+          for (const action of buttons) action.removeAttribute("aria-disabled");
+        }
+      });
     }
-    if (!button) {
-      button = document.createElement("button");
-      button.type = "button";
-      button.className = "st-btn rt-chapter__open";
-      button.dataset.rtChapter = "";
-      button.setAttribute("aria-haspopup", "dialog");
-      button.textContent = "Export chapter";
-      meta.append(button);
-    }
-    button.hidden = false;
-    button.onclick = () => open(button, bubble, message.text);
+    controls.chapter = snapshot(bubble, markdown);
+    if (controls.name.textContent !== controls.chapter.title) controls.name.textContent = controls.chapter.title;
   }
 
   W.AlterChapters = {attach};

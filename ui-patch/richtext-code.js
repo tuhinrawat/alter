@@ -306,7 +306,7 @@
       if (!response) {
         el.innerHTML = `<span class="rt-c__thinking" hidden>Waiting for output…</span>
           <details class="rt-c__reason" hidden><summary>Thinking</summary><div></div></details>
-          <div class="st-bubble rt-c__md"></div><div class="rt-response__actions"></div>`;
+          <div class="st-bubble rt-c__md"></div>`;
         response = {bubble: el.querySelector(".rt-c__md")};
         responseParts.set(el, response);
       }
@@ -335,7 +335,7 @@
       W.StrataRichLive?.enhance(el, bubble, response);
     } else if (e.kind === "files") {
       el.className = "rt-c";
-      W.StrataRichLive?.filesAtEnd?.(el, e.files);
+      W.StrataRichLive?.deliverablesAtEnd?.(el, {files: e.files});
     } else if (e.kind === "tool" && e.name === "delegate") {
       el.hidden = true;                                  // the helper's own card shows this step
     } else if (e.kind === "tool") {
@@ -497,8 +497,7 @@
     });
   }
 
-  function updateChapterActions() {
-    if (!W.AlterChapters) return;
+  function updateDeliverables() {
     const candidates = [];
     let last = null;
     for (const row of log.children) {
@@ -518,7 +517,10 @@
     for (const row of log.querySelectorAll(".rt-c--ai")) {
       const response = responseParts.get(row);
       if (!response) continue;
-      W.AlterChapters.attach(row, response.bubble, response, !eligible.has(row));
+      W.StrataRichLive?.deliverablesAtEnd?.(row, {
+        files: response.streaming ? [] : response.files,
+        chapter: eligible.has(row) ? response : null,
+      });
     }
   }
   // ------------------------------------------------------------------ the frontier status bar (M3)
@@ -654,7 +656,7 @@
         if (b && c && c.undone) { b.disabled = true; b.textContent = "Undone"; }
       }
       updateActivity();
-      updateChapterActions();
+      updateDeliverables();
       if (follow) scroller.scrollTop = scroller.scrollHeight;
       used = typeof d.used === "number" ? d.used : used;
       contextBudget = d.context_budget || null;

@@ -179,9 +179,12 @@
         if (bubble) {
           try {
             chatActivity(bubble, m, streaming);
-            const reply = {text: m.text, files: m.rtFiles, streaming};
+            const reply = {text: m.text, streaming};
             enhance(el, bubble, reply);
-            W.AlterChapters?.attach(el, bubble, reply, streaming || !!m.error || !!m.stopped);
+            deliverablesAtEnd(el, {
+              files: streaming ? [] : m.rtFiles,
+              chapter: !streaming && !m.error && !m.stopped ? {bubble, text: m.text} : null
+            });
           } catch (e) { console.warn("richtext:", e); }
         }
         if (bubble) restoreChatButton(bubble, m, streaming);
@@ -430,49 +433,68 @@
     return `<div style="font-family: 'Segoe UI', Calibri, sans-serif">${HTML.get.call(c)}</div>`;
   }
 
-  function filesAtEnd(el, files) {
+  function deliverablesAtEnd(el, {files, chapter}) {
     let card = el.querySelector(":scope > .rt-created");
-    const rows = (files || []).filter((file) => file && /^[0-9a-f]{32}$/.test(file.id));
-    if (!rows.length) { if (card) card.remove(); return; }
-    const key = JSON.stringify(rows);
-    if (card?.dataset.files === key) return;
+    const seen = new Set();
+    const rows = (Array.isArray(files) ? files : []).filter((file) => {
+      if (!file || !/^[0-9a-f]{32}$/.test(file.id) || seen.has(file.id)) return false;
+      seen.add(file.id);
+      return true;
+    });
+    const hasChapter = !!(chapter?.text?.trim() && W.AlterChapters);
+    if (!rows.length && !hasChapter) { card?.remove(); return; }
     if (!card) {
       card = document.createElement("section");
       card.className = "rt-created";
-      card.setAttribute("aria-label", "Created files");
+      card.setAttribute("aria-label", "Deliverables");
+      card.innerHTML = '<strong>Deliverables</strong><div class="rt-created__row" data-deliverable-chapter hidden></div><ul hidden></ul>';
       el.append(card);
+      card.addEventListener("click", fileAction);
     }
-    card.dataset.files = key;
-    card.innerHTML = '<strong>Created files</strong><ul>' + rows.map((file) =>
-      `<li><a href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}">${E(file.name)}</a>` +
-      (file.preview ? `<button type="button" class="st-btn" data-rt-file-preview="${file.id}">Open preview</button>` : "") +
-      "</li>").join("") + "</ul>";
-    card.onclick = async (event) => {
-      const target = event.target.closest("[data-rt-file], [data-rt-file-preview]");
-      if (!target) return;
-      event.preventDefault();
-      try {
-        if (target.dataset.rtFilePreview) {
-          const r = await fetch(W.StrataHostBase + "/artifacts/preview", {method: "POST",
-            headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: target.dataset.rtFilePreview})});
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.error);
-          await W.StrataPreview.openPage(data.id);
-          return;
-        }
-        const r = await fetch(target.href, {cache: "no-store"});
-        if (!r.ok) throw new Error("This file is no longer available.");
-        const link = document.createElement("a"), url = URL.createObjectURL(await r.blob());
-        link.href = url;
-        link.download = target.textContent;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-      } catch (error) {
-        if (typeof toast === "function") toast("warn", "Could not open file", error.message);
+    const chapterRow = card.querySelector("[data-deliverable-chapter]");
+    chapterRow.hidden = !hasChapter;
+    if (hasChapter) W.AlterChapters.attach(chapterRow, chapter.bubble, chapter.text);
+
+    const list = card.querySelector("ul"), key = JSON.stringify(rows);
+    if (list.dataset.files !== key) {
+      list.dataset.files = key;
+      list.hidden = !rows.length;
+      list.innerHTML = rows.map((file) => {
+        const name = E(file.name || "Created file");
+        return `<li class="rt-created__row"><span class="rt-created__name">${name}</span>
+          <div class="rt-created__actions">
+            ${file.preview ? `<button type="button" class="st-btn st-btn--secondary" data-rt-file-preview="${file.id}" aria-label="Preview ${name}">Preview</button>` : ""}
+            <a class="st-btn st-btn--secondary" href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}" download="${name}" aria-label="Download ${name}">Download</a>
+          </div></li>`;
+      }).join("");
+    }
+  }
+
+  async function fileAction(event) {
+    const target = event.target.closest("[data-rt-file], [data-rt-file-preview]");
+    if (!target) return;
+    event.preventDefault();
+    try {
+      if (target.dataset.rtFilePreview) {
+        const r = await fetch(W.StrataHostBase + "/artifacts/preview", {method: "POST",
+          headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: target.dataset.rtFilePreview})});
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error);
+        await W.StrataPreview.openPage(data.id);
+        return;
       }
-    };
+      const r = await fetch(target.href, {cache: "no-store"});
+      if (!r.ok) throw new Error("This file is no longer available.");
+      const link = document.createElement("a"), url = URL.createObjectURL(await r.blob());
+      link.href = url;
+      link.download = target.download;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (error) {
+      if (typeof toast === "function") toast("warn", "Could not open file", error.message);
+    }
   }
 
   function enhance(el, bubble, reply) {
@@ -486,7 +508,6 @@
     }
     contents(el, bubble, streaming);
     richButton(el, reply, streaming);
-    filesAtEnd(el, streaming ? [] : reply.files);
   }
   function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message
   // after highlight.js arrives: colour the blocks already on screen in place (a reply that is streaming keeps its element)
@@ -548,6 +569,6 @@
   new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
     .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  W.StrataRichLive = {morph, activity, enhance, filesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
+  W.StrataRichLive = {morph, activity, enhance, deliverablesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
   redrawAll();
 })(window);

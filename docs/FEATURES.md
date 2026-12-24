@@ -4,16 +4,16 @@ Everything Alter adds to Strata, and how each piece works.
 
 ## Chat and Code replies
 
-Use **Export chapter** under a finished Chat or Code reply to see its paginated PDF preview. Choose **Download PDF** or
-**Download Word** in the preview. Headings, tables, equations, and code carry into both downloads. Rendered Mermaid
-diagrams and charts are embedded as figures. If a figure cannot render, its source stays visible. The exporter works
+At the end of a finished Chat or Code reply, **Deliverables** groups the chapter and any created files.
+Choose **Preview** to see the paginated view, or **PDF** or **Word** to download directly. Headings, tables, equations, and
+code carry into both downloads. Rendered Mermaid diagrams and charts are embedded as figures. If a figure cannot render, its source stays visible. The exporter works
 locally and previews the selected reply, so it does not need another model call. Install Quarto on the PC running Alter
 before exporting a chapter. [Quarto for Windows](https://quarto.org/docs/get-started/)
 
 Click the context meter in Chat or Code to see its breakdown. In Chat, the meter compares the estimated working text
 against the model window and shows the separate summary trigger in the breakdown. Older messages remain visible after
-they have been summarized for the model. The **Created files** section below a reply links the outputs Alter recorded
-during that reply. Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relative/path`.
+they have been summarized for the model. The **Deliverables** section links the outputs Alter recorded during that reply.
+Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relative/path`.
 
 - **Markdown:** headings, nested and numbered lists, task lists, aligned tables with **Copy table** and **Copy CSV**,
   callouts (`> [!NOTE]`, `[!WARNING]` ...), strikethrough, links, and **Copy formatted** for a whole answer.
