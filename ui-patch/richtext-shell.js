@@ -51,7 +51,7 @@
           ${mine(i) ? `<button type="button" class="st-btn st-btn--primary rt-approve__run" data-shell-decide="allow" data-id="${E(i.id)}">${i.diff ? "Apply" : i.kind === "desktop" ? (i.steps && i.steps.length > 1 ? `Allow all ${i.steps.length}` : "Allow") : i.kind === "outbound" ? "Send" : "Run"}</button>` : ""}</span></div>
         ${mine(i) ? "" : `<div class="rt-approve__other">Asked by a reply in another Strata tab or window, so it can only be run from there.</div>`}
       </div>`).join("");
-    if (document.hidden === false) bar.querySelector(".rt-approve__run")?.scrollIntoView({block: "nearest"});
+    if (document.hidden === false && !bar.closest("dialog")) bar.querySelector(".rt-approve__run")?.scrollIntoView({block: "nearest"});
   }
   async function poll() {
     try {

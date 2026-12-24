@@ -1,10 +1,11 @@
 // richtext-terminal.js - the Terminal panel of Strata's chat: what the persistent terminal (<Alter>\shell-tool\terminal_host.py)
 // ran, live, newest at the top. The ten newest runs stay in view; older ones fold into a collapsible you open if you want them.
 // The bar at the bottom runs a command you type, like Claude Code's prompt. A Terminal button in the message bar opens and
-// closes it; it opens by itself when a command starts. Restart gives a fresh PowerShell.
+// closes it; on desktop it opens by itself when a command starts. Restart gives a fresh PowerShell.
 "use strict";
 (function (W) {
   const BASE = window.StrataHostBase;
+  const phone = W.matchMedia("(max-width: 720px)");
   const E = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const composer = document.querySelector(".st-composer");
   const barRow = composer && composer.querySelector(".st-composer__bar");
@@ -15,7 +16,7 @@
   panel.innerHTML = `<div class="rt-term__head"><span class="rt-term__title">Terminal</span><span class="rt-term__cwd"></span>
     <span class="rt-term__btns"><button type="button" class="rt-term__btn" data-term-restart title="Start a fresh PowerShell: earlier variables and settings are dropped">Restart</button>
     <button type="button" class="rt-term__btn" data-term-close aria-label="Close the terminal panel">✕</button></span></div>
-    <div class="rt-term__runbar"><span class="rt-term__prompt">PS &gt;</span><input class="rt-term__input" type="text" placeholder="Run a command… (Enter runs it, ↑ recalls the last)" autocomplete="off" spellcheck="false"></div>
+    <form class="rt-term__runbar"><span class="rt-term__prompt">PS &gt;</span><input class="rt-term__input" type="text" aria-label="PowerShell command" placeholder="Run a command…" autocomplete="off" spellcheck="false"><button type="submit" class="rt-term__btn rt-term__submit">Run</button></form>
     <div class="rt-term__body" tabindex="0"><div class="rt-term__empty">No commands yet. When Qwen runs one (after you approve it), it shows here live.</div></div>`;
   composer.parentNode.insertBefore(panel, composer);
   const body = panel.querySelector(".rt-term__body");
@@ -178,7 +179,7 @@
       if (d.entries.length) latestId = d.entries[d.entries.length - 1].id;    // the newest run stays open on its own
       arrange(d.entries);
       const shown = W.StrataSidebar ? W.StrataSidebar.isOpen("terminal") : !panel.hidden;
-      if (runningNow.length && !autoOpened && !shown) { autoOpened = true; open(true); }
+      if (runningNow.length && !autoOpened && !shown && !phone.matches) { autoOpened = true; open(true); }
       badge.hidden = !runningNow.length; badge.textContent = runningNow.length ? String(runningNow.length) : "";
       if (!W.StrataSidebar) btn.hidden = false;      // docked in the sidebar: the strip opens it
     } catch (e) { failures++; reachable = false; }
@@ -213,9 +214,9 @@
       poll();
     }
   });
+  input.form.addEventListener("submit", (e) => { e.preventDefault(); runUserCommand(); });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); runUserCommand(); }
-    else if (e.key === "ArrowUp" && history.length) { e.preventDefault(); hi = Math.max(0, hi - 1); input.value = history[hi] || ""; }
+    if (e.key === "ArrowUp" && history.length) { e.preventDefault(); hi = Math.max(0, hi - 1); input.value = history[hi] || ""; }
     else if (e.key === "ArrowDown") { e.preventDefault(); hi = Math.min(history.length, hi + 1); input.value = hi === history.length ? "" : history[hi] || ""; }
   });
   setInterval(() => {

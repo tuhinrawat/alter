@@ -273,7 +273,7 @@
 .rt-mode { display: inline-flex; border: 1px solid var(--st-line); border-radius: 999px; padding: 2px; gap: 2px; background: var(--st-surface-2); }
 .rt-mode button { font: 600 var(--st-fs-xs) var(--st-font); border: 0; border-radius: 999px; padding: 5px 12px; background: transparent; color: var(--st-ink-muted); cursor: pointer; }
 .rt-mode button[aria-checked="true"] { background: var(--st-accent); color: var(--st-accent-ink); }
-.rt-code { max-width: min(100%, 1100px); width: 100%; margin: 0 auto; padding: var(--st-s-4) var(--st-s-6) var(--st-s-6); box-sizing: border-box;
+.rt-code { max-width: min(100%, 1100px); width: 100%; margin: 0 auto; padding: var(--st-s-4) var(--st-s-6) calc(24px + var(--rt-code-approval-space, 0px)); box-sizing: border-box;
   display: flex; gap: 12px; align-items: flex-start; }
 /* Terminal look: the bar reads like a shell prompt - dark glass, phosphor green, monospace. Fixed colours on purpose:
    a terminal window does not follow the page theme. Scoped to the bar, so the rail, Git panel and dialogs keep their own colours.
@@ -877,50 +877,90 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .rt-dev__here { font-size: var(--st-fs-xs); padding: 8px 10px; border-radius: var(--st-r-md); background: var(--st-accent-tint); color: var(--st-accent-text); }
 .rt-dev__warn { font-size: var(--st-fs-xs); color: var(--st-warn-text); margin: 0; }
 
-/* ---- Phone layout (richtext-mobile.js); desktop is unchanged */
-.rt-m__chats, .rt-m__more { display: none; }
+/* ---- Phone layout (richtext-mobile.js) */
+.rt-m__chats, .rt-m__more, .rt-m__approve { display: none; }
 .rt-msheet[hidden] { display: none; }
+.rt-m__sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+.rt-term__submit { display: none; }
 @media (max-width: 720px) {
-  header.st-header { gap: 4px; padding-left: max(6px, env(safe-area-inset-left)); padding-right: max(6px, env(safe-area-inset-right));
-    padding-top: env(safe-area-inset-top); height: auto; min-height: 52px; }
-  .rt-m__chats, .rt-m__more { display: inline-grid; place-items: center; width: 40px; height: 40px; font-size: 20px; position: relative; flex: none; }
+  :root {
+    --rt-mobile-header: calc(48px + env(safe-area-inset-top));
+    --rt-mobile-gutter: clamp(8px, 2.5vw, 16px);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body { height: var(--rt-mobile-height, 100dvh); }
+  header.st-header {
+    gap: 6px;
+    block-size: var(--rt-mobile-header);
+    padding: env(safe-area-inset-top) max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left));
+  }
+  .rt-m__chats, .rt-m__more { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; font-size: 20px; position: relative; flex: none; }
   .rt-m__dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--st-warn); }
-  header .st-tabs, #unload-btn, .rt-sbstrip { display: none !important; }
-  header .st-header__brand { font-size: 17px; }
-  header .st-pill { padding: 3px 8px; font-size: 12px; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  header .rt-turbo { padding: 4px 8px; font-size: 12px; min-height: 0; white-space: nowrap; }
-  #theme-btn { display: none; }
-  /* the chat list: a full-screen drawer instead of a rail */
+  header .st-tabs, header .rt-turbo, #unload-btn, #theme-btn, .rt-sbstrip { display: none !important; }
+  header.st-header .st-header__brand[data-alter] { flex: none; gap: 6px; font-size: 17px; }
+  header.st-header #pill { flex: 0 1 auto; min-width: 0; padding: 0 8px; max-width: 55%; font-size: 11px; }
+  #pill .st-pill__dot { flex: none; }
+  #pill > span:not(.st-pill__dot) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #pill #pill-text:not([hidden]) { display: block; }
+
   #sidebar:not([data-open="true"]) { display: none !important; }
-  #sidebar[data-open="true"] { position: fixed; z-index: 60; left: 0; right: 0; top: calc(52px + env(safe-area-inset-top)); bottom: 0;
-    width: auto !important; max-width: none; background: var(--st-surface); padding-bottom: env(safe-area-inset-bottom); }
-  #sidebar .chat-item__title { min-height: 44px; font-size: 16px; }
+  #sidebar[data-open="true"], .rt-sb:not([hidden]) {
+    position: fixed !important;
+    inset: var(--rt-mobile-header) 0 auto !important;
+    block-size: calc(var(--rt-mobile-height, 100dvh) - var(--rt-mobile-header));
+    width: auto !important;
+    max-width: none !important;
+    border-left: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  #sidebar[data-open="true"] { z-index: 60; background: var(--st-surface); }
+  #sidebar .chat-item__title { min-height: 44px; font-size: 15px; }
   #sidebar .chat-item__actions { opacity: 1; }
-  /* side panels open full screen */
-  .rt-sb:not([hidden]) { position: fixed !important; z-index: 55; left: 0 !important; right: 0 !important; top: calc(52px + env(safe-area-inset-top));
-    bottom: 0; width: auto !important; max-width: none !important; border-left: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .rt-sb:not([hidden]) { z-index: 55; }
   .rt-sb__grip { display: none; }
-  .rt-sb__x { min-width: 40px; min-height: 40px; font-size: 18px; }
-  /* the message box: full width, no iOS zoom on focus, above the home bar */
-  #composer, .st-composer { margin-left: 6px; margin-right: 6px; margin-bottom: max(6px, env(safe-area-inset-bottom)); }
-  #composer textarea, .st-composer textarea, .rt-int .st-input, .rt-dev input { font-size: 16px !important; }
-  main { padding-left: 0; padding-right: 0; }
-  /* approvals: big, easy targets */
-  .rt-approve__item .st-btn, .rt-approve__item button { min-height: 44px; min-width: 88px; font-size: 15px; }
-  .st-btn { min-height: 36px; }
+  .rt-sb__x { min-width: 44px; min-height: 44px; font-size: 18px; }
+
+  main { min-inline-size: 0; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+  .chat-main { min-block-size: 0; }
+  .chat-scroll { overflow-x: hidden; }
+  .chat { padding: var(--rt-mobile-gutter); gap: 16px; }
+  .chat .st-msg { min-width: 0; margin-inline: 0; }
+  .st-msg--user .st-bubble { font-size: 15px; line-height: 1.45; padding: 8px 10px; }
+  :is(.st-bubble, .rt-c__md) { overflow-wrap: anywhere; }
+  :is(.st-bubble, .rt-c__md) :is(img, video) { max-width: 100%; height: auto; }
+  :is(.st-bubble, .rt-c__md) :is(table, .katex-display) { display: block; max-width: 100%; overflow-x: auto; }
+  :is(.st-bubble, .rt-c__md) pre { max-width: 100%; overflow: auto; }
+  .chat-empty__title { font-size: 26px; }
+  .composer-wrap { padding: 0 var(--rt-mobile-gutter) max(6px, env(safe-area-inset-bottom)); }
+  #composer.st-composer { margin: 0 auto; }
+  :is(#sidebar, .rt-sb, .rt-pick) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: 16px; }
+  .rt-term__submit { display: inline-block; min-width: 52px; min-height: 44px; flex: none; }
+  .rt-pick { max-inline-size: calc(100% - 16px); max-block-size: calc(var(--rt-mobile-height, 100dvh) - 20px); overflow: auto; }
+  .rt-m__approve { display: block; width: 100%; min-height: 44px; margin: 0 auto 6px; border-color: var(--st-warn); background: var(--st-warn-tint); color: var(--st-warn-text); }
+  .rt-m__approval-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px;
+    position: sticky; top: 0; z-index: 1; background: var(--st-surface);
+  }
+  .rt-m__approval-head button, .rt-m__approval-dialog .rt-approve__btns button { min-height: 44px; }
+  .rt-m__approval-dialog .rt-approve { padding: 0 8px; max-height: none; overflow: visible; }
+  .rt-m__approval-dialog .rt-approve__item { min-width: 0; overflow-wrap: anywhere; }
+  .rt-m__approval-dialog .rt-approve__age { flex: none; }
+  .rt-m__approval-dialog .rt-approve__btns { width: 100%; flex-wrap: wrap; }
+  .rt-m__approval-dialog .rt-approve__btns button { flex: 1 0 auto; padding-inline: 10px; }
+  .rt-m__approval-dialog :is(.rt-approve__cmd, .rt-approve__diff) { max-height: min(26dvh, 160px); }
   .st-toasts { left: 8px; right: 8px; bottom: calc(90px + env(safe-area-inset-bottom)); }
-  .rt-int__grid { grid-template-columns: 1fr 1fr; }
+  .rt-int__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   pre, .rt-files__code { font-size: 12px; }
-  table { display: block; overflow-x: auto; }
 }
 /* the ⋯ sheet */
-.rt-msheet { position: fixed; inset: 0; z-index: 80; }
+.rt-msheet { position: fixed; inset: 0 0 auto; height: var(--rt-mobile-height, 100dvh); z-index: 80; }
 .rt-msheet__scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); }
-.rt-msheet__card { position: absolute; left: 0; right: 0; bottom: 0; max-height: 75vh; overflow: auto; background: var(--st-surface);
+.rt-msheet__card { position: absolute; left: 0; right: 0; bottom: 0; max-height: 80%; overflow: auto; background: var(--st-surface);
   border-radius: 16px 16px 0 0; padding: 8px 10px calc(14px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 30px rgba(0, 0, 0, .35); }
 .rt-msheet__grab { width: 40px; height: 4px; border-radius: 2px; background: var(--st-line); margin: 4px auto 10px; }
-.rt-msheet__items { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.rt-msheet__item { display: flex; gap: 10px; align-items: center; min-height: 52px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--st-line-soft);
+.rt-msheet__items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.rt-msheet__item { display: flex; gap: 10px; align-items: center; min-height: 46px; padding: 7px 10px; border-radius: 12px; border: 1px solid var(--st-line-soft); overflow-wrap: anywhere;
   background: var(--st-surface-2); color: var(--st-ink); font: 500 15px var(--st-font); text-align: left; cursor: pointer; }
 .rt-msheet__item em { margin-left: auto; font-style: normal; font-size: 12px; padding: 1px 7px; border-radius: 99px; background: var(--st-warn); color: #111; }
 .rt-msheet__item--warn { color: var(--st-warn-text); }
@@ -931,44 +971,30 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .rt-dev__notify .st-btn { align-self: flex-start; padding: 4px 10px; font-size: var(--st-fs-xs); min-height: 0; }
 .rt-dev__approve { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
 .rt-dev__approve .st-btn { align-self: flex-start; text-decoration: none; padding: 4px 10px; font-size: var(--st-fs-xs); min-height: 0; }
-/* phones: a little denser, so more of an answer fits on screen */
-@media (max-width: 720px) {
-  .st-bubble { font-size: 15px; line-height: 1.5; padding: 10px 12px; }
-  .st-bubble h1 { font-size: 20px; } .st-bubble h2 { font-size: 18px; } .st-bubble h3 { font-size: 16px; } .st-bubble h4 { font-size: 15px; }
-  .st-bubble pre, .st-bubble code { font-size: 12.5px; }
-  .st-msg { margin-left: 8px; margin-right: 8px; }
-  .chat-empty__title { font-size: 28px; }
-}
-/* phones: the message box is one row - [+] [text] [send] - like ChatGPT and Claude */
 .rt-m__plus { display: none; }
 @media (max-width: 720px) {
-  #composer.st-composer { display: grid; grid-template-columns: 38px 1fr 38px; grid-template-areas: "att att att" "plus input send";
-    align-items: end; column-gap: 6px; row-gap: 4px; padding: 6px; border-radius: 24px; min-height: 0; }
-  #composer > #attachments { grid-area: att; }
-  #composer > #attachments[hidden] { display: none; }
-  #composer > #input { grid-area: input; min-height: 38px; max-height: 38vh; padding: 8px 2px; margin: 0; resize: none; line-height: 1.4;
-    border: 0; background: transparent; }
+  #composer > #attachments { grid-area: att; max-width: 100%; }
+  #composer > #input { grid-area: input; min-width: 0; width: 100%; max-height: min(120px, 22dvh); margin: 0; resize: none; }
   #composer .st-composer__bar { display: contents; }
   #composer .st-composer__bar > * { display: none !important; }
-  #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) {
-    display: inline-grid !important; grid-area: send; place-items: center; width: 38px; height: 38px; min-height: 0; padding: 0; border-radius: 50%; }
-  .rt-m__plus { grid-area: plus; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--st-line);
-    background: var(--st-surface-2); color: var(--st-ink); font: 400 24px/1 var(--st-font); cursor: pointer; padding: 0; }
+  #composer .st-composer__bar > :is(#send-btn, #stop-btn):not([hidden]) {
+    display: inline-grid !important; grid-area: send; place-items: center; height: 44px; min-height: 0; padding: 0; border-radius: 50%;
+  }
+  .rt-m__plus { grid-area: plus; display: grid; place-items: center; height: 44px; border-radius: 50%; border: 1px solid var(--st-line);
+    background: var(--st-surface-2); color: var(--st-ink); font: 400 22px/1 var(--st-font); cursor: pointer; padding: 0; }
   .rt-m__plus--code { border-color: var(--st-accent); color: var(--st-accent); }
-  .rt-m__plus--code span::after { content: ""; }
-  /* the Code view uses the full width on a phone; the projects list stays in Strata's sidebar drawer, as in Chat */
-  .rt-code { display: block; }
-  /* Code mode's project bar on a phone: one row, no overflow. The project chip and the Ask select stay inline;
-     the rest (Plan, Check, Undo all, New, Stop) fold into the ⋯ menu that drops below the bar. */
-  /* sticky, not relative: loading a session scrolls the log into view (richtext-code.js), and a relative bar
-     would scroll away with it. Sticky keeps the bar pinned at the top of the viewport, like the desktop bar. */
-  .rt-code__bar { gap: 6px 8px; padding: 6px 8px; flex-wrap: nowrap; position: sticky; top: 0; z-index: 3; }
+
+  .rt-code { display: block; padding: 0 var(--rt-mobile-gutter) 8px; }
+  .rt-code__bar { gap: 4px; padding: 3px 4px; flex-wrap: nowrap; z-index: 3; }
+  .rt-code__bar :is(button, select) { min-height: 44px; }
+  .rt-code__proj { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; max-width: 100%; padding-inline: 6px; }
+  .rt-code__proj::before { content: none; }
+  .rt-code__projname { max-width: none; min-width: 0; font-size: 12px; }
   .rt-code__meta { display: none; }
-  .rt-code__right { display: flex; flex-wrap: nowrap; margin-left: auto; }
-  .rt-code__right .rt-code__iconbtn { display: none; }                              /* these live in the menu on a phone */
-  .rt-code__mmenu { display: inline-grid; margin-left: auto; }
-  /* the menu drops under the bar as a panel; its items carry the same data- attributes, so the existing
-     handlers (plan, check, undo all, new, stop) work unchanged on phones */
+  .rt-code__right { flex: none; flex-wrap: nowrap; gap: 4px; margin: 0; }
+  .rt-code__right .rt-code__iconbtn { display: none; }
+  .rt-code__modesel { max-width: clamp(68px, 22vw, 104px); }
+  .rt-code__mmenu { display: inline-grid; place-items: center; width: 44px; flex: none; }
   .rt-code__menu { position: absolute; top: 100%; right: 8px; left: 8px; z-index: 5; display: flex; flex-direction: column; gap: 6px;
     background: #0d1117; border: 1px solid rgba(74, 243, 98, .30); border-radius: var(--st-r-lg); padding: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
   .rt-code__menuitem { width: 100%; text-align: left; background: #161c22; border: 1px solid rgba(74, 243, 98, .32); color: #c9fcb0; font-family: var(--st-font-mono); }
@@ -1012,7 +1038,7 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
 .st-msg--assistant .st-bubble table, .st-msg--assistant .st-bubble .rt-stats, .st-msg--assistant .st-bubble .rt-c,
 .st-msg--assistant .st-bubble .rt-fc, .st-msg--assistant .st-bubble button { font-family: var(--rt-sans); }
 pre, code, kbd, samp, .hljs, .rt-files__code { font-family: var(--rt-mono) !important; font-variant-ligatures: var(--rt-liga, none); }
-@media (max-width: 720px) { .st-msg--assistant .st-bubble { font-size: 15.5px; line-height: 1.58; } }
+@media (max-width: 720px) { .st-msg--assistant .st-bubble { font-size: clamp(14px, 3.8vw, 15.5px); line-height: 1.5; } }
 .rt-look { display: flex; flex-direction: column; gap: 6px; }
 .rt-look__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .rt-look__card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line-soft);
@@ -1129,7 +1155,6 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 720px) {
   .rt-brand__tag, .rt-side__grip, .rt-viewmenu { display: none !important; }
   .rt-brand__word { font-size: 18px; }
-  header.st-header { height: auto; }
 }
 
 /* ---- Chat settings in the sidebar (richtext-chatsettings.js) */
@@ -1389,18 +1414,18 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .rt-msheet__note { padding: 8px 14px; color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
 #composer .st-composer__bar > #attach-btn { display: none; }   /* attach is in the + menu */
 
-/* ---- the phone's message box, as the Claude and ChatGPT apps lay it out: the words on their own row, then + ... meter, send */
+/* ---- Phone composer: keep the text, context and send controls reachable */
 @media (max-width: 720px) {
-  #composer.st-composer { grid-template-columns: 34px 1fr auto 40px; grid-template-areas: "att att att att" "input input input input" "plus . ctx send";
-    align-items: center; row-gap: 4px; column-gap: 6px; padding: 10px 10px 8px; border-radius: 22px; }
-  #composer > #input { min-height: 44px; padding: 4px 6px; font-size: 16px; line-height: 1.45; }
-  .rt-m__plus { position: relative; width: 34px; height: 34px; background: var(--st-surface); border: 1px solid var(--st-line); color: var(--st-ink-muted); font-size: 22px; }
+  #composer.st-composer { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto 44px; grid-template-areas: "att att att att" "input input input input" "plus . ctx send";
+    align-items: center; row-gap: 0; column-gap: 4px; padding: 4px 6px; border-radius: 18px; }
+  #composer > #input { min-height: 32px; padding: 5px 6px; font-size: 16px; line-height: 1.35; }
+  .rt-m__plus { position: relative; width: 44px; background: var(--st-surface); border: 1px solid var(--st-line); color: var(--st-ink-muted); font-size: 22px; }
   .rt-m__plus.rt-plus--auto { border-color: var(--st-warn); }
   .rt-m__plus.rt-plus--auto::after { content: ""; position: absolute; top: -1px; right: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--st-warn); box-shadow: 0 0 0 2px var(--st-surface); }
-  #composer .st-composer__bar > .rt-ctx:not([hidden]) { display: inline-flex !important; grid-area: ctx; justify-self: end; padding: 4px 2px; }
-  #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) { width: 40px; height: 40px; }
+  #composer .st-composer__bar > .rt-ctx:not([hidden]) { display: inline-flex !important; grid-area: ctx; justify-self: end; padding: 4px 2px; min-height: 44px; font-size: 12px; }
+  #composer .st-composer__bar > #send-btn:not([hidden]), #composer .st-composer__bar > #stop-btn:not([hidden]) { width: 44px; }
   #composer.st-composer:has(> .st-composer__bar > #stop-btn:not([hidden])) {
-    grid-template-columns: 34px minmax(0, 1fr) auto 40px 40px;
+    grid-template-columns: 44px minmax(0, 1fr) auto 44px 44px;
     grid-template-areas: "att att att att att" "input input input input input" "plus . ctx stop send";
   }
   #composer .st-composer__bar > #stop-btn:not([hidden]) { grid-area: stop; position: relative; }

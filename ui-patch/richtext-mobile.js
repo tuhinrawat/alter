@@ -1,13 +1,23 @@
-// richtext-mobile.js - Alter Remote R3: a phone layout for the same page (local add-on; desktop is unchanged).
-// Under 720 px wide: the chat list becomes a full-screen drawer behind a ☰ button, the side-panel strip becomes a ⋯ menu
-// (a bottom sheet with every panel, Monitor, About and Unload), side panels open full screen, the header loses what does
-// not fit, and the message box respects the phone's safe areas. The page also gets home-screen app tags when served
-// through Alter Remote (the gateway serves the icons and manifest).
+// Phone layout for the same Alter page, including the tool menus and approval review.
 "use strict";
 (function (W) {
   const header = document.querySelector("header.st-header");
   if (!header) return;
   const phone = W.matchMedia("(max-width: 720px)");
+  const viewport = W.visualViewport;
+  const fitViewport = () => {
+    if (phone.matches && viewport?.scale === 1) {
+      document.documentElement.style.setProperty("--rt-mobile-height", `${viewport.height}px`);
+    } else {
+      document.documentElement.style.removeProperty("--rt-mobile-height");
+    }
+  };
+  viewport?.addEventListener("resize", fitViewport);
+  phone.addEventListener("change", fitViewport);
+  fitViewport();
+  const vp = document.querySelector('meta[name="viewport"]');
+  if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content");
+
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 
   // ------------------------------------------------------------------ header buttons (shown on phones only, by CSS)
@@ -43,7 +53,12 @@
     const tabs = [...document.querySelectorAll(".st-tabs .st-tab:not([hidden])")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true")
       .map((b, i) => `<button type="button" class="rt-msheet__item" data-tab="${i}"><span class="rt-msheet__ico">◔</span><span>${E(b.textContent.trim())}</span></button>`);
     const unload = document.getElementById("unload-btn");
-    sheet.querySelector(".rt-msheet__items").innerHTML = items.join("") + tabs.join("") +
+    const update = header.querySelector(".rt-turbo");
+    const review = document.querySelector(".rt-m__approve:not([hidden])");
+    sheet.querySelector(".rt-msheet__items").innerHTML =
+      (review ? `<button type="button" class="rt-msheet__item rt-msheet__item--warn" data-review-approval>${E(review.textContent)}</button>` : "") +
+      items.join("") + tabs.join("") +
+      (update ? `<button type="button" class="rt-msheet__item" data-update${update.disabled ? " disabled" : ""}><span class="rt-msheet__ico" aria-hidden="true">↻</span><span>${E(update.textContent.trim())}</span></button>` : "") +
       (unload && !unload.disabled ? `<button type="button" class="rt-msheet__item rt-msheet__item--warn" data-unload><span class="rt-msheet__ico">⏏</span><span>${E(unload.textContent.trim() || "Unload")} the model</span></button>` : "");
     sheet.dataset.kind = "panels";
     sheet.hidden = false;
@@ -59,19 +74,23 @@
     else if (it.dataset.tab !== undefined) {
       const tabs = [...document.querySelectorAll(".st-tabs .st-tab:not([hidden])")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true");
       if (tabs[+it.dataset.tab]) tabs[+it.dataset.tab].click();
+    } else if (it.hasAttribute("data-review-approval")) {
+      document.querySelector(".rt-m__approve:not([hidden])")?.click();
+    } else if (it.hasAttribute("data-update")) {
+      header.querySelector(".rt-turbo")?.click();
     } else if (it.hasAttribute("data-unload")) {
       if (confirm("Unload the model from the PC's memory? The next message loads it again.")) document.getElementById("unload-btn").click();
     }
   });
-  // a dot on ⋯ when any panel has a badge (an approval waiting, a finished job)
-  setInterval(() => {
+  function paintMoreBadge() {
+    const pending = document.querySelector(".rt-m__approve:not([hidden])");
     const any = [...document.querySelectorAll(".rt-sbstrip__badge")].some((b) => !b.hidden && b.textContent);
-    moreBtn.querySelector(".rt-m__dot").hidden = !any;
-  }, 2000);
+    moreBtn.querySelector(".rt-m__dot").hidden = !pending && !any;
+    moreBtn.setAttribute("aria-label", pending ? "Panels and more, approval waiting" : "Panels and more");
+  }
+  setInterval(paintMoreBadge, 2000);
 
-  // ------------------------------------------------------------------ the message box: one row like ChatGPT / Claude on phones
-  // [+] [text that grows] [send]. Everything else in the box's bar (Chat / Code, attach, new chat, save, settings,
-  // terminal) moves into the + menu; the original buttons stay where they are and the menu clicks them.
+  // The + menu forwards to the composer controls that aren't shown on the phone.
   const form = document.getElementById("composer");
   const input = document.getElementById("input");
   if (form && input) {
@@ -112,6 +131,50 @@
     }, 1000);
   }
 
+  // Keep the review entry point in the composer area even when the conversation is scrolled.
+  // Reuse the same approval cards and handlers inside the phone's review dialog.
+  const approvals = document.querySelector(".rt-approve");
+  if (form && approvals) {
+    const review = document.createElement("button");
+    review.type = "button";
+    review.className = "st-btn rt-m__approve";
+    review.setAttribute("aria-haspopup", "dialog");
+    review.setAttribute("aria-controls", "rt-m-approval-dialog");
+    review.hidden = true;
+    form.before(review);
+    const dialog = document.createElement("dialog");
+    dialog.className = "rt-pick rt-m__approval-dialog";
+    dialog.id = "rt-m-approval-dialog";
+    dialog.setAttribute("aria-labelledby", "rt-m-approval-title");
+    dialog.innerHTML = `<div class="rt-m__approval-head"><b id="rt-m-approval-title">Pending approvals</b>
+      <button type="button" class="st-btn st-btn--secondary" autofocus>Close</button></div>`;
+    document.body.append(dialog);
+
+    const count = document.createElement("span");
+    count.setAttribute("role", "status");
+    count.className = "rt-m__sr";
+    document.body.append(count);
+
+    function syncApprovals() {
+      if (phone.matches && approvals.parentNode !== dialog) dialog.append(approvals);
+      if (!phone.matches && approvals.parentNode === dialog) review.before(approvals);
+      const pending = phone.matches && !approvals.hidden ? approvals.childElementCount : 0;
+      if (!pending && dialog.open) dialog.close();
+      review.hidden = !pending;
+      const message = pending === 1 ? "1 approval waiting" : pending ? `${pending} approvals waiting` : "";
+      if (count.textContent !== message) count.textContent = message;
+      if (pending) review.textContent = pending === 1 ? "Review approval" : `Review approvals (${pending})`;
+      paintMoreBadge();
+    }
+    review.addEventListener("click", () => {
+      if (!dialog.open && !review.hidden) dialog.showModal();
+    });
+    dialog.querySelector("button").addEventListener("click", () => dialog.close());
+    new MutationObserver(syncApprovals).observe(approvals, {attributes: true, attributeFilter: ["hidden"], childList: true});
+    phone.addEventListener("change", syncApprovals);
+    syncApprovals();
+  }
+
   // ------------------------------------------------------------------ home-screen app tags (served by the Alter Remote gateway)
   const remote = !(window.AlterLocalWorkspace || location.port === "8080" && /^(127\.0\.0\.1|localhost)$/.test(location.hostname));
   if (remote) {
@@ -123,8 +186,6 @@
     add("meta", {name: "apple-mobile-web-app-status-bar-style", content: "black-translucent"});
     add("meta", {name: "apple-mobile-web-app-title", content: "Alter"});
     add("meta", {name: "theme-color", content: "#111315"});
-    const vp = document.querySelector('meta[name="viewport"]');
-    if (vp) vp.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content");
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/_app/sw.js", {scope: "/"}).catch(() => {});
   }
   W.StrataMobile = {openSheet, closeSheet, get phone() { return phone.matches; }};

@@ -39,13 +39,12 @@
       <span class="rt-code__right">
         <select class="rt-code__modesel" aria-label="Ask" title="What Qwen may do without asking">
           <option value="ask">Ask</option><option value="accept">Accept edits</option><option value="plan">Plan only</option></select>
-        <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-run>Run &amp; Test</button>
+        <button type="button" class="rt-code__btn" data-code-run>Run &amp; Test</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn" data-code-new title="New session in this project">＋</button>
         <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__stop" data-code-stop hidden title="Stop the session">■</button>
       </span>
-      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-menu aria-expanded="false" aria-label="More" title="Plan, Check, Undo, New and Stop">⋯</button>
+      <button type="button" class="rt-code__btn rt-code__iconbtn rt-code__mmenu" data-code-menu aria-expanded="false" aria-label="More project actions">⋯</button>
       <div class="rt-code__menu" hidden>
-        <button type="button" class="rt-code__btn rt-code__menuitem" data-code-run>Run &amp; Test</button>
         <button type="button" class="rt-code__btn rt-code__menuitem rt-planfirst" data-code-planfirst aria-pressed="false" title="Plan first: for the next message the frontier model writes a plan and acceptance tests before Qwen starts">◍ Plan first</button>
         <button type="button" class="rt-code__btn rt-code__menuitem" data-code-check hidden title="Check: ask the frontier model to review everything this session changed">◍ Check</button>
         <button type="button" class="rt-code__btn rt-code__menuitem" data-code-undoall hidden title="Undo all: revert every file change Qwen made in this session">↶ Undo all</button>
@@ -1620,10 +1619,12 @@
   });
   pathIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); dlg.close(); openProject(pathIn.value.trim()); } });
 
-  // the approval bar sits above the message box: leave room so it never covers the last steps
-  const fit = () => { const a = document.querySelector(".rt-approve"); view.style.paddingBottom = (a && !a.hidden ? a.offsetHeight + 24 : 24) + "px"; };
+  // The desktop review bar leaves extra space after the last Code step.
   const approveBar = document.querySelector(".rt-approve");
-  if (approveBar) new ResizeObserver(fit).observe(approveBar);
+  if (approveBar) new ResizeObserver(() => {
+    const extra = approveBar.hidden || approveBar.closest("dialog") ? 0 : approveBar.offsetHeight;
+    view.style.setProperty("--rt-code-approval-space", `${extra}px`);
+  }).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
     project: () => project, pickProject: pick, projectDisplayName, addFileReference, openVerification, rerunVerification,
