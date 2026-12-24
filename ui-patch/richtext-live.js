@@ -511,7 +511,7 @@
       card = document.createElement("section");
       card.className = "rt-created";
       card.setAttribute("aria-label", "Deliverables");
-      card.innerHTML = '<strong>Deliverables</strong><div class="rt-created__row" data-deliverable-chapter hidden></div><ul hidden></ul>';
+      card.innerHTML = '<div class="rt-created__row" data-deliverable-chapter hidden></div><ul hidden></ul>';
       el.append(card);
       card.addEventListener("click", fileAction);
     }
@@ -525,10 +525,10 @@
       list.hidden = !rows.length;
       list.innerHTML = rows.map((file) => {
         const name = E(file.name || "Created file");
-        return `<li class="rt-created__row"><span class="rt-created__name">${name}</span>
+        return `<li class="rt-created__row"><span class="rt-created__name" title="${name}">${name}</span>
           <div class="rt-created__actions">
-            ${file.preview ? `<button type="button" class="st-btn st-btn--secondary" data-rt-file-preview="${file.id}" aria-label="Preview ${name}">Preview</button>` : ""}
-            <a class="st-btn st-btn--secondary" href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}" download="${name}" aria-label="Download ${name}">Download</a>
+            ${file.preview ? `<button type="button" class="rt-created__action" data-rt-file-preview="${file.id}" aria-label="Preview ${name}">Preview</button>` : ""}
+            <a class="rt-created__action" href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}" download="${name}" aria-label="Download ${name}">Download</a>
           </div></li>`;
       }).join("");
     }

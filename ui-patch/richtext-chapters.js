@@ -190,9 +190,9 @@
       row.innerHTML = `
         <span class="rt-created__name"></span>
         <div class="rt-created__actions" role="group" aria-label="Chapter actions">
-          <button type="button" class="st-btn st-btn--secondary" data-chapter="preview" aria-haspopup="dialog" aria-label="Preview chapter">Preview</button>
-          <button type="button" class="st-btn st-btn--secondary" data-chapter="pdf" aria-label="Download chapter as PDF">PDF</button>
-          <button type="button" class="st-btn st-btn--secondary" data-chapter="docx" aria-label="Download chapter as Word">Word</button>
+          <button type="button" class="rt-created__action" data-chapter="preview" aria-haspopup="dialog" aria-label="Preview chapter">Preview</button>
+          <button type="button" class="rt-created__action" data-chapter="pdf" aria-label="Download chapter as PDF">PDF</button>
+          <button type="button" class="rt-created__action" data-chapter="docx" aria-label="Download chapter as Word">Word</button>
         </div>
         <div class="rt-created__status" role="status"></div>`;
       const name = row.querySelector(".rt-created__name");
@@ -210,7 +210,12 @@
         for (const action of buttons) action.setAttribute("aria-disabled", "true");
         notice.textContent = `Creating the ${formatLabel(format)}…`;
         try {
-          notice.textContent = await download(createJob(controls.chapter), format);
+          const job = createJob(controls.chapter);
+          const message = await download(job, format);
+          if (typeof toast === "function" && !figureWarning(job)) {
+            notice.textContent = "";
+            toast("ok", message);
+          } else notice.textContent = message;
         } catch (error) {
           notice.textContent = error?.message || "Chapter export failed.";
         } finally {
@@ -220,7 +225,10 @@
       });
     }
     controls.chapter = snapshot(bubble, markdown);
-    if (controls.name.textContent !== controls.chapter.title) controls.name.textContent = controls.chapter.title;
+    if (controls.name.textContent !== controls.chapter.title) {
+      controls.name.textContent = controls.chapter.title;
+      controls.name.title = controls.chapter.title;
+    }
   }
 
   W.AlterChapters = {attach};
