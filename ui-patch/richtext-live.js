@@ -35,7 +35,7 @@
     " A long reply (an explanation, a guide, research) must be easy to follow: open with \"**In short:**\" and 3 to 5 plain sentences that give the whole answer; " +
     "then sections in a learning order, each opening with one sentence on what it gives; one idea per paragraph, at most 4 sentences; list points of at most 2 sentences. " +
     "Explain every technical term in plain words the first time it appears. Keep reference details (paper numbers, authors, versions, licences, star counts, " +
-    "exact benchmark scores) out of the running text: put them in a \"Sources\" table at the end. Use math notation only when the reader asked for it. " +
+    "exact benchmark scores) out of the running text if they would interrupt the explanation. Use math notation only when the reader asked for it. " +
     "End with \"**Next steps:**\" and 2 or 3 concrete steps.";
   const SHAPE_NOTE = " An answer shaped the way this page likes it looks like this:\n\n" +
     "The build passed: 14 of 14 tests, 0.8 s.\n\n" +
@@ -46,6 +46,7 @@
     "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
     "task lists with - [ ], and footnotes [^1]. Do not write HTML tags. " +
+    "When citing a web page you consulted, put [Source: Page title](<exact URL>) near the claim it supports. Copy the URL from the source. " +
     "For charts write a ```chart block of JSON: {\"type\": \"line|area|bar|hbar|pie|donut|scatter|candlestick\", \"title\": \"...\", " +
     "\"x\": [labels], \"series\": [{\"name\": \"...\", \"data\": [numbers]}], \"unit\": \"$\" or \"%\"}; for candlestick each data item is " +
     "[open, high, low, close], add \"volume\": [numbers] and \"ma\": [20, 50] for moving averages. Only plot real numbers you have. " +
@@ -181,6 +182,7 @@
             chatActivity(bubble, m, streaming);
             const reply = {text: m.text, streaming};
             enhance(el, bubble, reply);
+            chatSources(el, bubble, m, streaming);
             deliverablesAtEnd(el, {
               files: streaming ? [] : m.rtFiles,
               chapter: !streaming && !m.error && !m.stopped ? {bubble, text: m.text} : null
@@ -403,6 +405,68 @@
       return {id: tool?.id ?? index, status: streaming ? tool?.state : (tool?.state === "error" ? "error" : "done"),
         label: why || tool?.tool || tool?.name || "Working", ms: tool?.ms};
     });
+  }
+
+  const SOURCE_LABEL = /^source:\s*/i;
+  const SOURCE_HEADING = /^(?:sources?|references|citations)\s*:?$/i;
+  function sourceUrl(raw) {
+    if (!/^https?:\/\//i.test(raw || "")) return null;
+    try {
+      const url = new URL(raw);
+      return url.username || url.password ? null : url;
+    } catch { return null; }
+  }
+  function chatSources(el, bubble, message, streaming) {
+    let card = el.querySelector(":scope > .rt-chat-sources");
+    if (streaming || message.error || message.stopped || !bubble.querySelector("a[href]")) {
+      card?.remove();
+      return;
+    }
+
+    const lookedUp = new Set();
+    for (const tool of message.tools || []) {
+      if (!tool.ok || !/(?:^|__)web_(?:search|fetch)_exa$/.test(tool.tool || tool.name || "")) continue;
+      for (const match of String(tool.result || "").matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+        const url = sourceUrl(match[0]);
+        if (url) lookedUp.add(url.href);
+      }
+    }
+
+    const sources = new Map();
+    let inSources = false;
+    for (const block of bubble.children) {
+      if (block.matches(".rt-steps, .tool-call, .tool-image, .st-code")) continue;
+      if (block.matches("h1, h2, h3, h4, h5, h6")) {
+        inSources = SOURCE_HEADING.test(block.textContent.trim());
+      } else if (block.matches("p") && block.firstElementChild?.matches("strong") &&
+          SOURCE_HEADING.test(block.textContent.trim())) inSources = true;
+      for (const link of block.querySelectorAll("a[href]")) {
+        const url = sourceUrl(link.getAttribute("href"));
+        const label = link.textContent.trim();
+        const citation = !!url && (inSources || SOURCE_LABEL.test(label) || lookedUp.has(url.href));
+        link.classList.toggle("rt-chat-source", citation && !inSources);
+        if (!citation) continue;
+        const caption = label.replace(SOURCE_LABEL, "").trim();
+        const title = sourceUrl(caption) ? "" : caption;
+        const existing = sources.get(url.href);
+        if (!existing || (!existing.title && title)) {
+          sources.set(url.href, {title, address: url.href.slice(url.protocol.length + 2)});
+        }
+      }
+    }
+
+    if (!sources.size) { card?.remove(); return; }
+    const signature = JSON.stringify([...sources]);
+    if (card?.dataset.sources === signature) return;
+    if (!card) {
+      card = document.createElement("details");
+      card.className = "rt-chat-sources";
+      el.insertBefore(card, el.querySelector(":scope > .rt-created"));
+    }
+    card.dataset.sources = signature;
+    card.innerHTML = `<summary>Sources <span>· ${sources.size}</span></summary><ul>${[...sources].map(([href, {title, address}]) =>
+      `<li><a href="${E(href)}" target="_blank" rel="noopener noreferrer"><span>${E(title || address)}</span>` +
+      `${title ? `<small>${E(address)}</small>` : ""}</a></li>`).join("")}</ul>`;
   }
   function richButton(el, m, streaming) {
     const meta = el.querySelector(".st-msg__meta");

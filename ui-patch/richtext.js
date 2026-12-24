@@ -33,8 +33,9 @@ window.StrataHostBase = window.StrataHostBase || ((location.port === "8080" && /
       const n = FN && FN.num(id);
       return n ? hold(`<sup class="rt-fnref"><button type="button" data-rt-fn="${n}" aria-label="Footnote ${n}">${n}</button></sup>`) : all;
     });                 // \* \_ \| ... stay literal
-    s = s.replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) =>
-      hold(`<a href="${E(u)}" target="_blank" rel="noopener noreferrer">${E(t)}</a>`));
+    // Angle-bracket targets and balanced parentheses keep URLs such as standards pages intact.
+    s = s.replace(/!?\[([^\]\n]+)\]\((?:<(https?:\/\/[^\s<>\u0000]+)>|(https?:\/\/(?:[^\s()<>\u0000]|\([^\s()<>\u0000]*\))+))\)/g,
+      (_, title, bracketed, url) => hold(`<a href="${E(bracketed || url)}" target="_blank" rel="noopener noreferrer">${E(title)}</a>`));
     s = s.replace(/<(https?:\/\/[^>\s]+)>/g, (_, u) => hold(`<a href="${E(u)}" target="_blank" rel="noopener noreferrer">${E(u)}</a>`));
     s = s.replace(/\bhttps?:\/\/[^\s<>"'`]+/g, (u) => {
       const m = u.match(/^(.*?)([.,;:!?)\]]*)$/);                                          // a sentence's full stop is not part of the link

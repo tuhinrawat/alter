@@ -1804,6 +1804,26 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-chapter [hidden] { display: none; }
 .rt-chapter__actions { justify-content: flex-end; flex-wrap: wrap; }
 
+.st-bubble a.rt-chat-source {
+  color: var(--st-accent-text); text-decoration: underline; text-underline-offset: 2px;
+  background: var(--st-accent-tint); border-radius: 4px; padding-inline: 3px; overflow-wrap: anywhere;
+}
+.rt-chat-sources { margin-block: 8px; border-block: 1px solid var(--st-line-soft); font-size: var(--st-fs-sm); }
+.rt-chat-sources summary { cursor: pointer; padding: 8px 4px; font-weight: 650; }
+.rt-chat-sources summary span, .rt-chat-sources small { color: var(--st-ink-muted); font-weight: 400; }
+.rt-chat-sources ul { margin: 0; padding: 0; list-style: none; }
+.rt-chat-sources li + li { border-top: 1px solid var(--st-line-soft); }
+.rt-chat-sources a {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 6px 8px;
+  color: var(--st-accent-text); text-decoration: none; overflow-wrap: anywhere;
+}
+.rt-chat-sources a small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-chat-sources a:hover span, .rt-chat-sources a:focus-visible span { text-decoration: underline; }
+@media (max-width: 720px) {
+  .rt-chat-sources :is(summary, a) { min-height: 44px; }
+  .rt-chat-sources summary { padding-block: 11px; }
+}
+
 .rt-created {
   min-width: 0; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--st-line); border-radius: 12px;
   background: color-mix(in srgb, var(--st-accent) 7%, var(--st-surface));
