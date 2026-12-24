@@ -104,6 +104,8 @@
   let pmode = "ask", changes = [], lastDone = 0;
   const modeSel = view.querySelector(".rt-code__modesel"), gitEl = view.querySelector(".rt-git");
   const nodes = new Map();
+  const responseParts = new WeakMap();
+  const scroller = view.closest(".chat-scroll");
   let projectRequest = 0;
 
   function setMode(m) {
@@ -298,18 +300,39 @@
       el.innerHTML = `<div class="rt-c__bubble"></div>${e.queued ? `<div class="rt-c__queued">Queued: Qwen reads this before its next step</div>` : ""}`;
       el.firstChild.textContent = e.text;
     } else if (e.kind === "assistant") {
-      el.className = "rt-c rt-c--ai" + (e.status === "streaming" ? " rt-c--live" : "");
-      if (!e.text && !e.reasoning) { el.innerHTML = e.status === "streaming" ? `<span class="rt-c__thinking">Thinking…</span>` : ""; el.hidden = e.status !== "streaming"; return; }
-      el.hidden = false;
-      const think = e.reasoning ? `<details class="rt-c__reason"><summary>Reasoning</summary><div></div></details>` : "";
-      const wasOpen = el.querySelector("details.rt-c__reason")?.open;
-      el.innerHTML = think + `<div class="st-bubble rt-c__md"></div>`;
-      if (e.reasoning) { const d = el.querySelector("details"); d.open = !!wasOpen; d.lastChild.textContent = e.reasoning; }
-      const b = el.querySelector(".rt-c__md");
-      b.innerHTML = md(e.text || "");
-      try { mathRenderer()?.hydrate?.(b); }
+      const streaming = e.status === "streaming";
+      el.className = "rt-c rt-c--ai" + (streaming ? " rt-c--live" : "");
+      let response = responseParts.get(el);
+      if (!response) {
+        el.innerHTML = `<span class="rt-c__thinking" hidden>Waiting for output…</span>
+          <details class="rt-c__reason" hidden><summary>Thinking</summary><div></div></details>
+          <div class="st-bubble rt-c__md"></div><div class="rt-response__actions"></div>`;
+        response = {bubble: el.querySelector(".rt-c__md")};
+        responseParts.set(el, response);
+      }
+      const {bubble} = response;
+      const timing = el.querySelector(".rt-c__thinking");
+      const thought = el.querySelector(".rt-c__reason");
+      timing.hidden = !streaming || !!(e.text || e.reasoning);
+      thought.hidden = !e.reasoning;
+      if (e.reasoning && thought.lastElementChild.textContent !== e.reasoning) thought.lastElementChild.textContent = e.reasoning;
+      el.hidden = !streaming && !(e.text || e.reasoning || e.files?.length);
+      const text = e.text || "";
+      const renderer = mathRenderer();
+      if (response.text !== text || response.math !== renderer) {
+        const html = md(text);
+        if (W.StrataRichLive) W.StrataRichLive.morph(bubble, html);
+        else bubble.innerHTML = html;
+        bubble.classList.remove("rt-c--plain");
+        response.math = renderer;
+      }
+      bubble.classList.toggle("cursor", streaming && !!text);
+      response.text = text;
+      response.files = e.files;
+      response.streaming = streaming;
+      try { renderer?.hydrate?.(bubble); }
       catch (error) { console.warn("Alter Code could not display math", error); }
-      if (W.StrataRichLive) { try { W.StrataRichLive.enhance(el, b, {text: e.text || "", rtFiles: e.files}, e.status === "streaming"); } catch (err) {} }
+      W.StrataRichLive?.enhance(el, bubble, response);
     } else if (e.kind === "files") {
       el.className = "rt-c";
       W.StrataRichLive?.filesAtEnd?.(el, e.files);
@@ -321,7 +344,8 @@
       const st = e.outcome_unknown ? "Outcome unknown" : e.status === "stopped" ? "Stopped" : exit || ({running: "…", done: "✓", error: "✗"}[e.status] || "");
       const open = el.querySelector("details")?.open ?? Boolean(e.project_command);
       el.className = `rt-c rt-c--tool rt-c--${e.status}${e.project_command ? " rt-c--project-command" : ""}`;
-      el.dataset.tool = e.name;
+      el.dataset.activityId = e.id;
+      el.dataset.activityStatus = e.status;
       const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
       const transcript = e.outcome?.transcript_id;
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(label)}</b>
@@ -355,7 +379,8 @@
       const icon = {explore: "🔍", plan: "📋", worker: "🛠"}[e.agent] || "🤖";
       const open = el.querySelector("details")?.open ?? (e.status === "running");
       el.className = `rt-c rt-c--agent rt-c--${e.status}`;
-      el.dataset.tool = "delegate";
+      el.dataset.activityId = e.id;
+      el.dataset.activityStatus = e.status;
       el.dataset.child = e.child; el.dataset.root = e.root || "";
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(e.agent[0].toUpperCase() + e.agent.slice(1))} helper</b>
         <span class="rt-c__sum">${E(e.title)}${e.branch ? ` · ⎇ ${E(e.branch)}` : ""}</span><span class="rt-c__st">${{running: "…", done: "✓", error: "✗"}[e.status] || ""}</span></summary>
@@ -375,10 +400,9 @@
       el.innerHTML = `<strong>Request failed</strong><div>${E(e.text)}</div>${e.restore_request ?
         `<button type="button" class="rt-code__btn rt-restore-prompt" data-code-restore="${E(e.restore_request)}">Restore prompt</button>` : ""}`;
     } else {
-      el.className = "rt-c rt-c--note";
+      el.className = e.kind === "note" && e.text === "Stopped." ? "rt-c rt-c--note rt-c--stopped" : "rt-c rt-c--note";
       el.textContent = e.text;
     }
-    if (fresh) el.scrollIntoView({block: "end"});
   }
   function drawEntries(entries) {
     for (const entry of entries) {
@@ -464,50 +488,38 @@
       if (button) button.disabled = running || pmode === "plan" || button.dataset.requesting === "1";
     }
   }
-  // ------------------------------------------------------------------ steps folded, as Claude shows them
-  // In each exchange, everything between the person's message and Qwen's final answer (reads, edits, runs, reasoning, the short lines in
-  // between) folds into one line - "9 steps · read 2 · edited 4 · ran 3" - that opens to every step, Undo buttons included. While Qwen works
-  // the line shows the step it is on. Errors, reviews, plans and hand-offs stay in view. Nothing moves: steps are only hidden.
-  const KEEP = /\brt-c--(user|error|verification|interruption)\b|\brt-handoff\b|\brt-c--review\b|\brt-c--frontier\b/;
-  const VERB = {read_file: "read", read_files: "read", list_files: "looked at", search_files: "searched", code_map: "mapped", find_symbol: "traced", edit_file: "edited", write_file: "wrote", run_command: "ran",
-                read_output: "checked", delegate: "asked a helper", update_todos: "planned", use_browser: "used the browser", computer_result: "used the browser",
-                change_files: "changed files", web_search: "searched the web", web_fetch: "read a page"};
-  const foldOpen = new Map();
-  function fold() {
-    log.querySelectorAll(":scope > .rt-csteps").forEach((x) => x.remove());
-    const kids = [...log.children], turns = [];
-    let cur = null;
-    for (const el of kids) {
-      if (el.classList.contains("rt-c--project-command")) { cur = null; continue; }
-      if (el.classList.contains("rt-c--user")) { cur = {items: []}; turns.push(cur); continue; }
-      if (cur) cur.items.push(el);
-    }
-    turns.forEach((t, ti) => {
-      const live = running && ti === turns.length - 1;
-      const vis = t.items.filter((el) => !(el.hidden && !el.classList.contains("rt-c--folded")));
-      // the final answer: the last answer with words, once the turn has ended
-      let fin = -1;
-      if (!live) for (let i = vis.length - 1; i >= 0; i--) { const el = vis[i]; if (el.classList.contains("rt-c--ai") && el.querySelector(".rt-c__md")?.textContent.trim()) { fin = i; break; } if (el.classList.contains("rt-c--tool")) break; }
-      const steps = vis.filter((el, i) => (fin < 0 || i < fin) && !(KEEP.test(el.className) && !el.classList.contains("rt-c--tool")) &&
-        !(el.classList.contains("rt-c--ai") && (el.querySelector(".rt-c__md")?.textContent.length || 0) > 700));
-      const tools = steps.filter((el) => el.classList.contains("rt-c--tool") || el.classList.contains("rt-c--agent"));
-      if (tools.length < 1) { t.items.forEach((el) => el.classList.remove("rt-c--folded", "rt-c--step")); return; }
-      const key = steps[0].dataset.foldKey || (steps[0].dataset.foldKey = String(Math.random()).slice(2));
-      const open = !!foldOpen.get(key);
-      const count = {};
-      for (const el of tools) { const n = el.dataset.tool || ""; const v = VERB[n] || "used a tool"; count[v] = (count[v] || 0) + 1; }
-      const bits = [`${tools.length} ${tools.length === 1 ? "step" : "steps"}`, ...Object.entries(count).map(([v, n]) => `${v} ${n}`)];
-      const errs = tools.filter((el) => el.classList.contains("rt-c--error")).length;
-      const now = live ? tools[tools.length - 1] : null;
-      const h = document.createElement("button");
-      h.type = "button"; h.className = "rt-steps rt-csteps"; h.setAttribute("aria-expanded", String(open));
-      h.innerHTML = `<svg class="st-icon st-icon--sm rt-steps__chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"></use></svg>` +
-        `<span class="rt-steps__what">${E(bits.join(" · "))}${errs ? ` · ${errs} failed` : ""}</span>` +
-        (now ? `<span class="rt-steps__now"><span class="rt-steps__dot" aria-hidden="true"></span>${E((now.querySelector("b")?.textContent || "") + " " + (now.querySelector(".rt-c__sum")?.textContent || ""))}</span>` : "");
-      h.addEventListener("click", () => { foldOpen.set(key, !open); fold(); });
-      log.insertBefore(h, steps[0]);
-      for (const el of t.items) { const s = steps.includes(el); el.classList.toggle("rt-c--step", s); el.classList.toggle("rt-c--folded", s && !open); }
+  function updateActivity() {
+    W.StrataRichLive?.activity(log, (row) => {
+      // Deliberate project runs remain standalone for their test output.
+      if (!row.dataset.activityId || row.classList.contains("rt-c--project-command")) return null;
+      const label = [row.querySelector("summary b")?.textContent, row.querySelector(".rt-c__sum")?.textContent].filter(Boolean).join(" ");
+      return {id: row.dataset.activityId, status: row.dataset.activityStatus, label};
     });
+  }
+
+  function updateChapterActions() {
+    if (!W.AlterChapters) return;
+    const candidates = [];
+    let last = null;
+    for (const row of log.children) {
+      const response = responseParts.get(row);
+      if (row.matches(".rt-c--user:not(.rt-c--queued), .rt-c--project-command")) {
+        if (last) candidates.push(last);
+        last = null;
+      } else if (response) {
+        if (response.text?.trim() && !response.streaming) last = row;
+        else if (response.streaming) last = null;
+      } else if (row.matches(".rt-c--tool, .rt-c--agent, .rt-c--error, .rt-c--interruption, .rt-c--stopped")) {
+        last = null;
+      }
+    }
+    if (last && !running) candidates.push(last);
+    const eligible = new Set(candidates);
+    for (const row of log.querySelectorAll(".rt-c--ai")) {
+      const response = responseParts.get(row);
+      if (!response) continue;
+      W.AlterChapters.attach(row, response.bubble, response, !eligible.has(row));
+    }
   }
   // ------------------------------------------------------------------ the frontier status bar (M3)
   const SEV = {bug: "Bug", test_gap: "Test gap", risk: "Risk", style: "Style"};
@@ -621,6 +633,7 @@
         nodes.clear(); log.innerHTML = ""; failedRequest = false;
       }
       sessionInstance = d.instance || "";
+      const follow = scroller && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 32;
       drawEntries(d.entries);
       rev = d.rev;
       drawTodos(d.todos);
@@ -640,7 +653,9 @@
         const b = el.querySelector("[data-code-undo]");
         if (b && c && c.undone) { b.disabled = true; b.textContent = "Undone"; }
       }
-      fold();
+      updateActivity();
+      updateChapterActions();
+      if (follow) scroller.scrollTop = scroller.scrollHeight;
       used = typeof d.used === "number" ? d.used : used;
       contextBudget = d.context_budget || null;
       planOffer(!running && pmode === "plan" && [...log.querySelectorAll(".rt-c--ai .rt-c__md")].some((x) => x.textContent.trim()));

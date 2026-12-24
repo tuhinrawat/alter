@@ -286,7 +286,7 @@ window.StrataHostBase = window.StrataHostBase || ((location.port === "8080" && /
       settings.math = true; store.set("sampling", settings); store.set("richtext.mathDefault", true);
     }
     document.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-rt-copy-code]");
+      const button = event.target.closest("[data-rt-copy-code], .rt-c--ai [data-code-copy]");
       const code = button?.closest(".st-code")?.querySelector(":scope > pre");
       if (!code) return;
       try {
@@ -300,7 +300,7 @@ window.StrataHostBase = window.StrataHostBase || ((location.port === "8080" && /
     });
     document.addEventListener("click", (e) => {
       const b = e.target.closest("[data-rt-copy]");
-      if (!b?.closest("#chat, .rt-pc__summary")) return;
+      if (!b?.closest("#chat, .rt-c--ai, .rt-pc__summary")) return;
       const t = b.closest(".rt-table")?.querySelector("table");
       if (!t) return;
       const text = tableText(t, b.dataset.rtCopy);

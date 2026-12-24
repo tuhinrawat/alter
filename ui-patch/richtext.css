@@ -1313,26 +1313,25 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 /* replies without a box: Alter's answer sits on the page, as Claude's does; tools, charts and tables keep their own frames */
 .st-msg--assistant .st-bubble { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 2px 0 4px; }
 
-/* ---- replies, as Claude shows them (richtext-live.js: steps, footer, contents) */
+/* Shared reply activity and actions */
 .rt-steps { display: flex; align-items: center; gap: 8px; width: 100%; margin: 6px 0; padding: 6px 2px; border: 0; background: none; color: var(--st-ink-muted);
   font: var(--st-fs-sm)/1.4 var(--rt-sans, var(--st-font)); text-align: left; cursor: pointer; border-radius: 8px; }
 .rt-steps:hover { color: var(--st-ink); }
 .rt-steps:focus-visible { outline: 2px solid var(--st-accent); outline-offset: 2px; }
 .rt-steps__chev { flex: none; transform: rotate(-90deg); transition: transform .15s; }
 .rt-steps[aria-expanded=true] .rt-steps__chev { transform: none; }
+.rt-steps__now[hidden] { display: none; }
 .rt-steps__now { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--st-ink); }
+.rt-steps__now > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rt-steps__what { flex: none; }
 .rt-steps__dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--st-accent); animation: rt-steps-pulse 1.2s ease-in-out infinite; }
 @keyframes rt-steps-pulse { 50% { opacity: .35; } }
-.rt-steps__bad { color: var(--st-warn-text); }
-.st-bubble > .rt-step--hidden { display: none !important; }
-.st-bubble > .rt-step { margin-left: 8px; padding-left: 12px; border-left: 2px solid var(--st-line-soft); }
-.st-bubble > p.rt-step { font-size: var(--st-fs-sm); color: var(--st-ink-muted); margin-top: 4px; margin-bottom: 4px; }
-/* a step: quiet, one line, says what it was for */
+.rt-step--hidden { display: none !important; }
+.rt-step { margin-left: 8px; padding-left: 12px; border-left: 2px solid var(--st-line-soft); }
 .st-bubble > .tool-call { border-color: var(--st-line-soft); background: transparent; }
 .st-bubble > .tool-call > summary { font-family: var(--rt-sans, var(--st-font)); }
-.tool-call.rt-step--fixed { opacity: .7; }
-.tool-call.rt-step--fixed[data-state=error] { border-color: var(--st-line-soft); }
-.tool-call.rt-step--fixed .st-badge--error { background: transparent; color: var(--st-ink-muted); border: 1px solid var(--st-line-soft); }
+.rt-response__actions { display: flex; gap: 6px; margin-top: 4px; }
+.rt-response__actions:not(:has(> :not([hidden]))) { display: none; }
 @media (prefers-reduced-motion: reduce) { .rt-steps__chev { transition: none; } .rt-steps__dot { animation: none; } }
 /* the footer: small icons; the numbers when you point at the reply */
 .st-msg--assistant .st-msg__meta .meta-text { opacity: 0; transition: opacity .15s; }
@@ -1341,7 +1340,11 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 .st-msg__meta .rt-richbtn.st-btn--icon { padding: 6px; min-width: 0; border: 0; background: none; }
 .st-msg__meta .st-btn--icon { color: var(--st-ink-muted); }
 .st-msg__meta .st-btn--icon:hover { color: var(--st-ink); background: var(--st-surface-2); }
-@media (max-width: 640px) { .st-bubble > .tool-call .tool-call__name + .muted.small { display: none; } .st-bubble > .rt-step { margin-left: 2px; padding-left: 8px; } }
+@media (max-width: 720px) {
+  .st-bubble > .tool-call .tool-call__name + .muted.small { display: none; }
+  .rt-step { margin-left: 2px; padding-left: 8px; }
+  .rt-steps { min-height: 44px; flex-wrap: wrap; gap: 4px 8px; }
+}
 
 /* ---- easier reading (Chat and Code): prose at a reading width, lighter inline code, calmer lists and headings, plain blocks left plain */
 .st-msg--assistant .st-bubble > :is(p, ul, ol, blockquote, h1, h2, h3, h4, .rt-h),
@@ -1377,11 +1380,6 @@ body.rt-resizing { cursor: col-resize; user-select: none; }
 #chat { padding-bottom: 40px; }
 .rt-code__log { padding-bottom: 40px; }
 .st-msg--assistant { max-width: 100%; width: 100%; }
-
-/* Code mode: steps folded into one line (richtext-code.js fold) */
-.rt-code__log > .rt-c--folded { display: none !important; }
-.rt-code__log > .rt-c--step { margin-left: 8px; padding-left: 12px; border-left: 2px solid var(--st-line-soft); }
-.rt-code__log > .rt-csteps { margin: 2px 0; }
 
 /* ---- the + menu in the box (richtext-composer.js); the row under the box is gone */
 #composer { position: relative; }

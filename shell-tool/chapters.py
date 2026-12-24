@@ -119,7 +119,10 @@ def prepare_document(doc, title, figures, work, *, print_layout=False):
         if key not in images:
             data = image_data(item.get("png"))
             (work / filename).write_bytes(data)
-            images[key] = filename, label
+            width, height = struct.unpack_from(">II", data, 16)
+            # Keep tall figures inside the print area and preserve their aspect ratio.
+            width_mm = min(156, 82 * width / height)
+            images[key] = filename, label, f"{width_mm:.2f}mm"
 
     def visit(value):
         if isinstance(value, list):
@@ -131,10 +134,10 @@ def prepare_document(doc, title, figures, work, *, print_layout=False):
             classes, source = body[0][1], body[1]
             asset = images.get(((classes[0].lower() if classes else ""), source.strip()))
             if asset:
-                filename, label = asset
+                filename, label, width = asset
                 caption = [{"t": "Plain", "c": inlines(label)}]
                 figure_caption = [None, caption]
-                picture = {"t": "Image", "c": [["", [], [["width", "92%"]]], inlines(label), [filename, ""]]}
+                picture = {"t": "Image", "c": [["", [], [["width", width]]], inlines(label), [filename, ""]]}
                 return {"t": "Figure", "c": [["", [], []], figure_caption, [{"t": "Plain", "c": [picture]}]]}
         if kind == "Image":
             # Relative and remote images in model text are never fetched by the chapter renderer.

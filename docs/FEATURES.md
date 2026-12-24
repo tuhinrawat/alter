@@ -2,9 +2,9 @@
 
 Everything Alter adds to Strata, and how each piece works.
 
-## Chat answers
+## Chat and Code replies
 
-Use **Export chapter** under a finished Chat reply to see its paginated PDF preview. Choose **Download PDF** or
+Use **Export chapter** under a finished Chat or Code reply to see its paginated PDF preview. Choose **Download PDF** or
 **Download Word** in the preview. Headings, tables, equations, and code carry into both downloads. Rendered Mermaid
 diagrams and charts are embedded as figures. If a figure cannot render, its source stays visible. The exporter works
 locally and previews the selected reply, so it does not need another model call. Install Quarto on the PC running Alter
@@ -21,7 +21,7 @@ during that reply. Shell commands can register each deliverable by printing `ALT
 - **Charts and stat cards:** a ` ```chart ` block (ECharts JSON) or ` ```stats ` block becomes an interactive chart or
   a row of cards. The model is told the formats, so prices and trends come out as visuals.
 - **Gains and losses:** numbers like `+2.5%` and `−$3.20` turn green or red.
-- **Live hints:** while an answer streams, the model's tool calls (web search, terminal, skills) show as compact cards.
+- **Live activity:** expand **Activity** to see tool calls and their output while the answer streams. In Code, verification and project test runs stay visible alongside the reply.
 
 ## Web search
 

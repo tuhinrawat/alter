@@ -15,6 +15,7 @@ import chapters  # noqa: E402
 
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAgCAIAAAAKUWg7AAAAQ0lEQVR4nO3PQQ0AIBDAMDQgkQ/+HSCDZNdkAta17xnV+n4ADAwMDAwMPCbgesD1gOsB1wOuB1wPuB5wPeB6wPWA6z1rMY55Xu8JXgAAAABJRU5ErkJggg=="
+TALL_PNG = "iVBORw0KGgoAAAANSUhEUgAAACAAAACYCAAAAACgiLQwAAAAK0lEQVR4nO3KIQEAAAwCMPrnISARbi43vfQQQRAEQRAEQRAEQRAEQRC+wwAPP1zEkrdu4QAAAABJRU5ErkJggg=="
 SOURCE = "flowchart LR\n    A[Read] --> B[Reply]"
 MARKDOWN = f"""# Prompt reading
 
@@ -86,6 +87,29 @@ class RealExports(unittest.TestCase):
         self.assertFalse(preview["limited"])
         self.assertEqual(len(preview["pages"]), 1)
         self.assertTrue(base64.b64decode(preview["pages"][0]).startswith(b"\x89PNG"))
+
+    def test_tall_mermaid_fits_with_the_benchmark_table_and_chart(self):
+        chart = '{"type":"bar","x":["Strata","PolyStrata"],"series":[{"data":[13.04,19.42]}]}'
+        request = {
+            **REQUEST,
+            "markdown": MARKDOWN.replace("| Prefill | 13.04 |", "| Strata | 13.04 |\n| PolyStrata | 19.42 |")
+            + f"\n```chart\n{chart}\n```\n",
+            "figures": [
+                {**REQUEST["figures"][0], "png": TALL_PNG},
+                {"source": chart, "kind": "chart", "png": PNG, "caption": "Median prefill time"},
+            ],
+        }
+        preview = json.loads(chapters.export({**request, "format": "preview"}))
+        self.assertEqual(len(preview["pages"]), 1)
+        word = chapters.export({**request, "format": "docx"})
+        with ZipFile(io.BytesIO(word)) as doc:
+            content = doc.read("word/document.xml")
+            self.assertIn(b"<w:tbl>", content)
+            self.assertIn(b"<m:oMath>", content)
+            self.assertIn(b"19.42", content)
+            heights = [int(cy) for cy in re.findall(rb'<wp:extent cx="\d+" cy="(\d+)"', content)]
+            self.assertEqual(len(heights), 2)
+            self.assertLessEqual(max(heights), 83 * 36000)
 
     def test_plain_markdown_links_and_attachment_labels_survive(self):
         text = "![Cover description](cover.png)\n\n[Reference](https://example.org/reference)"

@@ -122,8 +122,8 @@
   function morph(box, html) {
     const t = document.createElement("template");
     HTML.set.call(t, html);
-    box.querySelectorAll(":scope > .rt-steps").forEach((n) => n.remove());
-    const fresh = [...t.content.childNodes], old = [...box.childNodes];
+    const fresh = [...t.content.childNodes];
+    const old = [...box.childNodes].filter((n) => !n.classList?.contains("rt-steps"));
     let i = 0;
     for (; i < fresh.length; i++) {
       const n = fresh[i], k = n.nodeType === 1 ? n.outerHTML : n.textContent, o = old[i];
@@ -176,7 +176,14 @@
       try { return orig.apply(this, arguments); }
       finally {
         if (bubble) delete bubble.innerHTML;
-        if (!plain) { try { enhance(el, bubble, m, streaming); } catch (e) { console.warn("richtext:", e); } }
+        if (bubble) {
+          try {
+            chatActivity(bubble, m, streaming);
+            const reply = {text: m.text, files: m.rtFiles, streaming};
+            enhance(el, bubble, reply);
+            W.AlterChapters?.attach(el, bubble, reply, streaming || !!m.error || !!m.stopped);
+          } catch (e) { console.warn("richtext:", e); }
+        }
         if (bubble) restoreChatButton(bubble, m, streaming);
       }
     };
@@ -309,11 +316,7 @@
       `<li class="rt-toc--${h.tagName.toLowerCase()}"><button type="button" data-rt-goto="${i}">${E(h.textContent)}</button></li>`).join("")}</ol>`);
     if (!old) el.insertBefore(d, bubble);
   }
-  // Steps, as Claude shows them: every tool call folds into one line - "1 step · 4 s", "6 steps · 47 s · 1 retried" -
-  // that opens to every call; each step says what it was for, not the first line of its output. Alter's own process lines
-  // (going on by myself, compared with the request, needs you, stopped) tuck into the same fold, so only the answer stays
-  // in plain view. A failed step that a later one made good is quiet. Nothing is taken out of the page: the steps are
-  // only hidden, and the header is put back after every redraw.
+  // Match tool previews to the reason the tool was called.
   const PURPOSE = ["description", "objective", "query", "goal", "title", "why", "question", "name", "path", "folder", "url"];
   function purpose(t) {
     const a = t && t.arguments;
@@ -325,52 +328,77 @@
     return "";
   }
   const secs = (ms) => ms >= 60000 ? Math.floor(ms / 60000) + " min " + Math.round(ms % 60000 / 1000) + " s" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + " s";
-  function steps(el, bubble, m, streaming) {
-    const tools = (m && m.tools) || [];
-    for (const d of bubble.querySelectorAll(":scope > .tool-call")) {            // each step: what it was for
-      const t = tools[+d.dataset.tool], p = purpose(t), pv = d.querySelector(".tool-call__preview");
-      if (pv && p && pv.textContent !== p) { pv.title = pv.textContent.trim().slice(0, 300); pv.textContent = p; }
+  const activityViews = new WeakMap();
+
+  // A group contains observable steps. Keep its button and disclosure state as
+  // tools update, while the existing tool cards still own their actions.
+  function activity(container, stepFor) {
+    const previous = activityViews.get(container) || new Map();
+    const current = new Map();
+    const groups = [];
+    let group = null;
+    for (const row of container.children) {
+      if (row.hidden || row.classList.contains("rt-steps")) continue;
+      const step = stepFor(row);
+      if (!step) { group = null; continue; }
+      if (!group) { group = []; groups.push(group); }
+      group.push({row, ...step});
     }
-    const PROCESS = /^(Not finished yet|Compared with your request|I need you|I stopped)/;
-    const isProcess = (n) => (n.tagName === "P" || n.classList.contains("rt-callout")) && PROCESS.test(n.textContent.trim());
-    const kids = [...bubble.children], runs = [];
-    for (let i = 0; i < kids.length; i++) {
-      if (!kids[i].classList.contains("tool-call")) continue;
-      let j = i, last = i;
-      while (j + 1 < kids.length) {
-        const n = kids[j + 1];
-        if (n.classList.contains("tool-call")) { last = j + 1; j++; continue; }
-        if (isProcess(n)) { last = j + 1; j++; continue; }                                     // Alter's own notes fold with the steps
-        if (n.tagName === "P" && n.textContent.length <= 280 && kids.slice(j + 2).some((x) => x.classList.contains("tool-call"))) { j++; continue; }
-        break;
+    function show(view) {
+      view.button.setAttribute("aria-expanded", String(view.open));
+      for (const {row} of view.steps) {
+        row.classList.add("rt-step");
+        row.classList.toggle("rt-step--hidden", !view.open);
       }
-      runs.push(kids.slice(i, last + 1)); i = last;
     }
-    m._rtSteps = m._rtSteps || {};
-    runs.forEach((run, r) => {
-      const calls = run.filter((n) => n.classList.contains("tool-call"));
-      const ts = calls.map((d) => tools[+d.dataset.tool] || {});
-      calls.forEach((d, k) => d.classList.toggle("rt-step--fixed", ts[k].state === "error" && ts.slice(k + 1).some((x) => x.state === "done")));
-      const open = !!m._rtSteps[r];
-      const ms = ts.reduce((s, t) => s + (t.ms || 0), 0);
-      const fixed = calls.filter((d) => d.classList.contains("rt-step--fixed")).length;
-      const failed = ts.filter((t, k) => t.state === "error" && !calls[k].classList.contains("rt-step--fixed")).length;
-      const live = ts.find((t) => t.state === "running" || t.state === "writing");
-      const h = document.createElement("button");
-      h.type = "button"; h.className = "rt-steps"; h.setAttribute("aria-expanded", String(open));
-      h.dataset.run = r;
-      const bits = [`${calls.length} ${calls.length === 1 ? "step" : "steps"}`];
-      if (ms) bits.push(secs(ms));
-      if (fixed) bits.push(`${fixed} retried`);
+    for (const steps of groups) {
+      const key = steps[0].id;
+      let view = previous.get(key);
+      if (!view) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "rt-steps";
+        button.innerHTML = '<svg class="st-icon st-icon--sm rt-steps__chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"></use></svg>' +
+          '<span class="rt-steps__what"></span><span class="rt-steps__now" hidden><span class="rt-steps__dot" aria-hidden="true"></span><span></span></span>';
+        view = {button, open: false};
+        button.addEventListener("click", () => { view.open = !view.open; show(view); });
+      }
+      view.steps = steps;
+      const bits = [`Activity · ${steps.length} ${steps.length === 1 ? "step" : "steps"}`];
+      const failed = steps.filter((step) => step.status === "error").length;
+      const elapsed = steps.reduce((sum, step) => sum + (step.ms || 0), 0);
+      const active = steps.find((step) => step.status === "running" || step.status === "writing");
+      if (elapsed) bits.push(secs(elapsed));
       if (failed) bits.push(`${failed} failed`);
-      HTML.set.call(h, `<svg class="st-icon st-icon--sm rt-steps__chev" aria-hidden="true"><use href="web/sprite.svg#i-chevron"></use></svg>` +
-        `<span class="rt-steps__what">${E(bits.join(" · "))}</span>` +
-        (live && streaming ? `<span class="rt-steps__now"><span class="rt-steps__dot" aria-hidden="true"></span>${E(purpose(live) || live.tool || live.name || "Working")}</span>` : "") +
-        (failed ? `<span class="rt-steps__bad">needs a look</span>` : ""));
-      h.addEventListener("click", () => { m._rtSteps[r] = !m._rtSteps[r]; steps(el, bubble, m, streaming); });
-      bubble.querySelectorAll(`:scope > .rt-steps[data-run="${r}"]`).forEach((x) => x.remove());
-      bubble.insertBefore(h, run[0]);
-      run.forEach((n) => { n.classList.add("rt-step"); n.classList.toggle("rt-step--hidden", !open); });
+      const summary = view.button.querySelector(".rt-steps__what");
+      const label = bits.join(" · ");
+      if (summary.textContent !== label) summary.textContent = label;
+      const now = view.button.querySelector(".rt-steps__now");
+      now.hidden = !active;
+      const title = active?.label || "";
+      if (now.lastElementChild.textContent !== title) now.lastElementChild.textContent = title;
+      if (view.button.nextElementSibling !== steps[0].row) container.insertBefore(view.button, steps[0].row);
+      show(view);
+      current.set(key, view);
+    }
+    for (const [key, view] of previous) if (!current.has(key)) view.button.remove();
+    if (current.size) activityViews.set(container, current);
+    else activityViews.delete(container);
+  }
+
+  function chatActivity(bubble, message, streaming) {
+    activity(bubble, (row) => {
+      if (!row.matches(".tool-call")) return null;
+      const index = Number(row.dataset.tool);
+      const tool = message.tools?.[index];
+      const preview = row.querySelector(".tool-call__preview");
+      const why = purpose(tool);
+      if (preview && why && preview.textContent !== why) {
+        preview.title = preview.textContent.trim().slice(0, 300);
+        preview.textContent = why;
+      }
+      return {id: tool?.id ?? index, status: streaming ? tool?.state : (tool?.state === "error" ? "error" : "done"),
+        label: why || tool?.tool || tool?.name || "Working", ms: tool?.ms};
     });
   }
   function richButton(el, m, streaming) {
@@ -389,7 +417,7 @@
   }
   function richHtml(bubble) {
     const c = bubble.cloneNode(true);
-    c.querySelectorAll(".st-code__btns, .rt-table__bar, .rt-ln, .rt-fold, .rt-fnback, .tool-call, .st-code__preview, .rt-diagram--error").forEach((n) => n.remove());
+    c.querySelectorAll(".rt-steps, .st-code__btns, .rt-table__bar, .rt-ln, .rt-fold, .rt-fnback, .tool-call, .st-code__preview, .rt-diagram--error").forEach((n) => n.remove());
     c.querySelectorAll(".st-code[data-rt-view='diagram'] > pre").forEach((n) => n.remove());
     c.querySelectorAll(".katex").forEach((k) => { const mm = k.querySelector("math"); if (mm) k.replaceWith(mm); });   // Word reads MathML as equations
     c.querySelectorAll("table").forEach((t) => { t.setAttribute("border", "1"); t.style.borderCollapse = "collapse"; });
@@ -447,7 +475,8 @@
     };
   }
 
-  function enhance(el, bubble, m, streaming) {
+  function enhance(el, bubble, reply) {
+    const {streaming} = reply;
     for (const box of bubble.querySelectorAll(".st-code")) {
       const done = box.dataset.rtDone === "1";                // the closing fence has arrived
       if ((box.dataset.rtLang || "") === "mermaid") { if (done) diagram(box); continue; }
@@ -456,10 +485,8 @@
       codeTools(box, done);
     }
     contents(el, bubble, streaming);
-    richButton(el, m, streaming);
-    W.AlterChapters?.attach(el, bubble, m, streaming);
-    steps(el, bubble, m, streaming);
-    filesAtEnd(el, streaming ? [] : m.rtFiles);
+    richButton(el, reply, streaming);
+    filesAtEnd(el, streaming ? [] : reply.files);
   }
   function redrawAll() { if (typeof renderChat === "function") renderChat(); }   // only at load: renderChat replaces every message
   // after highlight.js arrives: colour the blocks already on screen in place (a reply that is streaming keeps its element)
@@ -480,10 +507,11 @@
 
   // ------------------------------------------------------------------ clicks
   const chat = document.getElementById("chat");
-  if (chat) chat.addEventListener("click", async (e) => {
+  if (chat) chat.parentElement.addEventListener("click", async (e) => {
     const t = e.target.closest("[data-rt-wrap], [data-rt-fold], [data-rt-view], [data-rt-richcopy], [data-rt-fn], [data-rt-fn-back], [data-rt-goto]");
     if (!t || t.classList.contains("st-code")) return;
-    const msg = t.closest(".st-msg");
+    const msg = t.closest(".st-msg, .rt-c--ai");
+    if (!msg) return;
     if (t.hasAttribute("data-rt-wrap")) {
       const box = t.closest(".st-code"), on = !box.classList.contains("rt-wrap");
       box.classList.toggle("rt-wrap", on); t.setAttribute("aria-pressed", String(on));
@@ -520,6 +548,6 @@
   new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
     .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  W.StrataRichLive = {morph, enhance, filesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
+  W.StrataRichLive = {morph, activity, enhance, filesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
   redrawAll();
 })(window);

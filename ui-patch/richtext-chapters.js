@@ -160,7 +160,7 @@
   });
 
   function attach(el, bubble, message, streaming) {
-    const meta = el.querySelector(".st-msg__meta");
+    const meta = el.querySelector(".st-msg__meta, .rt-response__actions");
     if (!meta) return;
     let button = meta.querySelector("[data-rt-chapter]");
     if (streaming || !message.text?.trim()) {

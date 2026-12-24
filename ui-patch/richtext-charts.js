@@ -330,7 +330,7 @@
   }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
   const chat = document.getElementById("chat");
-  if (chat) chat.addEventListener("click", (e) => {
+  if (chat) chat.parentElement.addEventListener("click", (e) => {
     const b = e.target.closest("[data-rt-chart-table]");
     if (!b) return;
     const box = b.closest(".st-code"), tb = box.querySelector(".rt-chart__table"), ch = box.querySelector(".rt-chart");
