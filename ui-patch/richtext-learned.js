@@ -40,12 +40,22 @@
   let state = "", area = "", text = "", next = "", timer = null, editing = "", typing = null, turn = 0;
   const panel = W.StrataSidebar.register({id: "lessons", icon: "💡", title: "Lessons", mount(el) {
     el.innerHTML = `<div class="rt-le">
-      <div class="rt-f__note">After a conversation, Alter looks back at what went wrong or what you corrected, and writes down how to do better. This happens on your PC. New lessons are only suggestions until you approve them, or until the same thing happens again and a test shows no harm.</div>
-      <div class="rt-le__row"><label><input type="checkbox" data-le-set="learn"> Learn from my conversations</label><label><input type="checkbox" data-le-set="use"> Use lessons</label></div>
-      <div class="rt-le__row"><button type="button" class="rt-f__btn" data-le="review">Look back now</button><small data-le-now role="status"></small></div>
-      <input class="st-input" type="search" data-le-text placeholder="Search lessons" aria-label="Search lessons">
-      <div class="rt-le__row" data-le-tabs></div>
-      <select class="rt-f__sel" data-le-area aria-label="About"><option value="">About anything</option>${Object.entries(AREA).map(([k, v]) => `<option value="${k}">About ${v}</option>`).join("")}</select>
+      <div class="rt-le__toolbar">
+        <div class="rt-le__row">
+          <button type="button" class="rt-f__btn" data-le="review">Look back now</button>
+          <small data-le-now role="status"></small>
+        </div>
+        <details class="rt-le__settings"><summary>Learning settings</summary>
+          <p class="muted small">Alter reviews conversations on this PC. It uses a new lesson after you approve it, or after a repeat and a successful test.</p>
+          <div class="rt-le__row"><label><input type="checkbox" data-le-set="learn"> Learn from my conversations</label>
+          <label><input type="checkbox" data-le-set="use"> Use lessons</label></div>
+        </details>
+      </div>
+      <div class="rt-le__filters">
+        <input class="st-input" type="search" data-le-text placeholder="Search lessons" aria-label="Search lessons">
+        <select class="rt-f__sel" data-le-area aria-label="Lesson scope"><option value="">All scopes</option>${Object.entries(AREA).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+      </div>
+      <div class="rt-le__row rt-le__tabs" data-le-tabs role="group" aria-label="Lesson status"></div>
       <div data-le-list></div><button type="button" class="rt-f__btn" data-le="more" hidden>Show more</button>
       <details class="rt-le__add"><summary>Add a lesson yourself</summary><textarea class="st-input" rows="2" maxlength="400" data-le-new placeholder="Answer in short sentences and give the result first."></textarea><button type="button" class="rt-f__btn" data-le="add">Add</button></details></div>`;
     el.addEventListener("click", onClick);
@@ -56,25 +66,55 @@
   }, show() { load(); }});
   const $ = (s) => panel.el.querySelector(s);
   const day = (t) => new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short", year: "2-digit"});
-  const row = (l) => editing === l.id ? `<li class="rt-le__one"><textarea class="st-input" rows="3" maxlength="400" data-le-rule>${E(l.rule)}</textarea><input class="st-input" maxlength="300" data-le-cond value="${E(l.cond)}" placeholder="When it applies (optional)">
-      <div class="rt-pv__acts"><button type="button" class="rt-f__btn rt-f__btn--main" data-le="save" data-id="${E(l.id)}">Save</button><button type="button" class="rt-f__btn" data-le="cancel">Cancel</button></div></li>`
-    : `<li class="rt-le__one" data-row="${E(l.id)}"><div>${E(l.rule)}</div>${l.cond ? `<small>When: ${E(l.cond)}</small>` : ""}
-      <small><span class="rt-int__pill rt-int__pill--${l.state === "active" ? "ok" : l.state === "suggested" ? "wait" : "dim"}">${NAMES[l.state]}</span> ${E(AREA[l.area] || l.area)} · from ${E(l.source || "before")}${l.title && l.source === "a conversation" ? ` “${E(l.title.slice(0, 50))}”` : ""} · ${day(l.created)}${l.seen > 1 ? ` · came up ${l.seen}×` : ""}${l.uses ? ` · used ${l.uses}×` : ""}${l.repeats ? ` · did not help ${l.repeats}×` : ""}</small>${l.why ? `<small>${E(l.why)}</small>` : ""}
-      <div class="rt-pv__acts">${l.state === "active" ? `<button type="button" class="rt-f__btn" data-le="pause" data-id="${E(l.id)}">Pause</button>` : `<button type="button" class="rt-f__btn rt-f__btn--main" data-le="use" data-id="${E(l.id)}">Use it</button>`}
-      <button type="button" class="rt-f__btn" data-le="edit" data-id="${E(l.id)}">Edit</button><button type="button" class="rt-f__btn" data-le="delete" data-id="${E(l.id)}">Delete</button></div></li>`;
+  function row(l) {
+    const id = E(l.id);
+    if (editing === l.id) return `<li class="rt-le__one" data-state="${E(l.state)}">
+      <label>Rule<textarea class="st-input" rows="3" maxlength="400" data-le-rule>${E(l.rule)}</textarea></label>
+      <label>When it applies<input class="st-input" maxlength="300" data-le-cond value="${E(l.cond)}"></label>
+      <div class="rt-le__row"><button type="button" class="rt-f__btn rt-f__btn--main" data-le="save" data-id="${id}">Save</button>
+    <button type="button" class="rt-f__btn" data-le="cancel" data-id="${id}">Cancel</button></div></li>`;
+    const origin = l.title && l.source === "a conversation" ? ` “${l.title.slice(0, 50)}”` : "";
+    const evidence = [l.seen > 1 && `Came up ${l.seen}×`, l.uses && `Used ${l.uses}×`, l.repeats && `Repeated after use ${l.repeats}×`]
+      .filter(Boolean).join(" · ");
+    return `<li class="rt-le__one" data-row="${id}" data-state="${E(l.state)}">
+      <div class="rt-le__meta"><span class="rt-le__status">${NAMES[l.state] || "Lesson"}</span><small>${E(AREA[l.area] || l.area)}</small></div>
+      <p class="rt-le__rule">${E(l.rule)}</p>
+      ${l.cond ? `<p class="rt-le__when"><b>When</b> ${E(l.cond)}</p>` : ""}
+      <div class="rt-le__foot">
+        ${l.state !== "active" ? `<button type="button" class="rt-f__btn rt-f__btn--main" data-le="use" data-id="${id}">${l.state === "paused" ? "Resume lesson" : "Use lesson"}</button>` : ""}
+        <details data-le-details="${id}">
+          <summary>Lesson details</summary>
+          <small>From ${E((l.source || "earlier activity") + origin)} · ${day(l.created)}</small>
+          ${evidence ? `<small>${E(evidence)}</small>` : ""}
+          ${l.why ? `<p>${E(l.why)}</p>` : ""}
+        </details>
+        <details class="rt-le__menu">
+          <summary>Actions</summary>
+          <div class="rt-le__row">
+            <button type="button" class="rt-f__btn" data-le="edit" data-id="${id}">Edit</button>
+            ${l.state === "active" ? `<button type="button" class="rt-f__btn" data-le="pause" data-id="${id}">Pause</button>` : ""}
+            <button type="button" class="rt-f__btn rt-le__delete" data-le="delete" data-id="${id}">Delete</button>
+          </div>
+        </details>
+      </div>
+    </li>`;
+  }
   let rows = [];
   function status(d) {
     for (const k of ["learn", "use"]) $(`[data-le-set="${k}"]`).checked = d[k];
     $("[data-le-now]").textContent = d.now ? d.now + "…" : d.waiting ? `${d.waiting} to look back at, when the model is free` : "Nothing waiting";
     const all = Object.values(d.counts).reduce((a, b) => a + b, 0), n = (x) => Number(x || 0).toLocaleString();
-    $("[data-le-tabs]").innerHTML = [["", "All", all], ...Object.entries(NAMES).map(([k, v]) => [k, v, d.counts[k]])].map(([k, v, c]) => `<button type="button" class="rt-le__tab" data-le="tab" data-state="${k}" aria-pressed="${k === state}">${v} ${n(c)}</button>`).join("");
+    $("[data-le-tabs]").innerHTML = [["", "All", all], ...Object.entries(NAMES).map(([k, v]) => [k, v, d.counts[k]])].map(([k, v, c]) => `<button type="button" class="rt-le__tab" data-le="tab" data-state="${k}" aria-pressed="${k === state}">${v} <span>${n(c)}</span></button>`).join("");
     W.StrataSidebar.badge("lessons", d.counts.suggested || 0);
     clearTimeout(timer); if (W.StrataSidebar.isOpen("lessons")) timer = setTimeout(tick, d.now ? 3000 : 20000);
   }
   let was = "";
   async function tick() { try { const d = await api("/state"), k = JSON.stringify(d.counts); status(d); if (k !== was && !editing) load(); was = k; } catch (e) { timer = setTimeout(tick, 15000); } }
   function draw() {
-    $("[data-le-list]").innerHTML = rows.length ? `<ul class="rt-le__list">${rows.map(row).join("")}</ul>` : `<div class="rt-f__note">${text ? "Nothing found." : "No lessons here yet."}</div>`;
+    const list = $("[data-le-list]");
+    const expanded = new Set([...list.querySelectorAll("[data-le-details][open]")].map((item) => item.dataset.leDetails));
+    list.innerHTML = rows.length ? `<ul class="rt-le__list">${rows.map(row).join("")}</ul>` : `<div class="rt-f__note">${text ? "Nothing found." : "No lessons here yet."}</div>`;
+    for (const detail of list.querySelectorAll("[data-le-details]")) detail.open = expanded.has(detail.dataset.leDetails);
     $('[data-le="more"]').hidden = !next;
   }
   async function load(more) {
@@ -89,8 +129,8 @@
     try {
       if (what === "tab") { state = b.dataset.state; editing = ""; return load(); }
       if (what === "more") return load(true);
-      if (what === "edit") { editing = id; return draw(); }
-      if (what === "cancel") { editing = ""; return draw(); }
+      if (what === "edit") { editing = id; draw(); $("[data-le-rule]")?.focus(); return; }
+      if (what === "cancel") { editing = ""; draw(); $("[data-row=" + CSS.escape(id) + "] .rt-le__menu summary")?.focus(); return; }
       if (what === "review") { status(await api("/review", {})); return setTimeout(tick, 1500); }
       if (what === "add") { const t = $("[data-le-new]"); if (!t.value.trim()) return; await api("/change", {do: "add", rule: t.value}); t.value = ""; return load(); }
       if (what === "delete" && !W.confirm("Delete this lesson? It cannot be brought back.")) return;

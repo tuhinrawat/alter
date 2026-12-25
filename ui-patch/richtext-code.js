@@ -53,29 +53,52 @@
       </div>
     </div>
     <div class="rt-git" hidden>
-      <div class="rt-git__head"><b class="rt-git__branch"></b><span class="rt-git__count"></span>
-        <span class="rt-git__acts"><input class="st-input rt-git__newbranch" placeholder="new-branch-name" spellcheck="false">
-        <button type="button" class="rt-code__btn" data-git-branch>Create branch</button>
-        <button type="button" class="rt-code__btn" data-git-refresh title="Refresh">⟳</button></span></div>
-      <div class="rt-git__sync" hidden>
-        <div role="status"><div data-git-sync-status></div><div class="rt-vfy__detail" data-git-sync-time></div></div>
-        <button type="button" class="rt-code__btn" data-git-workflow="upstream" hidden>Set upstream</button>
-        <button type="button" class="rt-code__btn" data-git-workflow="incoming" hidden>Review incoming</button>
-        <button type="button" class="rt-code__btn" data-git-fetch hidden title="Check the configured upstream branch">Fetch</button>
-      </div>
+      <section class="rt-git__section rt-git__overview" aria-label="Branch and sync">
+        <div class="rt-git__head">
+          <div class="rt-git__branchline"><b class="rt-git__branch"></b><span class="rt-git__count"></span></div>
+          <button type="button" class="rt-code__btn rt-git__quiet" data-git-refresh aria-label="Refresh changes" title="Refresh changes">↻</button>
+        </div>
+        <div class="rt-git__sync" hidden>
+          <div role="status"><b data-git-sync-status></b><div class="rt-vfy__detail" data-git-sync-time></div></div>
+          <div class="rt-git__actions">
+            <button type="button" class="rt-code__btn" data-git-fetch hidden>Fetch</button>
+            <button type="button" class="rt-code__btn" data-git-workflow="incoming" hidden>Review incoming</button>
+            <button type="button" class="rt-code__btn rt-git__quiet" data-git-workflow="upstream" hidden>Set upstream</button>
+          </div>
+        </div>
+        <details class="rt-git__branch-tools">
+          <summary>Branch actions</summary>
+          <div class="rt-git__acts"><input class="st-input rt-git__newbranch" placeholder="New branch name" aria-label="New branch name" spellcheck="false">
+            <button type="button" class="rt-code__btn" data-git-branch>Create branch</button>
+          </div>
+        </details>
+      </section>
       <div class="rt-git__merge" hidden></div>
-      <div class="rt-git__files"></div>
-      <pre class="rt-git__diff" hidden></pre>
-      <div class="rt-git__commit">
-        <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
-        <button type="button" class="rt-code__btn" data-git-push-review>Review push</button>
-        <button type="button" class="rt-code__btn" data-git-workflow="pr">Draft pull request</button>
-        <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes with Claude</button>
-        <button type="button" class="rt-code__btn" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button></div>
-      <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
+      <section class="rt-git__section" aria-label="Working tree">
+        <div class="rt-git__sectionhead"><h3>Working tree</h3>
+          <button type="button" class="rt-code__btn rt-git__commitbtn" data-git-review disabled>Review and commit</button>
+        </div>
+        <div class="rt-git__files"></div>
+        <pre class="rt-git__diff" hidden></pre>
+        <div class="rt-vfy__detail" data-git-review-hint role="status" hidden>Select the files you want to commit.</div>
+      </section>
+      <div class="rt-git__workflows">
+        <section class="rt-git__section" aria-label="Publish">
+          <h3>Publish</h3><div class="rt-git__actions">
+            <button type="button" class="rt-code__btn" data-git-push-review>Review push</button>
+            <button type="button" class="rt-code__btn rt-git__quiet" data-git-workflow="pr">Draft pull request</button>
+          </div>
+        </section>
+        <section class="rt-git__section" aria-label="Claude review">
+          <h3>Claude review</h3><div class="rt-git__actions">
+            <button type="button" class="rt-code__btn" data-review="diff" title="Sends the uncommitted diff to Claude with your Claude account (uses your plan)">Review changes</button>
+            <button type="button" class="rt-code__btn rt-git__quiet" data-review="commit" title="Sends the last commit's diff to Claude with your Claude account (uses your plan)">Review last commit</button>
+          </div>
+        </section>
+      </div>
       <div class="rt-git__wts"></div>
-      <div class="rt-git__log"></div>
-      <div class="rt-git__log rt-git__pushlog"></div>
+      <section class="rt-git__section rt-git__log"></section>
+      <section class="rt-git__section rt-git__pushlog"></section>
     </div>
     <div class="rt-code__todos" hidden></div>
     <div class="rt-code__log"></div>
@@ -141,7 +164,7 @@
   sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
 
   // ------------------------------------------------------------------ projects and sessions
-  async function openProject(path, keepSession) {
+  async function openProject(path, keepSession, onError = (message) => say("warn", "Could not open the folder", message)) {
     const request = ++projectRequest;
     try {
       const next = await api("/agent/open", {path});
@@ -153,7 +176,7 @@
       if (changed && gitWorkflowDialog.open) gitWorkflowDialog.close();
       if (changed) W.dispatchEvent(new Event("strata:project-changed"));
       W.dispatchEvent(new Event("strata:project-info"));
-    } catch (e) { say("warn", "Could not open the folder", e.message); return; }
+    } catch (e) { onError(e.message); return false; }
     ls.set("project", project.root);
     view.querySelector(".rt-code__projname").textContent = project.name;
     view.querySelector(".rt-code__proj").title = project.root;
@@ -167,6 +190,7 @@
     else if (project.sessions.length) loadSession(project.sessions[0].id);
     else await newSession();
     await loadRail();                              // the rail shows this project open, with its sessions as nodes
+    return true;
   }
   // ------------------------------------------------------------------ the projects list (in Strata's left sidebar)
   function projectDisplayName(name) {
@@ -174,11 +198,18 @@
     return fixture ? `${fixture[1]} · ${fixture[2].slice(0, 6)}` : name;
   }
   function railProjectRow(p) {
+    const batch = p.name.match(/^(alter-.+?)-(\d{8}-\d{6}|[a-f\d]{32})$/i);
+    const title = batch?.[1] || p.name;
+    const tag = batch ? (batch[2].includes("-") ? batch[2] : batch[2].slice(0, 6)) : "";
+    const parent = p.root.split(/[\\/]/).filter(Boolean).at(-2);
+    const meta = [p.git?.branch || parent, tag].filter(Boolean).join(" · ");
     const changed = p.git?.changed || 0;
-    const meta = [p.git?.branch, changed && `${changed} ${changed === 1 ? "change" : "changes"}`].filter(Boolean).join(" · ");
     return `<button type="button" class="rt-code__projrow" data-rail="${E(p.root)}" title="${E(p.root)}">
-      <span class="rt-code__projrowname">${E(projectDisplayName(p.name))}</span>
-      ${meta ? `<span class="rt-code__projrowmeta">${E(meta)}</span>` : ""}</button>`;
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h7l2 3h9v10H3z"/></svg>
+      <span class="rt-code__projrowtext"><strong class="rt-code__projrowname">${E(title)}</strong>
+      ${meta ? `<span class="rt-code__projrowmeta">${E(meta)}</span>` : ""}</span>
+      ${changed ? `<span class="rt-code__projrowchanges" aria-label="${changed} ${changed === 1 ? "change" : "changes"}">${changed}</span>` : ""}
+    </button>`;
   }
   const sessionDisplayTitle = (title) => !title || title === "New session" ? "Untitled session" : title;
   function railSessions(p) {
@@ -202,7 +233,7 @@
     const older = recent.slice(4);
     if (!projects.length) return `<div class="rt-code__note">No projects yet. Open a folder or clone one from GitHub.</div>`;
     return `${active ? railSessions(active) : ""}${recent.length ? `<section class="rt-code__recentprojects" aria-label="Recent projects">
-      <div class="rt-code__railheading">Recent projects</div>${visible}
+      <div class="rt-code__railheading">Recent projects <span>${recent.length}</span></div>${visible}
       ${older.length ? `<details class="rt-code__olderprojects"${showOlder ? " open" : ""}>
         <summary><span>Show ${older.length} more ${older.length === 1 ? "project" : "projects"}</span><span>Show fewer projects</span></summary>
         ${older.map(railProjectRow).join("")}</details>` : ""}
@@ -1065,7 +1096,7 @@
       else if (sync.behind) message = `${sync.behind} behind`;
       else message = "Up to date";
     }
-    row.querySelector("[data-git-sync-status]").textContent = sync.upstream ? `${sync.upstream} · ${message}` : message;
+    row.querySelector("[data-git-sync-status]").textContent = [sync.upstream, message].filter(Boolean).join(" · ");
     row.querySelector("[data-git-sync-time]").textContent = sync.last_checked ?
       `Last fetched in Alter ${new Date(sync.last_checked * 1000).toLocaleString()}` :
       sync.target && sync.state === "tracked" ? "Based on local tracking data" : "";
@@ -1108,7 +1139,7 @@
         project.git.branch = d.branch;
         W.dispatchEvent(new Event("strata:project-info"));
       }
-      gitEl.querySelector(".rt-git__count").textContent = d.files.length ? ` · ${d.files.length} changed` : " · nothing to commit";
+      gitEl.querySelector(".rt-git__count").textContent = d.files.length ? `${d.files.length} changed` : "Clean";
       drawGitSync(d.sync);
       drawGitActions(d.sync, d.merge);
       gitEl.querySelector(".rt-git__files").innerHTML = d.files.map((f) => {
@@ -1122,6 +1153,12 @@
       drawPushHistory(d.pushes);
       reviewButton.disabled = !d.files.length || !!d.merge || reviewPending || commitPending;
       gitReviewHint.hidden = !d.files.length || !!d.merge || gitSelected.size > 0;
+      const primary = !reviewButton.disabled ? reviewButton
+        : d.merge ? null
+        : d.sync?.behind ? gitEl.querySelector('[data-git-workflow="incoming"]')
+        : d.sync?.ahead ? gitEl.querySelector("[data-git-push-review]")
+        : d.sync?.target ? gitEl.querySelector("[data-git-fetch]") : null;
+      primary?.setAttribute("data-git-primary", "");
       wtLoad();
     } catch (e) {
       if (project?.root !== root || request !== gitRequest) return;
@@ -1135,7 +1172,7 @@
   let commitTestRequest = false;
   function drawCommitHistory(commits, recipe) {
     const log = gitEl.querySelector(".rt-git__log");
-    log.innerHTML = commits?.length ? `<div class="rt-git__logtitle">Recent commits</div>` + commits.map((commit) => {
+    log.innerHTML = commits?.length ? `<h3>Recent commits</h3>` + commits.map((commit) => {
       const test = commit.test;
       const pending = test?.status === "waiting" || test?.status === "running";
       const badge = test ? (pending ? (test.status === "waiting" ? "Awaiting approval" : "Testing commit") : checkBadge(test.status)) : "";
@@ -1150,13 +1187,13 @@
             title="${E(recipe.command)}"${pending || running || commitTestRequest ? " disabled" : ""}>Test this commit</button>` : ""}
           ${test?.transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(test.transcript)}">Download test output</button>` : ""}
         </div></div>`;
-    }).join("") + (recipe ? "" : `<div class="rt-vfy__detail">Run a project test to enable testing a commit.</div>`) : "";
+    }).join("") + (recipe ? "" : `<div class="rt-vfy__detail">Run a project test to enable testing a commit.</div>`) : '<h3>Recent commits</h3><p class="rt-git__none">No commits yet.</p>';
   }
   function drawPushHistory(pushes) {
     const log = gitEl.querySelector(".rt-git__pushlog");
     const expanded = new Set(Array.from(log.querySelectorAll("details[open]"), (row) => row.dataset.pushId));
     const labels = {pushed: "Pushed", failed: "Rejected", up_to_date: "Already up to date", pushing: "Pushing…", unknown: "Outcome unknown"};
-    log.innerHTML = `<div class="rt-git__logtitle">Recent pushes</div>` + (pushes?.length ? pushes.map((push) => {
+    log.innerHTML = `<h3>Recent pushes</h3>` + (pushes?.length ? pushes.map((push) => {
       const time = new Date(push.time * 1000);
       const status = labels[push.status] || labels.unknown;
       const count = push.commits.length;
@@ -1484,6 +1521,7 @@
 
   let gitMerge = null, mergePending = false;
   function drawGitActions(sync, merge) {
+    gitEl.querySelector("[data-git-primary]")?.removeAttribute("data-git-primary");
     gitMerge = merge;
     const upstream = gitEl.querySelector('[data-git-workflow="upstream"]');
     upstream.hidden = !sync || !(sync.target || sync.state === "untracked") || !!merge;
@@ -1660,53 +1698,91 @@
 
   // ------------------------------------------------------------------ project commands
   const runDialog = document.createElement("dialog");
-  runDialog.className = "rt-pick rt-code-run";
+  runDialog.className = "rt-pick rt-work-dialog rt-code-run";
   runDialog.setAttribute("aria-labelledby", "rt-code-run-title");
   runDialog.innerHTML = `
-    <form class="rt-pick__inner">
-      <div class="rt-pick__head"><b id="rt-code-run-title">Run &amp; Test</b><button type="button" class="rt-code__btn" data-run-close aria-label="Close">✕</button></div>
-      <div><b>Working folder</b><div class="rt-code-run__cwd"></div></div>
-      <details data-run-requirements hidden>
-        <summary>Project requirements <span data-run-count></span></summary>
-        <ul data-run-tools></ul>
-      </details>
-      <label>Project command <select class="st-input" data-run-choice></select></label>
-      <div data-run-manual hidden>
-        <label>Command <input class="st-input" data-run-text maxlength="8000" spellcheck="false"></label>
-        <label><input type="checkbox" data-run-background> Run in the background</label>
+    <form class="rt-work-dialog__layout">
+      <header class="rt-work-dialog__head">
+        <div><h2 id="rt-code-run-title">Run &amp; Test</h2><div class="rt-code-run__cwd"></div></div>
+        <button type="button" class="rt-work-dialog__close" data-run-close aria-label="Close">✕</button>
+      </header>
+      <div class="rt-work-dialog__body">
+        <div class="rt-run__filters">
+          <label>Commands<select class="st-input" data-run-group></select></label>
+          <label data-run-filter-label>Find a command<input class="st-input" type="search" data-run-filter placeholder="Search by name or command"></label>
+        </div>
+        <div data-run-choices role="radiogroup" aria-label="Project commands"></div>
+        <div data-run-manual hidden>
+          <label>Command<input class="st-input" data-run-text maxlength="8000" spellcheck="false"></label>
+          <label class="rt-run__check"><input type="checkbox" data-run-background> Run in the background</label>
+        </div>
+        <details class="rt-run__location"><summary>Working folder</summary><p data-run-path></p></details>
+        <details data-run-requirements hidden>
+          <summary>Project requirements <span data-run-count></span></summary>
+          <ul data-run-tools></ul>
+        </details>
       </div>
-      <div data-run-preview><b>Command</b><pre></pre><span></span></div>
-      <p class="muted small" data-run-plan hidden>Switch out of Plan only mode to request approval.</p>
-      <button type="submit" class="st-btn st-btn--primary">Request approval</button>
+      <footer class="rt-work-dialog__foot rt-run__footer">
+        <div data-run-preview hidden><pre aria-label="Command preview"></pre><small></small></div>
+        <p class="muted small" data-run-plan hidden>Switch out of Plan only mode to request approval.</p>
+        <button type="submit" class="st-btn st-btn--primary">Request approval</button>
+      </footer>
     </form>`;
   document.body.append(runDialog);
-  const runChoice = runDialog.querySelector("[data-run-choice]");
+  const runGroup = runDialog.querySelector("[data-run-group]");
+  const runFilter = runDialog.querySelector("[data-run-filter]");
+  const runChoices = runDialog.querySelector("[data-run-choices]");
   const runText = runDialog.querySelector("[data-run-text]");
   const runBackground = runDialog.querySelector("[data-run-background]");
   const runRequirements = runDialog.querySelector("[data-run-requirements]");
   const runSubmit = runDialog.querySelector('[type="submit"]');
-  let runTarget = null, runOptions = [];
+  let runTarget = null, runGroups = new Map(), runSelected = null;
 
   function sameRunTarget(target) {
     return target && mode === "code" && project?.root === target.project && sid === target.session;
   }
-  function showRunChoice() {
-    const item = runOptions.find((option) => option.id === runChoice.value);
-    runDialog.querySelector("[data-run-manual]").hidden = !!item;
+  function syncRunPreview() {
+    const manual = runGroup.value === "";
     const preview = runDialog.querySelector("[data-run-preview]");
-    preview.hidden = !item;
-    preview.querySelector("pre").textContent = item?.command || "";
-    preview.querySelector("span").textContent = [
-      item?.background ? "Background job" : "Foreground command",
-      item?.source && `From ${item.source}`
+    preview.hidden = !runSelected || manual;
+    preview.querySelector("pre").textContent = runSelected?.command || "";
+    preview.querySelector("small").textContent = [
+      runSelected?.background ? "Background job" : "Foreground command",
+      runSelected?.source && `From ${runSelected.source}`
     ].filter(Boolean).join(" · ");
+    runSubmit.disabled = pmode === "plan" || (manual ? !runText.value.trim() : !runSelected);
+  }
+  function renderRunChoices() {
+    const manual = runGroup.value === "";
+    runDialog.querySelector("[data-run-manual]").hidden = !manual;
+    runDialog.querySelector("[data-run-filter-label]").hidden = manual;
+    runChoices.hidden = manual;
+    const query = runFilter.value.trim().toLowerCase();
+    const shown = (runGroups.get(runGroup.value) || []).filter((item) =>
+      item.label.toLowerCase().includes(query) || item.command.toLowerCase().includes(query));
+    if (!shown.includes(runSelected)) runSelected = shown[0] || null;
+    runChoices.innerHTML = shown.map((item, index) => `<label class="rt-run__command">
+      <input type="radio" name="run-command" value="${index}" ${item === runSelected ? "checked" : ""}>
+      <span>${E(item.label)}</span>
+    </label>`).join("") || '<p class="muted small">No commands match your search.</p>';
+    runChoices.onchange = (event) => {
+      if (event.target.name === "run-command") {
+        runSelected = shown[Number(event.target.value)] || null;
+        syncRunPreview();
+      }
+    };
+    syncRunPreview();
   }
   function showRunRequirements(items) {
     runRequirements.hidden = !items.length;
-    runRequirements.open = items.some((item) => !item.on_path || item.issues.length);
-    runRequirements.querySelector("[data-run-count]").textContent = `(${items.length})`;
+    runRequirements.open = false;
+    const missing = items.filter((item) => !item.on_path).length;
+    const issues = items.filter((item) => item.issues.length).length;
+    runRequirements.querySelector("[data-run-count]").textContent = [
+      `${items.length} detected`, missing && `${missing} missing from PATH`, issues && `${issues} with config issues`
+    ].filter(Boolean).join(" · ");
     runRequirements.querySelector("[data-run-tools]").innerHTML = items.map((item) => `<li>
-      <b>${E(item.label)}</b> <span>${E(item.executable)} ${item.on_path ? "found on host PATH" : "not found on host PATH"}</span>
+      <div class="rt-run__tool"><b>${E(item.label)}</b><span>${item.on_path ? "Found on PATH" : "Missing from PATH"}</span></div>
       <small>${E(item.files.join(", "))}</small>
       <small>${E(item.note)}</small>
       ${[...item.details, ...item.issues].map((line) => `<small>${E(line)}</small>`).join("")}
@@ -1720,98 +1796,280 @@
       const data = await api("/agent/project-commands?" + new URLSearchParams(target));
       if (!sameRunTarget(target) || runDialog.open) return;
       runTarget = target;
-      runOptions = data.commands;
-      runDialog.querySelector(".rt-code-run__cwd").textContent = data.cwd;
+      const cwd = runDialog.querySelector(".rt-code-run__cwd");
+      cwd.textContent = project.name;
+      cwd.title = data.cwd;
+      runDialog.querySelector("[data-run-path]").textContent = data.cwd;
       showRunRequirements(data.requirements || []);
-      const groups = new Map();
-      for (const item of runOptions) {
+      runGroups = new Map();
+      for (const item of data.commands) {
         const label = item.group || "Project scripts";
-        if (!groups.has(label)) {
-          const group = document.createElement("optgroup");
-          group.label = label;
-          groups.set(label, group);
-        }
-        groups.get(label).append(new Option(item.label, item.id));
+        if (!runGroups.has(label)) runGroups.set(label, []);
+        runGroups.get(label).push(item);
       }
-      runChoice.replaceChildren(...groups.values(), new Option("Enter a command…", "manual"));
+      runGroup.replaceChildren(...[...runGroups.keys()].map((name) => new Option(name, name)),
+        new Option("Custom command", ""));
       runDialog.querySelector("[data-run-plan]").hidden = pmode !== "plan";
-      runSubmit.disabled = pmode === "plan";
-      runText.value = "";
+      runSelected = null;
+      runFilter.value = runText.value = "";
       runBackground.checked = false;
-      showRunChoice();
+      renderRunChoices();
       runDialog.showModal();
+      runGroup.focus();
     } catch (e) { say("warn", "Could not open Run & Test", e.message); }
   }
-  runChoice.addEventListener("change", showRunChoice);
+  runGroup.addEventListener("change", () => {
+    runFilter.value = "";
+    renderRunChoices();
+    if (runGroup.value === "") runText.focus();
+  });
+  runFilter.addEventListener("input", renderRunChoices);
+  runFilter.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+  runText.addEventListener("input", syncRunPreview);
   runDialog.querySelector("[data-run-close]").addEventListener("click", () => runDialog.close());
   runDialog.querySelector("form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const target = runTarget;
     if (!sameRunTarget(target)) { runDialog.close(); return; }
     if (pmode === "plan" || running || runSubmit.disabled) return;
-    const id = runChoice.value;
-    const item = runOptions.find((option) => option.id === id);
-    const command = item?.command || runText.value.trim();
-    if (!command) { runText.focus(); return; }
+    const id = runSelected?.id || "manual";
+    const command = runSelected?.command || runText.value.trim();
+    if (!command) return;
     runSubmit.disabled = true;
     try {
       await api("/agent/project-commands", {...target, id, command, background: runBackground.checked});
       runDialog.close();
       if (sameRunTarget(target)) { running = true; poll(); }
     } catch (err) { say("warn", "Could not request approval", err.message); }
-    finally { runSubmit.disabled = pmode === "plan"; }
+    finally { if (runDialog.open) syncRunPreview(); }
   });
 
   // ------------------------------------------------------------------ the project picker
   const dlg = document.createElement("dialog");
-  dlg.className = "rt-pick";
-  dlg.innerHTML = `<form method="dialog" class="rt-pick__inner">
-    <div class="rt-pick__head"><b>Choose a project</b><button value="cancel" class="rt-code__btn" aria-label="Close">✕</button></div>
-    <div class="rt-pick__sec">Recent</div><div class="rt-pick__recent"></div>
-    <div class="rt-pick__sec">Open a folder</div>
-    <div class="rt-pick__row"><input class="st-input rt-pick__path" placeholder="F:\\code\\my-app" spellcheck="false"><button type="button" class="rt-code__btn" data-p-open>Open</button></div>
-    <div class="rt-pick__browse"></div>
-    <div class="rt-pick__sec">Clone from GitHub</div>
-    <div class="rt-pick__row"><input class="st-input rt-pick__url" placeholder="https://github.com/owner/repo" spellcheck="false"><button type="button" class="rt-code__btn" data-p-clone>Clone</button></div>
-    <div class="rt-pick__note">Clones go to <Alter>\\projects. Sessions are stored in <Alter>\\projects-data, never inside your project.</div>
-  </form>`;
+  dlg.className = "rt-pick rt-work-dialog rt-project-picker";
+  dlg.setAttribute("aria-labelledby", "rt-project-picker-title");
+  dlg.innerHTML = `<div class="rt-work-dialog__layout">
+    <header class="rt-work-dialog__head">
+      <h2 id="rt-project-picker-title">Choose a project</h2>
+      <button type="button" class="rt-work-dialog__close" data-p-close aria-label="Close">✕</button>
+    </header>
+    <nav class="rt-project-picker__sources" aria-label="Project sources">
+      <button type="button" data-p-source="browse">Browse folders</button>
+      <button type="button" data-p-source="recent">Recent projects</button>
+      <button type="button" data-p-source="clone">Clone repository</button>
+    </nav>
+    <div class="rt-work-dialog__body">
+      <p data-p-error class="rt-project-picker__error" role="alert" hidden></p>
+      <section data-p-view="browse">
+        <div class="rt-project-picker__location">
+          <button class="st-btn st-btn--secondary" type="button" data-p-up aria-label="Parent folder">↑</button>
+          <nav data-p-crumbs class="rt-project-picker__crumbs" aria-label="Folder location"></nav>
+        </div>
+        <div class="rt-project-picker__shortcuts">
+          <button type="button" class="st-btn st-btn--secondary" data-p-home>Home</button>
+          <button type="button" class="st-btn st-btn--secondary" data-p-projects>Projects</button>
+          <label data-p-drives-label hidden>Drive <select class="st-input" data-p-drives aria-label="Drive"></select></label>
+        </div>
+        <details data-p-path-section>
+          <summary>Go to a path</summary>
+          <div class="rt-pick__row">
+            <input class="st-input rt-pick__path" aria-label="Folder path" placeholder="F:\\code\\my-app" spellcheck="false">
+            <button type="button" class="st-btn st-btn--secondary" data-p-go>Go</button>
+          </div>
+        </details>
+        <div class="rt-project-picker__filter">
+          <input type="search" class="st-input" data-p-filter aria-label="Filter folders" placeholder="Filter folders">
+          <label><input type="checkbox" data-p-hidden> Show hidden and cache folders</label>
+        </div>
+        <p data-p-list-status class="muted small" role="status" tabindex="-1"></p>
+        <div data-p-list class="rt-project-picker__list"></div>
+      </section>
+      <section data-p-view="recent" hidden>
+        <input type="search" class="st-input" data-p-recent-filter aria-label="Search recent projects" placeholder="Search recent projects">
+        <div data-p-recent-list class="rt-project-picker__list"></div>
+      </section>
+      <section data-p-view="clone" hidden>
+        <label>Git repository URL
+          <input class="st-input rt-pick__url" placeholder="https://github.com/owner/repo" spellcheck="false">
+        </label>
+        <p class="muted small">Alter puts clones in your Projects folder.</p>
+      </section>
+    </div>
+    <footer class="rt-work-dialog__foot">
+      <span data-p-current class="rt-project-picker__current"></span>
+      <button type="button" class="st-btn st-btn--primary" data-p-open>Open this folder</button>
+      <button type="button" class="st-btn st-btn--primary" data-p-clone hidden>Clone and open</button>
+    </footer>
+  </div>`;
   document.body.append(dlg);
   const pathIn = dlg.querySelector(".rt-pick__path"), urlIn = dlg.querySelector(".rt-pick__url");
-  async function browse(p) {
-    try {
-      const d = await api(`/agent/browse?path=${encodeURIComponent(p || "")}`);
-      pathIn.value = d.path;
-      dlg.querySelector(".rt-pick__browse").innerHTML =
-        (d.parent ? `<button type="button" data-p-dir="${E(d.parent)}">⬆ ..</button>` : "") +
-        d.dirs.map((x) => `<button type="button" data-p-dir="${E(d.path.replace(/\\$/, "") + "\\" + x)}">📁 ${E(x)}</button>`).join("");
-    } catch (e) { say("warn", "Could not list the folder", e.message); }
+  const folderFilter = dlg.querySelector("[data-p-filter]"), recentFilter = dlg.querySelector("[data-p-recent-filter]");
+  const folderList = dlg.querySelector("[data-p-list]"), folderStatus = dlg.querySelector("[data-p-list-status]");
+  const pickerError = dlg.querySelector("[data-p-error]");
+  const pickerOpen = dlg.querySelector("[data-p-open]"), pickerClone = dlg.querySelector("[data-p-clone]");
+  const pickerCurrent = dlg.querySelector("[data-p-current]");
+  const pickerDrives = dlg.querySelector("[data-p-drives]");
+  let browseAt = null, pickerRecent = [], projectsDir = "", selectedRecent = "";
+  let pickerSource = "browse", browseId = 0, browseTimer = 0, browsing = false, pickerBusy = false;
+
+  function showPickerError(text = "") {
+    pickerError.textContent = text;
+    pickerError.hidden = !text;
   }
-  async function pick() {
-    try {
-      const d = await api("/agent/projects");
-      dlg.querySelector(".rt-pick__recent").innerHTML = d.recent.length
-        ? d.recent.map((r) => `<button type="button" class="rt-pick__item" data-p-recent="${E(r.root)}"><b>${E(r.name)}</b><span>${E(r.root)}</span></button>`).join("")
-        : `<div class="rt-pick__note">No projects yet.</div>`;
-      browse(project ? project.root : d.projects_dir);
-    } catch (e) { say("warn", "The terminal is not running", "Send any message in Chat mode once, or check <Alter>\\shell-tool\\shell-tool.log."); return; }
-    dlg.showModal();
+
+  function syncPickerFooter() {
+    const root = pickerSource === "recent" ? selectedRecent : browseAt?.path;
+    const label = root?.split(/[\\/]/).filter(Boolean).pop() || root || "";
+    pickerCurrent.textContent = pickerSource === "clone" ? "" : label;
+    pickerCurrent.title = pickerSource === "clone" ? "" : root || "";
+    pickerOpen.hidden = pickerSource === "clone";
+    pickerOpen.textContent = pickerSource === "recent" ? "Open project" : "Open this folder";
+    pickerOpen.disabled = pickerBusy || !root || (pickerSource === "browse" && (browsing || !browseAt.parent));
+    pickerClone.hidden = pickerSource !== "clone";
+    pickerClone.disabled = pickerBusy || !urlIn.value.trim();
   }
-  dlg.addEventListener("click", async (e) => {
-    const t = e.target.closest("button");
-    if (!t) return;
-    if (t.dataset.pRecent) { dlg.close(); openProject(t.dataset.pRecent); }
-    else if (t.dataset.pDir) browse(t.dataset.pDir);
-    else if (t.hasAttribute("data-p-open")) { dlg.close(); openProject(pathIn.value.trim()); }
-    else if (t.hasAttribute("data-p-clone")) {
-      const url = urlIn.value.trim();
-      if (!url) return;
-      t.disabled = true; t.textContent = "Cloning…";
-      try { const p = await api("/agent/clone", {url}); dlg.close(); openProject(p.root); }
-      catch (err) { say("warn", "Clone failed", err.message); }
-      finally { t.disabled = false; t.textContent = "Clone"; }
+
+  function pickerRow(value, name, path = "") {
+    const active = selectedRecent === value && !!path;
+    return `<button type="button" class="rt-project-picker__row" ${path ? "data-p-recent" : "data-p-dir"}="${E(value)}"${path ? ` aria-pressed="${active}"` : ""}>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h7l2 3h9v10H3z"/></svg>
+      <span><strong>${E(name)}</strong>${path ? `<small>${E(path)}</small>` : ""}</span>
+      ${path ? "" : '<span aria-hidden="true">›</span>'}
+    </button>`;
+  }
+
+  function renderRecent() {
+    const query = recentFilter.value.trim().toLowerCase();
+    const matches = pickerRecent.filter((item) => item.name.toLowerCase().includes(query) || item.root.toLowerCase().includes(query));
+    if (!matches.some((item) => item.root === selectedRecent)) selectedRecent = "";
+    dlg.querySelector("[data-p-recent-list]").innerHTML = matches.map((item) =>
+      pickerRow(item.root, projectDisplayName(item.name), item.root)).join("") ||
+      `<p class="muted small">${query ? "No matching projects." : "No recent projects yet."}</p>`;
+    syncPickerFooter();
+  }
+
+  function setPickerSource(source) {
+    if (pickerBusy) return;
+    pickerSource = source;
+    showPickerError();
+    for (const button of dlg.querySelectorAll("[data-p-source]")) button.setAttribute("aria-pressed", String(button.dataset.pSource === source));
+    for (const section of dlg.querySelectorAll("[data-p-view]")) section.hidden = section.dataset.pView !== source;
+    if (source === "recent") renderRecent();
+    syncPickerFooter();
+  }
+
+  async function browse(path, filter = false) {
+    clearTimeout(browseTimer);
+    const id = ++browseId;
+    if (!filter) folderFilter.value = "";
+    const query = folderFilter.value.trim();
+    const focusBefore = document.activeElement;
+    browsing = true;
+    showPickerError();
+    folderList.setAttribute("aria-busy", "true");
+    folderStatus.textContent = "Loading folders…";
+    syncPickerFooter();
+    try {
+      const params = new URLSearchParams({path: path || "", q: query,
+        hide_clutter: dlg.querySelector("[data-p-hidden]").checked ? "0" : "1"});
+      const data = await api("/agent/browse?" + params);
+      if (id !== browseId || !dlg.open) return;
+      browseAt = data;
+      pathIn.value = data.path;
+      dlg.querySelector("[data-p-up]").disabled = !data.parent;
+      dlg.querySelector("[data-p-crumbs]").innerHTML = (data.crumbs || [{label: data.path, path: data.path}]).map((crumb, i, all) =>
+        i + 1 === all.length ? `<span aria-current="location" title="${E(crumb.path)}">${E(crumb.label)}</span>`
+          : `<button type="button" data-p-dir="${E(crumb.path)}" title="${E(crumb.path)}">${E(crumb.label)}</button><span aria-hidden="true">›</span>`).join("");
+      const drives = data.drives || [];
+      dlg.querySelector("[data-p-drives-label]").hidden = !drives.length;
+      pickerDrives.replaceChildren(new Option("Choose drive", ""), ...drives.map((drive) => new Option(drive, drive)));
+      pickerDrives.value = drives.find((drive) => data.path.toLowerCase().startsWith(drive.toLowerCase())) || "";
+      const prefix = data.path.replace(/[\\/]+$/, "") + "/";
+      folderList.innerHTML = data.dirs.map((name) => pickerRow(prefix + name, name)).join("");
+      folderStatus.textContent = data.truncated ? "Showing 300 folders. Filter to narrow the list."
+        : data.dirs.length ? `${data.dirs.length} ${data.dirs.length === 1 ? "folder" : "folders"}`
+          : query ? "No folders match your search." : "No folders here.";
+      if (!filter && focusBefore?.matches("[data-p-dir]") && !focusBefore.isConnected) folderStatus.focus({preventScroll: true});
+    } catch (error) {
+      if (id !== browseId || !dlg.open) return;
+      folderStatus.textContent = "Could not load that folder.";
+      showPickerError(error.message);
+    } finally {
+      if (id === browseId) {
+        browsing = false;
+        folderList.removeAttribute("aria-busy");
+        syncPickerFooter();
+      }
     }
+  }
+
+  async function pick() {
+    if (dlg.open) return;
+    setPickerSource("browse");
+    dlg.showModal();
+    try {
+      const data = await api("/agent/projects");
+      if (!dlg.open) return;
+      pickerRecent = data.recent;
+      projectsDir = data.projects_dir;
+      selectedRecent = "";
+      browse(project?.root || "");
+    } catch (error) {
+      showPickerError(error.message);
+    }
+  }
+
+  async function finishPicker(path, cloneUrl = "") {
+    if (pickerBusy) return;
+    pickerBusy = true;
+    showPickerError();
+    syncPickerFooter();
+    if (cloneUrl) pickerClone.textContent = "Cloning…";
+    try {
+      if (cloneUrl) path = (await api("/agent/clone", {url: cloneUrl})).root;
+      if (await openProject(path, false, showPickerError)) dlg.close();
+    } catch (error) {
+      showPickerError(error.message);
+    } finally {
+      pickerBusy = false;
+      pickerClone.textContent = "Clone and open";
+      syncPickerFooter();
+    }
+  }
+
+  dlg.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button || pickerBusy) return;
+    if (button.hasAttribute("data-p-close")) dlg.close();
+    else if (button.dataset.pSource) setPickerSource(button.dataset.pSource);
+    else if (button.dataset.pRecent) {
+      selectedRecent = button.dataset.pRecent;
+      for (const item of dlg.querySelectorAll("[data-p-recent]")) item.setAttribute("aria-pressed", String(item === button));
+      syncPickerFooter();
+    } else if (button.dataset.pDir) browse(button.dataset.pDir);
+    else if (button.hasAttribute("data-p-up") && browseAt?.parent) browse(browseAt.parent);
+    else if (button.hasAttribute("data-p-home")) browse("");
+    else if (button.hasAttribute("data-p-projects")) browse(projectsDir);
+    else if (button.hasAttribute("data-p-go") && pathIn.value.trim()) browse(pathIn.value.trim());
+    else if (button === pickerOpen) finishPicker(pickerSource === "recent" ? selectedRecent : browseAt.path);
+    else if (button === pickerClone) finishPicker("", urlIn.value.trim());
   });
-  pathIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); dlg.close(); openProject(pathIn.value.trim()); } });
+  pickerDrives.addEventListener("change", () => { if (pickerDrives.value) browse(pickerDrives.value); });
+  pathIn.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && pathIn.value.trim()) { event.preventDefault(); browse(pathIn.value.trim()); }
+  });
+  urlIn.addEventListener("input", syncPickerFooter);
+  urlIn.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !pickerClone.disabled) { event.preventDefault(); finishPicker("", urlIn.value.trim()); }
+  });
+  folderFilter.addEventListener("input", () => {
+    clearTimeout(browseTimer);
+    if (browseAt) browseTimer = setTimeout(() => browse(browseAt.path, true), 180);
+  });
+  dlg.querySelector("[data-p-hidden]").addEventListener("change", () => { if (browseAt) browse(browseAt.path, true); });
+  recentFilter.addEventListener("input", renderRecent);
+  dlg.addEventListener("cancel", (event) => { if (pickerBusy) event.preventDefault(); });
+  dlg.addEventListener("close", () => { ++browseId; clearTimeout(browseTimer); browsing = false; });
 
   // The desktop review bar leaves extra space after the last Code step.
   const approveBar = document.querySelector(".rt-approve");

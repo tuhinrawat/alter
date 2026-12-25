@@ -53,6 +53,22 @@ class ProjectCommands(unittest.TestCase):
         (self.project / "package.json").write_text('{"scripts":["test"]}', encoding="utf-8")
         self.assertEqual(self.request()[1]["commands"], [])
 
+    def test_browse_filters_folder_names_and_returns_breadcrumbs(self):
+        for name in (".git", "__pycache__", "Alpha", "Beta"):
+            (self.project / name).mkdir()
+        (self.project / "notes.txt").write_text("sample", encoding="utf-8")
+        status, result = self.agent.handle("GET", "/agent/browse", {
+            "path": [str(self.project)], "hide_clutter": ["1"],
+        }, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["dirs"], ["Alpha", "Beta"])
+        self.assertTrue(result["is_git"])
+        self.assertEqual(result["crumbs"][-1], {"label": self.project.name, "path": str(self.project)})
+        self.assertEqual(result["parent"], str(self.root))
+        for filtered, expected in (("ALP", ["Alpha"]), (".git", [".git"])):
+            _, found = self.agent.handle("GET", "/agent/browse", {"path": [str(self.project)], "q": [filtered]}, {})
+            self.assertEqual(found["dirs"], expected)
+
     def test_tool_discovery_groups_commands_without_running_tools(self):
         (self.project / "compose.yaml").write_text("services: {api: {image: nginx}, 'x; bad': {image: nginx}}\n", encoding="utf-8")
         (self.project / "compose.override.yaml").write_text("services:\n  worker: {image: nginx}\n", encoding="utf-8")

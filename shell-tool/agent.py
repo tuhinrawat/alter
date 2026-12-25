@@ -433,12 +433,27 @@ def handle(method, path, q, body):
         if not os.path.isdir(p):
             return 400, {"error": f"{p} is not a folder"}
         p = os.path.realpath(p)
+        query = one("q").casefold()
+        hide_clutter = one("hide_clutter") == "1"
+        cache_names = {"__pycache__", "node_modules"}
         try:
-            dirs = sorted(d for d in os.listdir(p) if os.path.isdir(os.path.join(p, d)) and not d.startswith("$"))[:300]
+            names = sorted((name for name in os.listdir(p) if not name.startswith("$")
+                            and query in name.casefold()
+                            and (not hide_clutter or not (name.startswith(".") or name.casefold() in cache_names))
+                            and os.path.isdir(os.path.join(p, name))), key=str.casefold)
         except OSError as e:
             return 400, {"error": str(e)}
         parent = os.path.dirname(p) if os.path.dirname(p) != p else None
-        return 200, {"path": p, "parent": parent, "dirs": dirs, "is_git": os.path.isdir(os.path.join(p, ".git"))}
+        crumbs = []
+        location = p
+        while location:
+            crumbs.append({"label": os.path.basename(location) or location, "path": location})
+            previous = os.path.dirname(location)
+            location = previous if previous != location else None
+        drives = os.listdrives() if hasattr(os, "listdrives") else []
+        return 200, {"path": p, "parent": parent, "dirs": names[:300], "truncated": len(names) > 300,
+                     "crumbs": list(reversed(crumbs)), "drives": drives,
+                     "is_git": os.path.exists(os.path.join(p, ".git"))}
     if path == "/agent/open" and method == "POST":
         root = os.path.realpath(str(body.get("path") or ""))
         if not os.path.isdir(root):
