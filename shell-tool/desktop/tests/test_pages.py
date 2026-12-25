@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SHELL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [SHELL, os.path.dirname(SHELL)]
@@ -60,6 +61,19 @@ class PagesTest(unittest.TestCase):
         self.assertEqual((q["url"], self.get(q["url"].split(str(P.PORT), 1)[1])[1]), (p["url"], HTML + "2"))
         self.assertGreater(q["at"], p["at"])
         self.assertEqual(sorted(os.listdir(P.DIR)), ["chat-app.html", "chat-app.v1.html"])
+
+    def test_browser_review_is_scoped_to_new_chat_mockups(self):
+        args = {"title": "Picker", "html": HTML, "review": True,
+                "review_action": {"button": "Open project", "expected_text": "Opened Research"}}
+        with patch("mockup_browser.installed_review", return_value="Browser review unavailable.") as review:
+            text, failed = P.tool(args)
+            self.assertFalse(failed, text)
+            self.assertIn("Browser review unavailable.", text)
+            review.assert_called_once_with(HTML, args["review_action"])
+            P.tool(args, by="code")
+            P.tool({"title": "Existing", "path": os.path.join(self.dir, "a.html"), "review": True})
+            review.assert_called_once()
+        self.assertTrue(os.path.isfile(os.path.join(P.DIR, "picker.html")))
 
     def test_a_page_from_a_private_chat_gets_nothing_from_the_web(self):
         for private, web in ((False, True), (True, False)):

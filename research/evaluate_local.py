@@ -46,6 +46,7 @@ FIXTURES = {
                                            "Gather.test_many_pages_keep_their_own_facts")),
     "design_preview": ("test_pages.py", () if WINDOWS else (
         "PagesTest.test_make_show_and_change",
+        "PagesTest.test_browser_review_is_scoped_to_new_chat_mockups",
         "PagesTest.test_a_page_from_a_private_chat_gets_nothing_from_the_web",
         "PagesTest.test_bad_calls",
         "PagesTest.test_only_this_page_and_its_parts_are_served",

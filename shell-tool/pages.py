@@ -93,8 +93,12 @@ def tool(args, by="chat", resolve=None, private=False, on_file=None):
             on_file(e)
     except (ValueError, OSError) as ex:
         return f"error: {ex}", True
+    review = ""
+    if by == "chat" and args.get("review") is True and isinstance(html, str) and html.strip():
+        from mockup_browser import installed_review
+        review = " " + installed_review(html, args.get("review_action"))
     return (f"Shown live in the Preview panel next to the chat ({e['device']} size) and saved as {e['path']}. The person sees it now: do not open it in a browser or repeat its code. "
-            "To change it, call show_page again with the same title and the whole new page."), False
+            "To change it, call show_page again with the same title and the whole new page." + review), False
 
 
 HTML_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"'<>|*?\r\n]+?\.html?)["']|([A-Za-z]:[\\/][^\s"'<>|*?]+?\.html?)\b""", re.I)

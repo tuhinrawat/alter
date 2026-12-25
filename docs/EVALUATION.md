@@ -906,3 +906,36 @@ $env:ALTER_CODE_MEMORY_GUARD = 'on'
 ```
 
 Open **Tasks** to see the current hold reason. **Analytics** records time spent held for memory within each Code queue wait. Set `$env:ALTER_CODE_MEMORY_GUARD = 'off'` and restart the same way to return to P03 priority alone. The guard uses the selected model, context window, and vision settings.
+
+## Chat mockup design benchmark with Strata
+
+Finish any active Alter work. Open PowerShell and update both checkouts and the running host with the regular sync command.
+
+```powershell
+Set-Location F:\alter
+git pull --ff-only origin main
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\sync.ps1
+```
+
+Install the optional mockup browser once using a separate environment for the benchmark and Chat review. Keep it at this path so the terminal host can find it.
+
+```powershell
+$mockupEnv = Join-Path $env:LOCALAPPDATA 'Alter\mockup-browser'
+python -m venv $mockupEnv
+$mockupPython = Join-Path $mockupEnv 'Scripts\python.exe'
+& $mockupPython -m pip install 'playwright==1.56.0'
+& $mockupPython -m playwright install chromium
+```
+
+In Switcher, load **Strata → Qwen4-35B-A3B Compact → 256K → Auto**. Verify the model and context. The launch log or Switcher is the source for your drafting setting.
+
+```powershell
+Invoke-RestMethod 'http://127.0.0.1:8080/health' | Select-Object loaded, model, max_context
+$out = Join-Path $env:TEMP ('alter-mockups-' + [guid]::NewGuid().ToString('N'))
+& $mockupPython -I -B .\research\benchmark_chat_mockups.py --base http://127.0.0.1:8080 --context 262144 --trials 3 --output $out
+Invoke-Item $out
+```
+
+The runner uses the same project-picker task, settings, and per-trial seed across the three approaches. It rotates their order. **Baseline** gets the preview tool, **guided** also gets the design rules and the picker reference, and **reviewed** also gets browser feedback and one revision if checks fail. The runner calls Strata locally and emulates the preview tool exchange, so unrelated Chat history and tools do not vary between arms. It writes each prompt result as HTML and captures a desktop and phone screenshot for the first draft and any revision. The screenshots show the initial screen state. `results.json` records checks, token usage when reported, timings, and any failures. For a design review, score each final screenshot from 1 to 5 for hierarchy, readability and consistency. Check whether **Open project** is easy to find and whether long paths stay readable on a phone. The automated checks cover horizontal layout, script errors, labels, filtering, selection and opening. They do not score visual appeal.
+
+For a live Chat check, refresh the Alter page and ask **Create an interactive project picker mockup with Recent projects, Browse folders, and Clone from GitHub. Make it fit a phone and show it in Preview.** In Model Visualiser, capture payloads before sending and inspect `show_page`. Its first call should use `review: true` and the tool result should show the 1366px and 390px checks or state why review was unavailable.

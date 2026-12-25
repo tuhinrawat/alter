@@ -52,6 +52,26 @@
     "[open, high, low, close], add \"volume\": [numbers] and \"ma\": [20, 50] for moving averages. Only plot real numbers you have. " +
     "For key figures such as a stock quote write a ```stats block: [{\"label\": \"Price\", \"value\": \"$182.40\", \"change\": \"+1.2%\"}]. " +
     "Write gains and losses with a sign (+2.1%, -0.8%) so they show green and red.";
+  const MOCKUP_GUIDE = {
+    "design": "For this mockup, choose a clear primary action, a consistent type and spacing scale, and a restrained palette. Use an existing design brief or supplied reference when present. Design the main flow and its relevant empty, selected, or error state. Use semantic controls, visible focus, responsive CSS, and wrap long text. Keep the preview self-contained with inline styles and scripts.",
+    "picker": "Project picker reference: use a compact dialog header, a Recent projects list with strong names and secondary paths, then a Browse folders section with breadcrumbs, search, and a folder list. Put Clone from GitHub in its own quieter section. Use two columns where space permits and stack them on phones. Separate the body from a footer containing the selected path and the primary Open project action. Keep long paths readable without forcing horizontal scroll.",
+    "review": "When first calling show_page with this mockup, set review to true. If a button performs the main interaction from the initial screen, supply review_action with its exact accessible name as button and the new visible result as expected_text. Read the returned desktop and phone checks. Fix any actionable issues in one replacement using the same title and review true. If browser review is unavailable, say so briefly and leave the preview available."
+  };
+  function addMockupGuide(out) {
+    const index = out.findLastIndex((message) => message.role === "user");
+    if (index < 0) return;
+    const user = out[index];
+    const text = typeof user.content === "string" ? user.content :
+      Array.isArray(user.content) ? user.content.filter((part) => part.type === "text").map((part) => part.text).join("\n") : "";
+    const wantsMockup = /\b(?:mock[ -]?ups?|wireframes?|prototypes?)\b/i.test(text) &&
+      /\b(?:create|build|design|make|show|draft|generate|revise|update|change|preview|improve|redesign)\b/i.test(text);
+    if (!wantsMockup) return;
+    const picker = /\b(?:project|folder) picker\b|\bchoose a project\b/i.test(text);
+    const guide = "\n\n[Alter mockup guidance] " + MOCKUP_GUIDE.design + (picker ? " " + MOCKUP_GUIDE.picker : "") + " " + MOCKUP_GUIDE.review;
+    out[index] = {...user, content: typeof user.content === "string" ? user.content + guide :
+      [...user.content, {type: "text", text: guide}]};
+  }
+
   if (typeof apiMessages === "function") {
     const orig = apiMessages;
     W.apiMessages = function () {
@@ -78,6 +98,7 @@
           else if (Array.isArray(u.content)) out[i] = {...u, content: [...u.content, {type: "text", text: note}]};
         }
       }
+      if (hasTool("show_page")) addMockupGuide(out);
       return out;
     };
   }
