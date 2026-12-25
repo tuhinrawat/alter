@@ -489,6 +489,8 @@ def handle(method, path, q, body):
             return 400, {"error": f"{body.get('path')} is not a folder"}
         if len(root) <= 3:
             return 400, {"error": "pick a project folder, not a whole drive"}
+        if body.get("design_library") is True and not is_design_library(root):
+            return 400, {"error": "Choose the Git checkout with design-language SKILL.md at its root. The installed skill folder cannot receive a Git handoff."}
         remember(root)
         return 200, project_info(root)
     if path == "/agent/clone" and method == "POST":
@@ -827,6 +829,18 @@ def handle(method, path, q, body):
             stop(s)
         return 200, {"ok": True}
     return 404, {"error": "not found"}
+
+
+def is_design_library(root):
+    if not os.path.exists(os.path.join(root, ".git")):
+        return False
+    try:
+        path = T.resolve(root, "SKILL.md")
+        with open(path, encoding="utf-8-sig") as file:
+            name = SK.front(file.read(4000)).get("name", "").strip("'\"")
+        return name in ("design-language", "design-languages")
+    except (OSError, UnicodeError, T.ToolError):
+        return False
 
 
 def clone(url, name):
@@ -1172,6 +1186,10 @@ TOOLS = [
        {"type": "object", "properties": {}}, []),
     fn("read_skill", "Load a skill's full instructions (its SKILL.md), or one of its other files with `file`. Read it before starting a task that matches the skill, and follow it.",
        {"name": S, "file": {"type": "string", "description": "another file inside the skill, instead of SKILL.md"}}, ["name"]),
+    fn("stage_design_pattern", "When the user asks to learn a design pattern or update the shared design-language repo from this project, stage a handoff for review. "
+       "First study the approved design. Give reusable layout, tokens, behavior, and verification. Omit private paths, secrets, and app-specific assets. "
+       "This shows an action to open the design library with an editable draft. It does not change files or publish anything.",
+       {"title": S, "pattern": {**S, "description": "The proposed reusable design rules in Markdown, up to 8,000 characters."}}, ["title", "pattern"]),
 ]
 
 
@@ -1190,8 +1208,8 @@ def tools_for(s):
     if s.kind in ("explore", "plan"):
         return [t for t in TOOLS if t["function"]["name"] in READ_ONLY - {"update_todos"}]
     if s.kind == "worker":                            # a helper does not delegate further
-        return [t for t in TOOLS if t["function"]["name"] not in {"delegate", "update_todos"} | COMPUTER]
-    return [t for t in TOOLS if s.mode != "plan" or t["function"]["name"] in READ_ONLY | {"delegate"}] + WEB_TOOLS
+        return [t for t in TOOLS if t["function"]["name"] not in {"delegate", "update_todos", "stage_design_pattern"} | COMPUTER]
+    return [t for t in TOOLS if s.mode != "plan" or t["function"]["name"] in READ_ONLY | {"delegate", "stage_design_pattern"}] + WEB_TOOLS
 
 
 def project_state(s):
@@ -1668,6 +1686,16 @@ def do_tool(s, name, args, call_id, entry=None):
             return SK.listing(), True
         if name == "read_skill":
             return SK.read_skill(str(args.get("name") or ""), args.get("file")), True
+        if name == "stage_design_pattern":
+            title, pattern = a.get("title"), a.get("pattern")
+            if s.kind or entry is None:
+                return "error: stage the design pattern in the main Code session", False
+            if not isinstance(title, str) or not 0 < len(title.strip()) <= 120:
+                return "error: give the pattern a title of 1 to 120 characters", False
+            if not isinstance(pattern, str) or not 0 < len(pattern.strip()) <= 8000:
+                return "error: provide reusable design rules in 1 to 8,000 characters", False
+            s.upd(entry, design_handoff={"title": title.strip(), "pattern": pattern.strip()})
+            return "Design pattern staged. Use Open in design library to review the draft in that project.", True
         if name == "update_todos":
             items = [{"text": str(t.get("text", ""))[:200], "status": t.get("status", "pending")}
                      for t in (args.get("todos") or [])[:30] if isinstance(t, dict)]

@@ -129,6 +129,7 @@
   const nodes = new Map();
   const responseParts = new WeakMap();
   const verificationEntries = new WeakMap();
+  const designHandoffs = new WeakMap();
   const webSources = new WeakMap();
   const scroller = view.closest(".chat-scroll");
   let projectRequest = 0, railRequest = 0;
@@ -166,11 +167,11 @@
   sw.addEventListener("click", (e) => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
 
   // ------------------------------------------------------------------ projects and sessions
-  async function openProject(path, keepSession, onError = (message) => say("warn", "Could not open the folder", message)) {
+  async function openProject(path, keepSession, onError = (message) => say("warn", "Could not open the folder", message), designLibrary = false) {
     if (closingProjects.has(path.toLowerCase())) return false;
     const request = ++projectRequest;
     try {
-      const next = await api("/agent/open", {path});
+      const next = await api("/agent/open", designLibrary ? {path, design_library: true} : {path});
       if (request !== projectRequest) return;
       const changed = project?.root !== next.root;
       project = next;
@@ -189,11 +190,13 @@
       (project.instructions ? ` · reads ${E(project.instructions)}` : "");
     box.placeholder = `Ask for a change in ${project.name}…`;
     const keep = keepSession && project.sessions.some((s) => s.id === sid);
-    if (keep) loadSession(sid);
+    if (designLibrary) {
+      if (!await newSession()) return false;
+    } else if (keep) loadSession(sid);
     else if (project.sessions.length) loadSession(project.sessions[0].id);
     else await newSession();
     await loadRail();                              // the rail shows this project open, with its sessions as nodes
-    return true;
+    return request === projectRequest;
   }
   async function closeProject(path, trigger) {
     const root = path.toLowerCase();
@@ -325,6 +328,7 @@
       if (request !== projectRequest) return;
       loadSession(s.id);
       await loadRail();                             // the new session appears under its project in the rail
+      return request === projectRequest;
     } catch (e) {
       if (request === projectRequest) say("warn", "Could not start a new session", e.message);
     }
@@ -371,6 +375,7 @@
   }
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], read_files: ["📚", "Read files"], search_files: ["🔎", "Search"], code_map: ["🗺", "Code map"], find_symbol: ["🎯", "Find uses"], edit_file: ["✏️", "Edit"],
     check_markdown: ["📄", "Check Markdown"], fix_markdown: ["✏️", "Fix Markdown"],
+    stage_design_pattern: ["◇", "Design pattern"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], test_commit: ["⌨", "Test commit"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
                 web_search_exa: ["🌐", "Web search"], web_fetch_exa: ["📄", "Read web pages"],
@@ -482,12 +487,14 @@
       el.dataset.activityStatus = e.status;
       const args = typeof e.args === "string" ? e.args : JSON.stringify(e.args, null, 1);
       const transcript = e.outcome?.transcript_id;
+      designHandoffs.set(el, e.status === "done" ? e.design_handoff : null);
       el.innerHTML = `<details${open ? " open" : ""}><summary><span class="rt-c__icon">${icon}</span><b>${E(label)}</b>
         <span class="rt-c__sum">${E(toolSummary(e))}</span><span class="rt-c__st">${st}</span></summary>
         <div class="rt-c__detail">${e.name === "edit_file" || e.name === "write_file" ? "" : `<pre class="rt-c__args">${E(args).slice(0, 4000)}</pre>`}
         ${e.result ? `<pre class="rt-c__res">${E(e.result)}</pre><button type="button" class="rt-c__expand" data-code-expand>⤢ Show all</button>` : ""}
         ${transcript ? `<button type="button" class="rt-c__expand" data-code-transcript="${E(transcript)}">Download full output</button>` : ""}</div></details>
-        ${e.change ? `<button type="button" class="rt-c__undo" data-code-undo="${E(e.change)}">↶ Undo</button>` : ""}`;
+        ${e.change ? `<button type="button" class="rt-c__undo" data-code-undo="${E(e.change)}">↶ Undo</button>` : ""}
+        ${designHandoffs.get(el) ? '<button type="button" class="rt-c__evidence-link" data-code-design-handoff>Open in design library</button>' : ""}`;
       if (e.change) el.dataset.change = e.change;
     } else if (e.kind === "verification") {
       drawVerification(el, e);
@@ -689,7 +696,7 @@
   function updateActivity() {
     W.StrataRichLive?.activity(log, (row) => {
       // Deliberate project runs remain standalone for their test output.
-      if (!row.dataset.activityId || row.classList.contains("rt-c--project-command")) return null;
+      if (!row.dataset.activityId || row.classList.contains("rt-c--project-command") || designHandoffs.get(row)) return null;
       const label = [row.querySelector("summary b")?.textContent, row.querySelector(".rt-c__sum")?.textContent].filter(Boolean).join(" ");
       return {id: row.dataset.activityId, status: row.dataset.activityStatus, label};
     });
@@ -871,6 +878,7 @@
       for (const button of view.querySelectorAll("[data-code-stop]")) button.hidden = !running;
       for (const button of log.querySelectorAll("[data-code-resume]")) button.disabled = running;
       for (const button of log.querySelectorAll("[data-code-markdown]")) button.disabled = running || Boolean(button.dataset.requesting);
+      for (const button of log.querySelectorAll("[data-code-design-handoff]")) button.disabled = running;
       pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
       updateTestFiles(d.test_files);
       changes = d.changes || [];
@@ -1049,6 +1057,16 @@
     if (mode === "code" && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); send(); }
   }, true);
   view.addEventListener("click", (e) => {
+    const handoff = e.target.closest("[data-code-design-handoff]");
+    if (handoff) {
+      const draft = designHandoffs.get(handoff.closest(".rt-c--tool"));
+      if (draft && !running) {
+        if (box.value.trim() || (typeof attachments !== "undefined" && attachments?.length)) {
+          say("info", "Save your current draft first", "The design handoff opens a new Code session in the library.");
+        } else pick({design: draft});
+      }
+      return;
+    }
     const fileLink = e.target.closest("[data-code-file]");
     if (fileLink) {
       W.StrataFiles?.openReplyFile(fileLink.dataset.codeFile, Number(fileLink.dataset.codeLine), fileLink);
@@ -2117,9 +2135,13 @@
     }
   }
 
-  async function pick() {
+  let pickerDesign = null;
+  async function pick({design = null} = {}) {
     if (dlg.open) return;
-    setPickerSource("browse");
+    pickerDesign = design;
+    if (design) recentFilter.value = "";
+    dlg.querySelector("#rt-project-picker-title").textContent = design ? "Choose the design library" : "Choose a project";
+    setPickerSource(design ? "recent" : "browse");
     dlg.showModal();
     try {
       const data = await api("/agent/projects");
@@ -2127,7 +2149,8 @@
       pickerRecent = data.recent;
       projectsDir = data.projects_dir;
       selectedRecent = "";
-      browse(project?.root || "");
+      if (pickerSource === "recent") renderRecent();
+      else browse(project?.root || "");
     } catch (error) {
       showPickerError(error.message);
     }
@@ -2139,9 +2162,24 @@
     showPickerError();
     syncPickerFooter();
     if (cloneUrl) pickerClone.textContent = "Cloning…";
+    const design = pickerDesign;
     try {
       if (cloneUrl) path = (await api("/agent/clone", {url: cloneUrl})).root;
-      if (await openProject(path, false, showPickerError)) dlg.close();
+      if (await openProject(path, false, showPickerError, Boolean(design))) {
+        dlg.close();
+        if (design) {
+          const brief = "Review and incorporate this design pattern in the current design-language repository. Read SKILL.md and the relevant variant or pattern first. "
+            + "Keep unrelated files and existing approved rules unchanged. Check that any examples are safe for a public repo. "
+            + "Show the result for review in Changes. Do not commit or push.\n\n"
+            + `## ${design.title}\n\n${design.pattern}`;
+          if (W.StrataRichLive) W.StrataRichLive.restoreDraft(brief);
+          else {
+            box.value = brief;
+            box.dispatchEvent(new Event("input", {bubbles: true}));
+            box.focus();
+          }
+        }
+      }
     } catch (error) {
       showPickerError(error.message);
     } finally {
@@ -2183,7 +2221,7 @@
   dlg.querySelector("[data-p-hidden]").addEventListener("change", () => { if (browseAt) browse(browseAt.path, true); });
   recentFilter.addEventListener("input", renderRecent);
   dlg.addEventListener("cancel", (event) => { if (pickerBusy) event.preventDefault(); });
-  dlg.addEventListener("close", () => { ++browseId; clearTimeout(browseTimer); browsing = false; });
+  dlg.addEventListener("close", () => { ++browseId; clearTimeout(browseTimer); browsing = false; pickerDesign = null; });
 
   // The desktop review bar leaves extra space after the last Code step.
   const approveBar = document.querySelector(".rt-approve");
