@@ -8,174 +8,386 @@
   const matches = (trace) => trace.mode === modeNow() && trace.session === sessionNow(trace.mode);
   const captureByMode = {chat: false, code: false};
   const traces = [];
-  const names = {
-    started: "Code request accepted",
-    request: "Alter sent the model request",
-    response: "Engine responded",
-    first: "First text or tool event",
-    tool_call: "Tool requested",
-    tool_result: "Tool returned",
-    output: "Model call ended",
-    review_start: "Local completion check started",
-    review_end: "Local completion check ended",
-    frontier_start: "Frontier review or advice requested",
-    frontier_end: "Frontier review or advice ended",
-    finished: "Request ended",
+  const eventNames = {
+    started: "Code request accepted", request: "Model request sent", response: "Engine responded",
+    first: "First text or tool event", tool_call: "Tool requested", tool_result: "Tool returned",
+    output: "Model call ended", review_start: "Local completion check started", review_end: "Local completion check ended",
+    frontier_start: "Frontier review or advice requested", frontier_end: "Frontier review or advice ended", finished: "Request ended",
   };
-  const counts = new Intl.NumberFormat();
-  const time = (ms) => ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
-  const memory = (bytes) => typeof bytes === "number" ? (bytes / 1024 ** 3).toFixed(2) + " GiB" : "Unavailable";
-  let select, selectLabel, capture, trackStatus, readings, timeline, timer, pending, shown, listKey, drawn = 0;
+  const outcomes = {done: "Complete", plain: "Complete", checked: "Checked", error: "Error", stopped: "Stopped",
+    needs_you: "Waiting for you", gave_up: "Stopped after retries", limit: "Reached limit"};
+  const units = new Intl.NumberFormat();
+  const time = (ms) => !Number.isFinite(ms) ? "Unavailable" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
+  const memory = (bytes) => Number.isFinite(bytes) ? (bytes / 1024 ** 3).toFixed(2) + " GiB" : "Unavailable";
+  const text = (value) => typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const parse = (value) => { try { return JSON.parse(value); } catch { return value; } };
+  const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]));
+  const pre = (value) => "<pre>" + escape(text(value)) + "</pre>";
+  const note = (value) => '<p class="rt-mv__meta">' + escape(value) + '</p>';
+  const markdown = (value) => W.StrataRichText ? W.StrataRichText.markdown(value) : escape(value);
+  const detailOf = (event) => event?.detail || {};
+  let panel, select, capture, timer, pending, listKey, renderedTrace, renderedCall, renderedBody;
 
-  function reset() {
-    shown = select.value;
-    drawn = 0;
-    timeline.replaceChildren();
-    readings.textContent = "";
-    trackStatus.textContent = shown ? "Loading trace…" : modeNow() === "code" ?
-      "Send a message in this Code session to see its timeline." : "Send a message in Chat to see its timeline.";
+  const field = (name) => panel.querySelector("[data-mv-" + name + "]");
+  const replace = (element, value) => { if (element.textContent !== value) element.textContent = value; };
+  const disclosure = (title, badge, content, key, open = false) =>
+    '<details class="rt-mv__card" data-mv-key="' + escape(key) + '"' + (open ? " open" : "") +
+    '><summary><span>' + escape(title) + '</span><small>' + escape(badge) + '</small></summary>' +
+    '<div class="rt-mv__card-body">' + content + '</div></details>';
+
+  function unavailable(trace, item) {
+    if (item?.payload_limited) return "Payload omitted because it exceeded the capture limit.";
+    if (!trace.snapshot.raw) return "Payload capture was off for this request. Enable it before sending a new request.";
+    return "This call has no captured payload yet.";
+  }
+
+  function latestUser(messages) {
+    return Array.isArray(messages) ? messages.findLastIndex((message) => message?.role === "user") : -1;
+  }
+
+  function requestTitle(trace) {
+    const payload = trace.calls.values().next().value?.request?.payload;
+    if (payload === undefined) return "";
+    const messages = parse(payload)?.messages;
+    const at = latestUser(messages);
+    const content = at < 0 ? "" : messages[at]?.content;
+    const firstText = Array.isArray(content) ? content.find((part) => typeof part?.text === "string")?.text : content;
+    const title = typeof firstText === "string" ? firstText.replace(/\s+/g, " ").trim() : "";
+    return title.length > 90 ? title.slice(0, 89).trimEnd() + "…" : title;
+  }
+
+  function requestMessages(trace, call) {
+    const item = call.request;
+    if (item?.payload === undefined) return note(unavailable(trace, item));
+    const body = parse(item.payload);
+    if (!Array.isArray(body?.messages)) return note("This request has no message list. Open Raw JSON to inspect the captured body.");
+    const messages = body.messages;
+    const latest = latestUser(messages);
+    const block = (message, i, highlight = false) => {
+      const labels = {system: "System instructions", developer: "Developer instructions", user: "User message",
+        assistant: "Assistant message", tool: "Tool message", function: "Function result"};
+      const title = highlight ? "Latest user-role message" : labels[message?.role] || "Message";
+      const content = message?.content;
+      let formatted = "";
+      if (typeof content === "string" && content) {
+        formatted = ["system", "developer", "tool", "function"].includes(message.role) ? pre(content) :
+          '<div class="st-bubble rt-mv__markdown">' + markdown(content) + '</div>';
+      } else if (Array.isArray(content)) {
+        for (const part of content) {
+          if (typeof part?.text === "string") formatted += '<div class="st-bubble rt-mv__markdown">' + markdown(part.text) + '</div>';
+          else formatted += note(part?.type === "image_url" ? "Image attachment" : "Attachment · " + (part?.type || "unknown type"));
+        }
+      } else if (content != null) formatted = pre(content);
+      if (Array.isArray(message?.tool_calls)) {
+        formatted += message.tool_calls.map((tool, j) => disclosure(tool?.function?.name || "Tool call", "Arguments",
+          formatArguments(parse(tool?.function?.arguments)), "history-tool-" + i + "-" + j)).join("");
+      }
+      return disclosure(title, String(i + 1) + " / " + messages.length, formatted || note("No text."), "message-" + i, highlight);
+    };
+    const instructions = [], history = [];
+    messages.forEach((message, i) => {
+      if (["system", "developer"].includes(message?.role)) instructions.push(block(message, i));
+      else if (i !== latest) history.push(block(message, i));
+    });
+    const schemas = Array.isArray(body.tools) ? body.tools : [];
+    return (latest >= 0 ? '<div class="rt-mv__highlight">' + block(messages[latest], latest, true) + '</div>' : "") +
+      instructions.join("") + (history.length ? disclosure("Conversation and tool history",
+        history.length + (history.length === 1 ? " message" : " messages"), history.join(""), "history") : "") +
+      (schemas.length ? disclosure("Available tools", String(schemas.length),
+        '<ul class="rt-mv__schema">' + schemas.map((tool) => '<li><code>' + escape(tool?.function?.name || tool?.name || tool?.type || "Tool") + '</code></li>').join("") +
+        '</ul>' + note("Open Raw JSON to inspect the full tool schemas."), "schemas") : "") +
+      (!messages.length ? note("No messages were sent.") : "");
+  }
+
+  function formatArguments(args) {
+    if (args === undefined || args === null) return note("No arguments were reported.");
+    if (typeof args !== "object" || Array.isArray(args)) return pre(args);
+    const rows = Object.entries(args);
+    return rows.length ? '<table class="rt-mv__args"><thead><tr><th scope="col">Argument</th><th scope="col">Value</th></tr></thead><tbody>' +
+      rows.map(([key, value]) => '<tr><th scope="row"><code>' + escape(key) + '</code></th><td>' + pre(value) + '</td></tr>').join("") +
+      '</tbody></table>' : note("This tool has no arguments.");
+  }
+
+  function toolEvents(trace, call) {
+    const tools = call.events.filter((event) => ["tool_call", "tool_result"].includes(event.kind));
+    if (!tools.length) return note(call.output ? "No tool exchanges were reported for this call." : "Waiting for tool exchanges.");
+    return tools.map((event, i) => {
+      const d = detailOf(event), input = event.kind === "tool_call";
+      let content = note(unavailable(trace, event));
+      if (event.payload !== undefined) {
+        const body = parse(event.payload);
+        if (input) content = formatArguments(body?.arguments ?? body?.invalid_arguments);
+        else {
+          const hasModelOutput = body?.to_model !== undefined;
+          const output = body?.to_model ?? body?.text ?? body?.result ?? body?.content;
+          content = output === undefined ? note("This tool did not report output text.") :
+            '<h4>' + (hasModelOutput ? "Prepared for the model" : "Reported output") + '</h4>' + pre(output);
+          if (body?.tool_output !== undefined && body.tool_output !== output) {
+            content += disclosure("Original tool output", "", pre(body.tool_output), "original-" + i);
+          }
+        }
+      }
+      const duration = d.ms ?? d.observed_ms ?? d.elapsed_ms;
+      const badge = input ? "Arguments" : [d.skipped ? "Skipped" : d.ok === false ? "Failed" : d.ok === true ? "Succeeded" : "",
+        Number.isFinite(duration) ? time(duration) : ""].filter(Boolean).join(" · ");
+      return disclosure((input ? "Tool call · " : "Tool result · ") + (d.name || "Tool"), badge, content,
+        "tool-" + i);
+    }).join("");
+  }
+
+  function visibleResponse(trace, call) {
+    const item = call.output;
+    if (item?.payload === undefined) {
+      return note(item ? (item.payload_limited || !trace.snapshot.raw ? unavailable(trace, item) :
+        "No visible response text was captured for this call.") : "Waiting for the model to finish this call.");
+    }
+    const content = parse(item.payload)?.content;
+    return typeof content === "string" && content ? '<div class="rt-mv__card rt-mv__reply st-bubble rt-mv__markdown">' +
+      markdown(content) + '</div>' : note("No visible response text was captured for this call.");
+  }
+
+  function rawPayloads(trace, call) {
+    if (!trace.snapshot.raw) return note(unavailable(trace));
+    const items = call.events.filter((event) => event.payload !== undefined || event.payload_limited);
+    if (!items.length) return note("Waiting for captured payloads.");
+    const labels = {request: "Request body", output: "Visible response", tool_call: "Tool call", tool_result: "Tool result"};
+    return items.map((item, i) => disclosure(labels[item.kind] || "Payload", detailOf(item).name || "",
+      item.payload_limited ? note(unavailable(trace, item)) : pre(parse(item.payload)), "raw-" + i)).join("");
+  }
+
+  function eventRows(events) {
+    return '<ol class="rt-mv__events">' + events.map((event) => {
+      const d = detailOf(event);
+      const duration = d.ms ?? d.observed_ms ?? d.elapsed_ms;
+      const summary = [d.name, d.status ? "HTTP " + d.status : "", d.outcome ? outcomes[d.outcome] || d.outcome : "",
+        d.skipped ? "Skipped" : d.stopped ? "Stopped" : d.ok === false || d.failed ? "Failed" : "",
+        Number.isFinite(duration) ? time(duration) : ""].filter(Boolean).join(" · ");
+      return '<li><time>+' + time(event.at) + '</time><div><strong>' + escape(eventNames[event.kind] || event.kind) +
+        '</strong>' + (summary ? '<small>' + escape(summary) + '</small>' : "") + '</div></li>';
+    }).join("") + '</ol>';
+  }
+
+  function reuseSummary(call) {
+    const d = detailOf(call.output), queued = detailOf(call.request).queue_ms;
+    const total = d.prompt_tokens, reused = d.cached_tokens;
+    const known = Number.isInteger(total) && Number.isInteger(reused) && reused >= 0 && total >= reused;
+    const fresh = known ? total - reused : null;
+    const timing = [];
+    if (queued > 0) timing.push(["Wait before send", time(queued)]);
+    if (call.first) timing.push(["First output", time(detailOf(call.first).elapsed_ms)]);
+    if (call.output) {
+      timing.push(["Prompt reading", time(d.prompt_ms)], ["Generation", time(d.predicted_ms ?? d.decode_ms)]);
+      if (Number.isInteger(d.completion_tokens)) timing.push(["Output tokens", units.format(d.completion_tokens)]);
+    }
+    return '<section class="rt-mv__reuse"><div class="rt-mv__row"><h3>Prompt reuse</h3><small>' +
+      (Number.isInteger(total) ? units.format(total) + " input tokens" : "") + '</small></div>' +
+      (known ? (total ? '<div class="rt-mv__bar" aria-hidden="true"><span style="width:' + (100 * reused / total) + '%"></span></div>' : "") +
+        '<div class="rt-mv__legend"><span><i></i><strong>' + units.format(reused) + '</strong> reused</span>' +
+        '<span><i></i><strong>' + units.format(fresh) + '</strong> read fresh</span></div>' :
+        note(call.output ? "The engine did not report a prompt reuse split." : "Waiting for token usage.")) +
+      (timing.length ? '<dl class="rt-mv__timing">' + timing.map(([label, value]) =>
+        '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join("") + '</dl>' : "") + '</section>';
   }
 
   function refreshList() {
-    const mode = modeNow();
-    const label = mode === "code" ? "Code request" : "Chat request";
-    selectLabel.textContent = label;
+    const mode = modeNow(), label = mode === "code" ? "Code request" : "Chat request";
+    replace(field("select-label"), label);
     capture.checked = captureByMode[mode];
     const available = traces.filter(matches);
-    const nextKey = [mode, sessionNow(mode), ...available.map((trace) => trace.id)].join(",");
-    if (nextKey === listKey) return;
-    listKey = nextKey;
+    const key = [mode, sessionNow(mode), ...available.map((trace) => trace.id)].join(",");
+    if (key === listKey) return;
+    listKey = key;
     const previous = select.value;
-    select.replaceChildren();
-    for (const trace of available) {
-      const stamp = new Date(trace.at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-      select.add(new Option(label + " · " + stamp, trace.id));
-    }
-    if (!select.options.length) select.add(new Option("No requests captured", ""));
-    if ([...select.options].some((option) => option.value === previous)) select.value = previous;
-    if (shown !== select.value || !shown) reset();
+    select.replaceChildren(...available.map((trace) => new Option(label + " · " +
+      new Date(trace.at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}), trace.id)));
+    if (!available.length) select.add(new Option("No requests captured", ""));
+    if (available.some((trace) => trace.id === previous)) select.value = previous;
   }
 
-  function step(event) {
-    const li = document.createElement("li");
-    const label = document.createElement("strong"), stamp = document.createElement("time");
-    label.textContent = names[event.kind] || event.kind;
-    stamp.textContent = "+" + time(event.at);
-    li.append(stamp, label);
-    const d = event.detail, info = [];
-    if (event.call) info.push("Call " + event.call);
-    if (d.name) info.push(d.name);
-    if (d.tool_id) info.push("Tool " + d.tool_id.slice(-8));
-    if (d.queue_ms > 0) info.push("Wait before send " + time(d.queue_ms));
-    if (d.skipped) info.push("Skipped");
-    else if (d.stopped) info.push("Stopped");
-    else if (d.ok === false || d.failed) info.push("Failed");
-    if (d.status) info.push("HTTP " + d.status);
-    if (Number.isInteger(d.messages)) info.push(counts.format(d.messages) + " messages");
-    if (Number.isInteger(d.unchanged)) {
-      info.push(d.unchanged + " unchanged at start", d.changed + " new or changed after");
-      if (d.removed) info.push(d.removed + " previous messages after that point");
+  function addEvents(trace, events) {
+    for (const event of events) {
+      trace.events.push(event);
+      if (!event.call) { trace.requestEvents.push(event); continue; }
+      let call = trace.calls.get(event.call);
+      if (!call) {
+        call = {number: event.call, events: []};
+        trace.calls.set(event.call, call);
+        if (trace.follow) trace.selected = call.number;
+      }
+      call.events.push(event);
+      if (["request", "first", "output"].includes(event.kind)) call[event.kind] = event;
     }
-    if (d.outcome) info.push({done: "Complete", plain: "Complete", checked: "Checked", error: "Error", stopped: "Stopped",
-      needs_you: "Waiting for you", gave_up: "Stopped after retries", limit: "Reached limit"}[d.outcome] || d.outcome);
-    const duration = d.ms ?? d.observed_ms ?? d.elapsed_ms;
-    if (duration !== undefined) info.push(time(duration));
-    if (event.kind === "output") {
-      if (d.prompt_tokens !== undefined) info.push(counts.format(d.prompt_tokens) + " reported input tokens");
-      if (d.cached_tokens !== undefined && d.cached_tokens <= d.prompt_tokens) {
-        info.push(counts.format(d.cached_tokens) + " reused", counts.format(d.prompt_tokens - d.cached_tokens) + " fresh");
-      } else info.push("Reuse unavailable");
-      if (d.completion_tokens !== undefined) info.push(counts.format(d.completion_tokens) + " generated");
-      info.push(d.prompt_ms === undefined ? "Prefill unavailable" : "Prefill " + time(d.prompt_ms));
-      const decode = d.predicted_ms ?? d.decode_ms;
-      info.push(decode === undefined ? "Decode unavailable" : "Decode " + time(decode));
+  }
+
+  function callName(trace, call) {
+    return detailOf(call.request).name || (trace.mode === "chat" ? "Chat reply" : "Code");
+  }
+
+  const views = {messages: "Messages", tools: "Tools", response: "Response", raw: "Raw JSON", timing: "Timing"};
+
+  function render(trace) {
+    const switched = renderedTrace !== trace;
+    if (switched) {
+      renderedTrace = trace;
+      renderedCall = null;
+      renderedBody = null;
+      field("calls").replaceChildren();
+      field("memory").open = false;
+      field("request-events").open = false;
     }
-    if (info.length) {
-      const meta = document.createElement("div");
-      meta.className = "rt-mv__meta";
-      meta.textContent = info.join(" · ");
-      li.append(meta);
+    const data = trace?.snapshot;
+    const ended = data?.done || trace?.requestEvents.some((event) => event.kind === "finished");
+    const finish = trace?.requestEvents.findLast((event) => event.kind === "finished");
+    const status = trace?.error || (data ? (ended ? outcomes[detailOf(finish).outcome] || "Ended" : "Live") :
+      trace ? "Loading trace…" : modeNow() === "code" ? "Send a message in this Code session to start a trace." : "Send a message in Chat to start a trace.");
+    replace(field("status"), status);
+    field("status").dataset.state = trace?.error || status === "Error" ? "error" : status === "Complete" ? "complete" : status === "Live" ? "live" : "";
+    field("frame").hidden = !data;
+    if (!data) return;
+    const engine = data.engine === "polystrata" ? "PolyStrata" : data.engine === "strata" ? "Strata" : "Waiting for engine";
+    if (trace.title === undefined && trace.calls.size) trace.title = requestTitle(trace);
+    const title = field("request-title");
+    replace(title, trace.title || "");
+    title.hidden = !trace.title;
+    replace(field("engine"), [engine, data.raw ? "Payload captured" : "Timing and events only",
+      data.dropped ? units.format(data.dropped) + " events omitted" : ""].filter(Boolean).join(" · "));
+    const sample = trace.memory || {};
+    replace(field("ram"), memory(sample.ram_used));
+    replace(field("vram"), memory(sample.gpu_mem_used));
+    replace(field("memory-state"), trace.memory ? "Latest system sample" : "No memory sample");
+    replace(field("memory-note"), "Samples show overall system usage. KV cache placement and allocation by category are unavailable.");
+    field("request-events").hidden = !trace.requestEvents.length;
+    if (switched || trace.drawnRequestEvents !== trace.requestEvents.length) {
+      field("request-events-body").innerHTML = eventRows(trace.requestEvents);
+      trace.drawnRequestEvents = trace.requestEvents.length;
     }
-    if (event.payload !== undefined) {
-      const details = document.createElement("details"), summary = document.createElement("summary");
-      summary.textContent = {request: "Request body", output: "Visible output", tool_call: "Tool call", tool_result: "Tool result"}[event.kind];
-      details.append(summary);
-      details.addEventListener("toggle", () => {
-        if (!details.open || details.lastChild !== summary) return;
-        const pre = document.createElement("pre");
-        try { pre.textContent = JSON.stringify(JSON.parse(event.payload), null, 2); }
-        catch { pre.textContent = event.payload; }
-        details.append(pre);
-      });
-      li.append(details);
-    } else if (event.payload_limited) {
-      const meta = document.createElement("div");
-      meta.className = "rt-mv__meta";
-      meta.textContent = "Payload omitted. Capture limit reached.";
-      li.append(meta);
+    const rail = field("calls");
+    for (const call of trace.calls.values()) {
+      let button = rail.querySelector('[data-mv-call="' + call.number + '"]');
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.dataset.mvCall = call.number;
+        button.innerHTML = "<strong></strong><small></small>";
+        rail.append(button);
+      }
+      replace(button.firstChild, "Call " + call.number + " · " + callName(trace, call));
+      replace(button.lastChild, call.output ? time(detailOf(call.output).elapsed_ms) : "In progress");
+      button.setAttribute("aria-current", call.number === trace.selected ? "true" : "false");
     }
-    return li;
+    const call = trace.calls.get(trace.selected);
+    field("work").hidden = !call;
+    field("waiting").hidden = !!call;
+    if (!call) {
+      replace(field("waiting"), ended ? "No model calls were recorded." : "Waiting for the first model call.");
+      return;
+    }
+    replace(field("title"), "Call " + call.number + " · " + callName(trace, call));
+    replace(field("duration"), call.output ? time(detailOf(call.output).elapsed_ms) : "In progress");
+    const metrics = reuseSummary(call);
+    if (call !== renderedCall || metrics !== call.metrics) field("metrics").innerHTML = metrics;
+    call.metrics = metrics;
+    renderedCall = call;
+    for (const button of field("tabs").children) button.setAttribute("aria-pressed", String(button.dataset.mvView === trace.view));
+    const revision = trace.view === "messages" ? call.request : trace.view === "response" ? call.output : call.events.length;
+    if (renderedBody?.call === call && renderedBody.view === trace.view && renderedBody.revision === revision) return;
+    const content = field("content");
+    const sameView = renderedBody?.call === call && renderedBody.view === trace.view;
+    const old = sameView ? new Map([...content.querySelectorAll("details[data-mv-key]")].map((item) =>
+      [item.dataset.mvKey, item.open])) : new Map();
+    content.innerHTML = ({
+      messages: () => requestMessages(trace, call),
+      tools: () => toolEvents(trace, call),
+      response: () => visibleResponse(trace, call),
+      raw: () => rawPayloads(trace, call),
+      timing: () => eventRows(call.events),
+    })[trace.view]();
+    for (const item of content.querySelectorAll("details[data-mv-key]")) {
+      if (old.has(item.dataset.mvKey)) item.open = old.get(item.dataset.mvKey);
+    }
+    renderedBody = {call, view: trace.view, revision};
   }
 
   async function poll() {
     refreshList();
-    const trace = traces.find((t) => t.id === shown);
-    if (!trace || pending) return;
-    if (trace.expired) { trackStatus.textContent = "This trace expired or the host restarted."; return; }
-    pending = true;
+    const trace = traces.find((item) => item.id === select.value);
+    render(trace);
+    if (!trace || trace.loading || trace.expired || trace.snapshot?.done || pending) return;
+    pending = trace.loading = true;
     try {
-      if (!trace.snapshot?.done) {
-        const code = trace.mode === "code";
-        const after = trace.snapshot?.events.length || 0;
-        const response = await fetch(W.StrataHostBase + (code ? "/agent/trace" : "/replies/trace"), {
-          method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({id: trace.id, trace_key: trace.key, ...(code ? {after} : {})}),
-        });
-        if (response.status === 404) trace.expired = true;
-        if (!response.ok) throw new Error(trace.expired ? "This trace expired or the host restarted." : "Could not read the trace.");
-        const data = await response.json();
-        if (code && after) data.events = trace.snapshot.events.concat(data.events);
-        trace.snapshot = data;
-      }
-      if (trace.id !== shown || !matches(trace) || !W.StrataSidebar.isOpen("modelvisualiser")) return;
-      const data = trace.snapshot;
+      const code = trace.mode === "code", after = trace.events.length;
+      const response = await fetch(W.StrataHostBase + (code ? "/agent/trace" : "/replies/trace"), {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({id: trace.id, trace_key: trace.key, ...(code ? {after} : {})}),
+      });
+      if (response.status === 404) trace.expired = true;
+      if (!response.ok) throw new Error(trace.expired ? "This trace expired or the host restarted." : "Could not read the trace.");
+      const data = await response.json();
+      addEvents(trace, code ? data.events : data.events.slice(after));
       if (Object.keys(data.memory).length) trace.memory = data.memory;
-      const sample = trace.memory || {};
-      readings.textContent = [
-        data.engine === "polystrata" ? "PolyStrata" : data.engine === "strata" ? "Strata" : "Waiting for engine",
-        "Sampled RAM " + memory(sample.ram_used),
-        "Sampled VRAM " + memory(sample.gpu_mem_used),
-      ].join(" · ");
-      const complete = data.done || data.events.some((event) => event.kind === "finished");
-      trackStatus.textContent = [complete ? "Request ended" : "Live", data.raw ? "Payload capture on" : "Timing and events only",
-        data.dropped ? data.dropped + " additional steps omitted" : ""].filter(Boolean).join(" · ");
-      for (const event of data.events.slice(drawn)) timeline.append(step(event));
-      drawn = data.events.length;
+      trace.snapshot = data;
+      trace.error = "";
     } catch (error) {
-      if (trace.id === shown) trackStatus.textContent = error.message || "Could not read the trace.";
+      trace.error = error.message || "Could not read the trace.";
     } finally {
-      pending = false;
+      pending = trace.loading = false;
+      if (trace.id === select.value && matches(trace) && W.StrataSidebar.isOpen("modelvisualiser")) render(trace);
     }
   }
 
   W.StrataSidebar.register({id: "modelvisualiser", icon: "↝", title: "Model Visualiser",
     mount(el) {
       el.innerHTML = `<div class="rt-mv">
-        <label class="rt-mv__select"><span data-mv-select-label>Chat request</span><select class="rt-f__sel"></select></label>
-        <label class="rt-mv__capture"><input type="checkbox"> Capture payloads for new requests</label>
-        <p class="rt-mv__meta">Payloads can include chat history, files and tool data. Capture is temporary and stays on the Alter host and this page.</p>
-        <p class="rt-mv__meta" data-mv-status role="status"></p>
-        <p class="rt-mv__meta" data-mv-memory></p>
-        <ol class="rt-mv__steps" aria-label="Request timeline"></ol>
+        <div class="rt-mv__request">
+          <label class="rt-mv__select"><span data-mv-select-label>Chat request</span><select class="rt-f__sel"></select></label>
+          <label class="rt-mv__capture"><input type="checkbox"> Capture payloads for new requests</label>
+          <p class="rt-mv__meta">Capture can include chat history, files and tool data. It stays on the Alter host and this page temporarily.</p>
+          <p class="rt-mv__status" data-mv-status role="status"></p>
+        </div>
+        <div data-mv-frame hidden>
+          <div class="rt-mv__engine"><strong data-mv-request-title hidden></strong><p data-mv-engine></p></div>
+          <div class="rt-mv__layout">
+            <nav class="rt-mv__rail" aria-label="Model calls">
+              <h3>Model calls</h3><div data-mv-calls></div>
+            </nav>
+            <div class="rt-mv__work">
+              <p class="rt-mv__meta" data-mv-waiting></p>
+              <section data-mv-work hidden>
+                <div class="rt-mv__row"><h3 data-mv-title></h3><span class="rt-mv__elapsed" data-mv-duration></span></div>
+                <div data-mv-metrics></div>
+                <div class="rt-mv__tabs" data-mv-tabs aria-label="Call views">
+                  ${Object.entries(views).map(([key, label]) => '<button type="button" aria-pressed="false" data-mv-view="' + key + '">' + label + '</button>').join("")}
+                </div>
+                <div class="rt-mv__view" data-mv-content></div>
+              </section>
+              <details class="rt-mv__memory" data-mv-memory>
+                <summary>Memory <small data-mv-memory-state></small></summary>
+                <dl class="rt-mv__timing"><div><dt>System RAM</dt><dd data-mv-ram></dd></div><div><dt>GPU VRAM</dt><dd data-mv-vram></dd></div></dl>
+                <p class="rt-mv__meta" data-mv-memory-note></p>
+              </details>
+              <details class="rt-mv__memory" data-mv-request-events hidden>
+                <summary>Request events</summary><div data-mv-request-events-body></div>
+              </details>
+            </div>
+          </div>
+        </div>
       </div>`;
+      panel = el;
       select = el.querySelector("select");
-      selectLabel = el.querySelector("[data-mv-select-label]");
       capture = el.querySelector("input");
       capture.addEventListener("change", () => { captureByMode[modeNow()] = capture.checked; });
-      trackStatus = el.querySelector("[data-mv-status]");
-      readings = el.querySelector("[data-mv-memory]");
-      timeline = el.querySelector("ol");
-      select.addEventListener("change", () => { reset(); poll(); });
+      select.addEventListener("change", poll);
+      el.addEventListener("click", (event) => {
+        const control = event.target.closest("button[data-mv-call], button[data-mv-view]");
+        const trace = traces.find((item) => item.id === select.value && matches(item));
+        if (!control || !trace) return;
+        if (control.dataset.mvCall) {
+          trace.selected = Number(control.dataset.mvCall);
+          trace.follow = trace.selected === [...trace.calls.keys()].at(-1);
+        } else trace.view = control.dataset.mvView;
+        render(trace);
+      });
     },
     show() { poll(); clearInterval(timer); timer = setInterval(poll, 1200); },
     hide() { clearInterval(timer); },
@@ -187,11 +399,12 @@
     capture: (mode = "chat") => captureByMode[mode],
     track(id, key, session, mode = "chat") {
       if (typeof id !== "string" || typeof key !== "string") return;
-      const trace = {id, key, session, mode, at: Date.now()};
+      const trace = {id, key, session, mode, at: Date.now(), events: [], requestEvents: [], calls: new Map(),
+        follow: true, view: "messages"};
       traces.unshift(trace);
       traces.length = Math.min(traces.length, 12);
       refreshList();
-      if (matches(trace)) { select.value = id; reset(); }
+      if (matches(trace)) select.value = id;
       if (W.StrataSidebar.isOpen("modelvisualiser")) poll();
     },
   };

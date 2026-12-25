@@ -25,21 +25,18 @@ Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relati
 
 ## Model Visualiser
 
-Open **Review & monitor → Model Visualiser** in Chat or Code. Send a message and watch the timeline show when Alter sends
-the request, when the engine responds, which tool events it reports, and when the reply ends. Model call rows include
-token reuse and prefill and generation times when the engine reports them. System RAM and GPU VRAM are sampled
-while the panel is open and a request is running.
+Open **Review & monitor → Model Visualiser** in Chat or Code, then send a message. Select a numbered model call
+to see its prompt reuse bar, fresh and reused token counts, first output time and the model's reported prompt reading
+and generation times. **Timing** shows events within that call. **Request events** includes status and frontier review
+events from the full turn.
 
-In Code, each local model call has a number. The timeline identifies regular Code calls, helper calls, context summaries,
-and local request reviews. Tools show how long they ran, including time spent waiting for approval, and whether they
-succeeded. With payload capture enabled, **Tool call** shows the arguments and **Tool result** shows what Alter
-prepared for the model. When that differs from the tool's original output, both are available. Frontier requests appear
-as timing events.
+Enable **Capture payloads for new requests** before sending. **Messages** opens the latest user-role message and
+groups instructions and earlier history. **Tools** shows arguments, execution time, status and returned content,
+including the model-facing version when available. **Response** renders the visible reply as Markdown. **Raw JSON**
+preserves the captured message order and fields. Capture is temporary and bounded, and omitted payloads are labeled.
 
-Enable **Capture payloads for new requests** before sending to inspect the request body, visible model output and
-reported tool exchanges. The capture is temporary and bounded. An oversized payload is marked as omitted.
-The timeline shows the calls observed by Alter. Per-layer GPU placement and cache transfers would require additional
-engine telemetry.
+**Memory** shows the latest overall system RAM and GPU VRAM sampled while the panel was open during the request.
+KV cache placement and per-category allocation require separate engine telemetry.
 
 ## Web search
 
