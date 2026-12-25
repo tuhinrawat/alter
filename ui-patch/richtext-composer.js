@@ -9,15 +9,45 @@
   const form = document.getElementById("composer"), input = document.getElementById("input");
   if (!form || !input) return;
 
-  // ------------------------------------------------------------------ the + menu in the box (as Claude has it)
-  // Attach, the working folder, Keep going and Auto-approve live behind one + at the start of the box's bar; the context meter sits next
-  // to the save button. Their own scripts keep drawing and saving them: this only moves them. On a phone the bar is folded into the
-  // phone's own + sheet, so the same items are added there.
   const bar = form.querySelector(".st-composer__bar");
+  const send = document.getElementById("send-btn"), stop = document.getElementById("stop-btn");
+  if (bar && send && stop) {
+    const actions = document.createElement("div");
+    actions.className = "rt-composer__actions";
+    const context = document.createElement("div");
+    context.className = "rt-composer__context";
+    const codeStop = stop.cloneNode(true);
+    codeStop.id = "rt-code-composer-stop";
+    const sessionStop = document.querySelector(".rt-code [data-code-stop]");
+    codeStop.addEventListener("click", () => sessionStop?.click());
+    actions.append(context, send, stop, codeStop);
+    bar.append(actions);
+
+    const arrangeActions = () => {
+      const code = W.StrataCode?.mode() === "code";
+      const stopping = code ? !!sessionStop && !sessionStop.hidden : !stop.hidden;
+      const focused = document.activeElement;
+      actions.dataset.mode = code ? "code" : "chat";
+      actions.dataset.stopping = String(stopping);
+      codeStop.hidden = !code || !stopping;
+      if (stopping && actions.firstElementChild !== send) context.before(send);
+      if (!stopping && context.nextElementSibling !== send) context.after(send);
+      if (focused === send && document.activeElement !== send && !send.disabled && send.getClientRects().length) send.focus({preventScroll: true});
+    };
+    const observer = new MutationObserver(arrangeActions);
+    observer.observe(stop, {attributeFilter: ["hidden"]});
+    observer.observe(send, {attributeFilter: ["disabled"]});
+    if (sessionStop) observer.observe(sessionStop, {attributeFilter: ["hidden"]});
+    W.addEventListener("strata:mode", arrangeActions);
+    arrangeActions();
+  }
+
+  // Attach, the working folder, Keep going and Auto-approve share the + menu.
+  // Their own scripts keep drawing and saving them.
   const plus = document.createElement("button"); plus.type = "button"; plus.className = "rt-plus";
   plus.setAttribute("aria-haspopup", "menu"); plus.setAttribute("aria-expanded", "false"); plus.setAttribute("aria-label", "More: attach, folder, Keep going, Auto-approve");
   plus.title = "Attach, working folder, Keep going, Auto-approve";
-  plus.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg><span class="rt-plus__dot" hidden></span>`;
+  plus.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg><span>Attach</span><span class="rt-plus__dot" hidden></span>`;
   const menu = document.createElement("div"); menu.className = "rt-plusmenu"; menu.setAttribute("role", "menu"); menu.hidden = true;
   menu.innerHTML = `<button type="button" class="rt-plusmenu__item" role="menuitem" data-pm="attach"><span class="rt-plusmenu__ico">📎</span><span>Attach a file or picture</span></button>
     <button type="button" class="rt-plusmenu__item" role="menuitem" data-pm="folder"><span class="rt-plusmenu__ico">📁</span><span class="rt-plusmenu__folder">Working folder</span></button>
@@ -28,9 +58,7 @@
   if (bar) {
     bar.prepend(plus);
     bar.append(menu);
-    // The flexible hint must sit before Stop and Send so they stay next to each other.
-    const actionsStart = bar.querySelector("#stop-btn") || bar.querySelector("#send-btn");
-    bar.insertBefore(hint, actionsStart);
+    bar.insertBefore(hint, bar.querySelector(".rt-composer__actions"));
   }
   const mode = bar && bar.querySelector(".rt-mode"); if (mode) mode.after(folderChip);
   const swBox = menu.querySelector(".rt-plusmenu__sw");

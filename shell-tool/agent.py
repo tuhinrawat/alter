@@ -1600,6 +1600,9 @@ def prepare_code_request(s, model, ctx, stable_prefix, *, preview=False):
     if budget["over_limit"] and task_state_enabled(s) and any(m.get("alter_task_state") for m in s.messages):
         messages = code_messages(s, stable_prefix, preview=True, include_task_state=False)
         budget = context_budget.estimate(messages, tools, ctx)
+    # The summary is already part of history. Expose its content estimate for the meter.
+    first = s.messages[0] if s.messages else {}
+    budget["summary"] = context_budget.text_tokens(text_of(first)) if first.get("alter_summary") else 0
     body = {"model": model, "messages": messages, "tools": tools, "stream": True,
             "max_tokens": budget["reply_reserve"], "reasoning_effort": step_effort(s.messages)}
     return body, {**budget, "preview": preview, "engine_input": None}

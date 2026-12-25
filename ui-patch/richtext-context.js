@@ -76,12 +76,21 @@
   }
 
   // ------------------------------------------------------------------ the meter
-  const el = document.createElement("button"); el.type = "button"; el.className = "rt-ctx"; el.hidden = true;
-  const detail = document.createElement("div"); detail.className = "rt-ctx__detail"; detail.id = "alter-context-breakdown"; detail.hidden = true;
+  const input = document.getElementById("input");
+  const el = document.createElement("button");
+  el.type = "button"; el.className = "rt-ctx"; el.hidden = true;
+  el.innerHTML = '<span class="rt-ctx__ring" aria-hidden="true"></span><span>Context</span><span class="rt-ctx__txt"></span>';
+  const value = el.querySelector(".rt-ctx__txt");
+  const detail = document.createElement("section");
+  detail.className = "rt-ctx__detail"; detail.id = "alter-context-breakdown"; detail.hidden = true;
+  detail.setAttribute("aria-label", "Context breakdown");
+  detail.tabIndex = 0;
+  el.setAttribute("aria-controls", detail.id);
   const inCode = () => W.StrataCode?.mode() === "code";
   const fmtK = (n) => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "") + "M" : n >= 1000 ? Math.round(n / 1000) + "K" : String(n);
   let used = 0;
   function closeDetail() { detail.hidden = true; el.setAttribute("aria-expanded", "false"); }
+  closeDetail();
   el.addEventListener("click", () => {
     detail.hidden = !detail.hidden;
     el.setAttribute("aria-expanded", String(!detail.hidden));
@@ -110,60 +119,77 @@
     out.input = out.system + out.history + out.tools + out.summary;
     return out;
   }
-  function showRows(rows, notes = "") {
-    if (!detail.hidden) detail.innerHTML = '<dl>' + rows.map(([label, value]) =>
-      `<dt>${label}</dt><dd>${typeof value === "number" ? value.toLocaleString() : value}</dd>`).join("") + "</dl>" + notes;
+  let panelContent = "";
+  function showSections(sections, notes) {
+    if (detail.hidden) return;
+    const html = '<h2>Context breakdown</h2>' + sections.map(([heading, rows]) =>
+      `<div class="rt-ctx__section"><h3>${heading}</h3><dl>${rows.map(([label, n]) =>
+        `<dt>${label}</dt><dd>${typeof n === "number" ? n.toLocaleString() : n}</dd>`).join("")}</dl></div>`
+    ).join("") + notes.map((note) => `<p>${note}</p>`).join("");
+    if (html !== panelContent) {
+      detail.innerHTML = html;
+      panelContent = html;
+    }
   }
-  function access(title) {
-    el.title = title;
-    el.setAttribute("aria-controls", detail.id);
-    el.setAttribute("aria-expanded", String(!detail.hidden));
-    el.setAttribute("aria-label", title + " Show context breakdown.");
+  function paint(inputTokens, windowSize, tone, state = "") {
+    el.hidden = false;
+    el.dataset.tone = tone;
+    el.style.setProperty("--p", String(windowSize ? Math.min(1, inputTokens / windowSize) : 0));
+    value.textContent = state || `~${fmtK(inputTokens)}${windowSize ? " / " + fmtK(windowSize) : " tokens"}`;
+    el.setAttribute("aria-label", `Context breakdown, estimated input ${inputTokens.toLocaleString()} tokens` +
+      (windowSize ? ` of ${windowSize.toLocaleString()}` : ", model window unavailable") + (state ? `, ${state}` : ""));
   }
   function draw() {
     const code = inCode();
     const budget = code ? W.StrataCode.budget?.() : null;
+    const draft = tokens(input?.value.trim().length || 0);
     if (budget) {
       used = budget.input;
-      const fraction = Math.min(1, (budget.input + budget.reply_reserve) / budget.window);
-      el.hidden = false;
-      el.dataset.tone = budget.over_limit ? "red" : budget.input >= budget.summary_at ? "amber" : "";
-      el.style.setProperty("--p", String(fraction));
-      el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">~${fmtK(budget.input)} / ${fmtK(budget.window)}</span>`;
-      const title = `${budget.over_limit ? "Code request over budget" : budget.preview ? "Code request preview" : "Latest Code request"} · estimated input ${budget.input.toLocaleString()} tokens · ${budget.reply_reserve.toLocaleString()} reserved for reply · ${budget.remaining.toLocaleString()} left`;
-      access(title);
-      const rows = [["Estimated input", budget.input], ["System and project instructions", budget.system], ["Tool definitions", budget.tools],
-        ["Conversation and text files", budget.history], ["Images", budget.images], ["Reply reserve", budget.reply_reserve],
-        ["Free after reserve", budget.remaining], [budget.window_reported ? "Model window" : "Assumed window", budget.window]];
-      if (budget.engine_input != null) rows.push(["Engine-reported input", budget.engine_input]);
-      showRows(rows, budget.over_limit ? "<p>Estimated input exceeds the reply budget.</p>" : "");
+      const total = used + draft, remaining = Math.max(0, budget.remaining - draft);
+      const over = budget.over_limit || total + budget.reply_reserve > budget.window;
+      paint(total, budget.window, over ? "red" : total >= budget.summary_at ? "amber" : "");
+      const summary = typeof budget.summary === "number" ? budget.summary : null;
+      const source = budget.preview ? "Prepared session estimate" : "Latest request estimate";
+      const inputRows = draft ? [["Estimated input with draft", total], [source, used], ["Draft text", draft]]
+        : [[source, used]];
+      if (budget.engine_input != null) inputRows.push(["Engine-reported input for latest call", budget.engine_input]);
+      const notes = over ? ["Estimated input exceeds the space available after the reply reserve."] : [];
+      showSections([
+        ["Working input", inputRows],
+        ["Model budget", [[budget.window_reported ? "Model window" : "Assumed model window", budget.window],
+          ["Reserved for the reply", budget.reply_reserve], ["Available after reserve", remaining]]],
+        ["History and other input", [[summary ? "Conversation and text files, excluding summary" : "Conversation and text files",
+          budget.history - (summary || 0)], ["Summary of older turns", summary ?? "Unavailable"],
+          ["System and project instructions", budget.system], ["Tool definitions", budget.tools], ["Images (estimated tokens)", budget.images]]]
+      ], notes);
       return;
     }
     used = code ? W.StrataCode.used?.() || 0 : chatBudget.input;
-    el.hidden = false;
-    const fraction = ctxSize ? Math.min(1, used / ctxSize) : 0;
-    el.dataset.tone = fraction >= 1 ? "red" : fraction >= AMBER || (!code && ctxSize && used >= limit()) ? "amber" : "";
-    el.style.setProperty("--p", String(fraction));
-    const label = !code && summarising ? "Summarising…" : `~${fmtK(used)}${ctxSize ? " / " + fmtK(ctxSize) : " tokens"}`;
-    el.innerHTML = `<span class="rt-ctx__ring" aria-hidden="true"></span><span class="rt-ctx__txt">${label}</span>`;
-    const rows = [[code ? "Estimated Code history" : "Estimated working input", used],
-      ["Model window", ctxSize || "Unavailable"]];
-    let note = "";
+    const total = used + draft;
+    const fraction = ctxSize ? total / ctxSize : 0;
+    paint(total, ctxSize, fraction >= 1 ? "red" : fraction >= AMBER || (!code && ctxSize && total >= limit()) ? "amber" : "",
+      !code && summarising ? "Summarising…" : "");
+
+    const inputRows = [[draft ? "Estimated input with draft" : "Estimated input", total]];
+    if (draft) inputRows.push(["Draft text", draft]);
+    const windowRows = [["Model window", ctxSize || "Unavailable"]];
+    const sections = [["Working input", inputRows], ["Model budget", windowRows]];
+    const notes = [];
     if (code) {
-      note = "<p>The running host has not reported the full Code breakdown.</p>";
+      notes.push("This session has no prepared Code breakdown yet.");
     } else {
-      rows.push(["System instructions", chatBudget.system], ["Active conversation and text", chatBudget.history],
-        ["Tool calls and results", chatBudget.tools]);
-      if (chatBudget.summary) rows.push(["Summary of older messages", chatBudget.summary]);
-      if (chatBudget.images) rows.push(["Image attachments", chatBudget.images]);
-      if (ctxSize) rows.push(["Summary trigger", limit()]);
-      note = (ctxSize && used >= limit() ? "<p>At or above the summary trigger. Recent messages still count toward the working input.</p>" : "") +
-        (chatBudget.summary ? "<p>You can still read the full history. The model receives a summary of the older part.</p>" : "") +
-        (chatBudget.images ? "<p>Image tokens are excluded from this text estimate.</p>" : "");
+      if (ctxSize) windowRows.push(["Summarise older history at", limit()]);
+      const history = [["Active conversation and text", chatBudget.history],
+        ["Summary of older messages", chatBudget.summary], ["System instructions", chatBudget.system],
+        ["Tool calls and results", chatBudget.tools]];
+      if (chatBudget.images) {
+        history.push(["Image attachments", chatBudget.images]);
+        notes.push("Image tokens are outside this text estimate.");
+      }
+      sections.push(["History and other input", history]);
+      if (chatBudget.summary) notes.push("You can still read the full history. The model receives a summary of the older part.");
     }
-    access(`${code ? "Estimated Code history" : "Estimated working input"}: ${used.toLocaleString()} tokens` +
-      (ctxSize ? ` out of a ${ctxSize.toLocaleString()}-token model window.` : ". Model window unavailable."));
-    showRows(rows, note);
+    showSections(sections, notes);
   }
   function measure() {
     if (!inCode()) {
@@ -199,14 +225,16 @@
   }
 
   // ------------------------------------------------------------------ when to look
-  function place() {
-    const save = document.getElementById("export-btn");                               // next to the save button, in the box
-    if (save && save.nextElementSibling !== el) save.after(el);
-    if (el.isConnected && el.nextElementSibling !== detail) el.after(detail);
-  }
+  const composer = document.getElementById("composer");
+  const slot = composer?.querySelector(".rt-composer__context");
+  if (slot) slot.append(el);
+  else document.getElementById("send-btn")?.before(el);
+  composer?.append(detail);
+  input?.addEventListener("input", draw);
+  W.addEventListener("strata:mode", () => { closeDetail(); measure(); });
+
   let was = false, lastChat = "", lastLen = -1, lastMode = "";
   setInterval(() => {
-    place();
     const b = isBusy(), c = chatKey(), n = msgs().length, mode = inCode() ? "code" : "chat";
     if (was && !b) setTimeout(refreshWindow, 400);                                       // a reply just ended
     else if (c !== lastChat || n !== lastLen || mode !== lastMode) {

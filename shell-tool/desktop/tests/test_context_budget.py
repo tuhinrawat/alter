@@ -89,6 +89,16 @@ class ContextBudget(unittest.TestCase):
         self.assertEqual(budget.image_tokens(png(1280, 900)), budget.image_tokens(png(1280, 900, 100000)))
         self.assertGreater(budget.image_tokens(png(1280, 900)), budget.image_tokens(png(320, 200)))
 
+    def test_summary_is_exposed_as_part_of_history(self):
+        agent = self.agent
+        summary = "[Summary of earlier Code turns]\nThe test fixture uses an exact case."
+        self.session.messages = [{"role": "user", "content": summary, "alter_summary": True}, user("Continue.")]
+        body, budget = agent.prepare_code_request(self.session, "model", 262144, True, preview=True)
+        self.assertEqual(body["messages"][1], {"role": "user", "content": summary})
+        self.assertEqual(budget["summary"], agent.context_budget.text_tokens(summary))
+        self.assertLess(budget["summary"], budget["history"])
+        self.assertEqual(budget["input"], sum(budget[k] for k in ("system", "tools", "history", "images", "framing")))
+
     def test_oversized_turn_with_no_older_history_is_kept_and_never_dispatched(self):
         agent = self.agent
         message = user("one large document " * 11000)

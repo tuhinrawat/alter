@@ -122,7 +122,7 @@
     view.hidden = m !== "code";
     const empt = document.getElementById("chat-empty");
     if (empt && m === "code") empt.hidden = true;
-    box.placeholder = m === "code" ? (project ? `Ask for a change in ${project.name}…` : "Pick a project first…") : "Ask anything…";
+    box.placeholder = m === "code" ? (project ? `Ask for a change in ${project.name}…` : "Pick a project first…") : "Ask Alter…";
     // Strata's left sidebar stays put in both modes, same form factor and placement; only the list's contents
     // switch: in Code mode it shows the projects, in Chat mode the chats. #sidebar-list is chats-ui.js's node and
     // its click handler is bound to that node, so we never remove it - we hide it and show the projects list.

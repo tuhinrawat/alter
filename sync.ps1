@@ -56,7 +56,7 @@ function Stop-AlterProcess {
 
 function Assert-ServedAddons {
     param([string]$Page, [string]$AssetBase)
-    foreach ($name in 'richtext.css', 'richtext-header.js', 'richtext-sidebar.js', 'richtext-code.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js', 'richtext-model-visualiser.js') {
+    foreach ($name in 'richtext.css', 'richtext-header.js', 'richtext-sidebar.js', 'richtext-code.js', 'richtext-composer.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js', 'richtext-model-visualiser.js') {
         if ($name.EndsWith('.css')) {
             $tag = '<link\b[^>]*\bhref=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
         } else {

@@ -108,15 +108,15 @@
     const plus = document.createElement("button");
     plus.type = "button"; plus.className = "rt-m__plus"; plus.setAttribute("aria-label", "More: mode, attach, settings");
     plus.innerHTML = `<span aria-hidden="true">+</span>`;
-    form.insertBefore(plus, input);
+    const bar = form.querySelector(".st-composer__bar");
+    bar.prepend(plus);
     const SKIP = new Set(["file", "send-btn", "stop-btn", "composer-hint"]);
     const label = (b) => (b.getAttribute("aria-label") || b.title || b.textContent || "").trim();
     const ICON = {"attach-btn": "📎", "new-btn": "✚", "export-btn": "⤓", "sampling-btn": "⚙"};
     function openPlus() {
-      const bar = form.querySelector(".st-composer__bar");
       const mode = bar.querySelector(".rt-mode");
       const modes = mode ? [...mode.querySelectorAll("button")] : [];
-      const items = [...bar.children].filter((b) => b.matches("button") && !SKIP.has(b.id) && !b.hidden && !b.classList.contains("spacer") && !b.classList.contains("rt-plus") && !b.classList.contains("rt-barfolder"));
+      const items = [...bar.children].filter((b) => b !== plus && b.matches("button") && !SKIP.has(b.id) && !b.hidden && !b.classList.contains("spacer") && !b.classList.contains("rt-plus") && !b.classList.contains("rt-barfolder"));
       sheet.querySelector(".rt-msheet__items").innerHTML =
         (modes.length ? `<div class="rt-msheet__seg">${modes.map((b, i) => `<button type="button" data-mode="${i}" aria-pressed="${b.getAttribute("aria-checked") === "true"}">${E(b.textContent.trim())}</button>`).join("")}</div>` : "") +
         items.map((b, i) => `<button type="button" class="rt-msheet__item" data-bar="${i}"><span class="rt-msheet__ico">${ICON[b.id] || (b.classList.contains("rt-term__toggle") ? "⌨" : "•")}</span><span>${E(label(b))}</span></button>`).join("");
