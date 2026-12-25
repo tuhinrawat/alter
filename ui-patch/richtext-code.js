@@ -834,12 +834,21 @@
     await requestTestRerun({project: target.project, session: target.session, test: target.test});
   }
 
+  async function sendTraced(path, body) {
+    const visualiser = W.AlterModelVisualiser;
+    const result = await api(path, {...body, visualise: !!visualiser,
+      capture_payloads: visualiser?.capture("code") === true});
+    try { visualiser?.track(result.trace_id, result.trace_key, body.session, "code"); }
+    catch (error) { console.warn("Model Visualiser:", error); }
+    return result;
+  }
+
   async function resumeTask(button) {
     if (running || button.disabled || mode !== "code" || !project || !sid) return;
     const session = sid;
     button.disabled = true;
     try {
-      await api("/agent/resume", {session, project: project.root, interruption: button.dataset.codeResume});
+      await sendTraced("/agent/resume", {session, project: project.root, interruption: button.dataset.codeResume});
       if (session === sid && mode === "code") {
         running = true;
         failedRequest = false;
@@ -883,7 +892,7 @@
     const session = sid;
     failedRequest = false;
     try {
-      const r = await api("/agent/send", {session, message: text, images, files});
+      const r = await sendTraced("/agent/send", {session, message: text, images, files});
       if (r.queued) say("info", "Message queued", "Qwen reads it before its next step.");
       if (sid !== session || mode !== "code") return;
       if (box.value === draft) { box.value = ""; box.dispatchEvent(new Event("input", {bubbles: true})); }
@@ -994,7 +1003,7 @@
   async function planGo(m) {
     try {
       await api("/agent/mode", {session: sid, mode: m});
-      await api("/agent/send", {session: sid, message: "The plan is approved. Carry it out now, then test it."});
+      await sendTraced("/agent/send", {session: sid, message: "The plan is approved. Carry it out now, then test it."});
       planOffer(false); running = true; poll();
     } catch (e) { say("warn", "Could not start", e.message); }
   }

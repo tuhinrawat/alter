@@ -25,10 +25,16 @@ Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relati
 
 ## Model Visualiser
 
-Open **Review & monitor → Model Visualiser** in Chat. Send a message and watch the timeline show when Alter sends
+Open **Review & monitor → Model Visualiser** in Chat or Code. Send a message and watch the timeline show when Alter sends
 the request, when the engine responds, which tool events it reports, and when the reply ends. Model call rows include
 token reuse and prefill and generation times when the engine reports them. System RAM and GPU VRAM are sampled
 while the panel is open and a request is running.
+
+In Code, each local model call has a number. The timeline identifies regular Code calls, helper calls, context summaries,
+and local request reviews. Tools show how long they ran, including time spent waiting for approval, and whether they
+succeeded. With payload capture enabled, **Tool call** shows the arguments and **Tool result** shows what Alter
+prepared for the model. When that differs from the tool's original output, both are available. Frontier requests appear
+as timing events.
 
 Enable **Capture payloads for new requests** before sending to inspect the request body, visible model output and
 reported tool exchanges. The capture is temporary and bounded. An oversized payload is marked as omitted.

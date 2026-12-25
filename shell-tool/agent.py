@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import nullcontext
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -28,6 +29,7 @@ import agent_tools as T
 import codemap                       # the project's map: code_map and find_symbol
 import code_compaction
 import code_lane
+import code_trace
 import artifacts
 import model_backend
 import context_budget
@@ -43,6 +45,7 @@ import git_review
 import git_push
 import git_sync
 import push_history
+from reply_trace import numbers
 import task_state
 import tool_observations as observations
 import verification
@@ -62,6 +65,7 @@ MAX_STEPS = 50
 MAX_RESULT = 20000
 lock = threading.RLock()
 sessions = {}                               # id -> Session
+traces = {}                                 # temporary request capabilities, oldest first
 terminals = {}                              # project root -> terminal_host.Session
 
 
@@ -125,6 +129,7 @@ class Session:
         self.todos = []
         self.rev = 0
         self.running = False
+        self.trace, self.trace_call = None, None
         self.stop = False
         self.response = None
         self.project_command_stop = None
@@ -237,7 +242,19 @@ def fcall(*a, session=None, **kw):
     s = sessions.get(session)
     if s is not None and s.private:
         raise F.Refused("this session has read your accounts or apps, so nothing of it is sent to a frontier model")
-    return F.call(*a, session=session, **kw)
+    trace = s.trace if s else None
+    if not trace:
+        return F.call(*a, session=session, **kw)
+    started = time.perf_counter()
+    detail = {"name": str(a[0])[:160]} if a else {}
+    trace.add("frontier_start", detail=detail)
+    try:
+        result = F.call(*a, session=session, **kw)
+    except Exception:
+        trace.add("frontier_end", detail={**detail, "elapsed_ms": code_trace.milliseconds(started), "failed": True})
+        raise
+    trace.add("frontier_end", detail={**detail, "elapsed_ms": code_trace.milliseconds(started)})
+    return result
 
 
 def get_session(sid, root=None):
@@ -362,6 +379,36 @@ def project_test_notice(root):
 
 
 # ---------------------------------------------------------------- HTTP (page only; terminal_host checks the Origin)
+def start_trace(s, body):
+    """Return a capability only to the caller starting this Code turn. Called with lock held."""
+    if body.get("visualise") is not True:
+        return {"ok": True}
+    s.trace = trace = code_trace.CodeTrace(body.get("capture_payloads") is True)
+    request = uuid.uuid4().hex
+    traces[request] = trace
+    if len(traces) > 24:
+        traces.pop(next(iter(traces)))
+    trace.add("started")
+    return {"ok": True, "trace_id": request, "trace_key": trace.key}
+
+
+def read_trace(body):
+    request = body.get("id")
+    if not isinstance(request, str):
+        return 404, {"error": "This trace is no longer available."}
+    with lock:
+        trace = traces.get(request)
+    after = body.get("after")
+    done = trace.done if trace else False
+    snapshot = trace.snapshot(body.get("trace_key"), max(0, after) if type(after) is int else 0) if trace else None
+    if snapshot is None:
+        return 404, {"error": "This trace is no longer available."}
+    engine = trace.engine
+    hardware = usage.read_hardware(engine.base + "/metrics") if engine and not done else {}
+    return 200, {**snapshot, "done": done, "engine": engine.name if engine else None,
+                 "memory": numbers(hardware, "ram_used", "gpu_mem_used")}
+
+
 def handle(method, path, q, body):
     one = lambda k: (q.get(k) or [""])[0]                       # noqa: E731
     if path == "/agent/projects" and method == "GET":
@@ -437,6 +484,8 @@ def handle(method, path, q, body):
         return 200, state
     if path == "/agent/project-commands" and method in ("GET", "POST"):
         return project_command_api(method, one, body)
+    if path == "/agent/trace" and method == "POST":
+        return read_trace(body)
     if path == "/agent/send" and method == "POST":
         s = get_session(str(body.get("session") or ""))
         text = str(body.get("message") or "").strip()
@@ -463,8 +512,9 @@ def handle(method, path, q, body):
                 return 200, {"ok": True, "queued": True}
             code_lane.lane.focus(s.id)
             s.running, s.stop = True, False
+            result = start_trace(s, body)
         threading.Thread(target=run, args=(s, text, pics), kwargs={"restore_plain_prompt": not pics and not docs}, daemon=True).start()
-        return 200, {"ok": True}
+        return 200, result
     if path == "/agent/resume" and method == "POST":
         s = get_session(str(body.get("session") or ""), str(body.get("project") or "") or None)
         if not s or s.kind:
@@ -478,8 +528,9 @@ def handle(method, path, q, body):
             s.reads.clear()
             code_lane.lane.focus(s.id)
             s.running, s.stop, s.recovering = True, False, True
+            result = start_trace(s, body)
         threading.Thread(target=run, args=(s, "Resume the interrupted task."), kwargs={"recovery": card}, daemon=True).start()
-        return 200, {"ok": True}
+        return 200, result
     if path == "/agent/mode" and method == "POST":
         s = get_session(str(body.get("session") or ""))
         m = body.get("mode")
@@ -1256,15 +1307,39 @@ def undo(s, cid=None, force=False):
     return done, problems
 
 
+def trace_tool_result(s, name, call_id, result, ok, *, began=None, skipped=False):
+    if not s.trace:
+        return
+    payload = None
+    if s.trace.raw:
+        content = prompt_tool_result(result)
+        payload = {"id": call_id, "name": name, "to_model": content}
+        if str(result) != content:
+            payload["tool_output"] = str(result)
+    detail = {"name": name[:160], "tool_id": call_id[-40:], "ok": bool(ok), "skipped": skipped}
+    if began is not None:
+        detail["elapsed_ms"] = code_trace.milliseconds(began)
+    s.trace.add("tool_result", s.trace_call, detail, payload=payload)
+
+
 def measured_tool(s, name, args, call_id, entry=None):
     rid = getattr(s, "mrid", "")
-    if not rid:
+    if not rid and not s.trace:
         return do_tool(s, name, args, call_id, entry)
     began = time.perf_counter()
-    with usage.attributed(rid):
-        result, ok = do_tool(s, name, args, call_id, entry)
-    usage.event(rid, "tool", name, secs=time.perf_counter() - began,
-                ok=bool(ok), result=usage.result_of(result) if ok else "error")
+    if s.trace:
+        s.trace.add("tool_call", s.trace_call, {"name": name[:160], "tool_id": call_id[-40:]},
+                    payload={"id": call_id, "name": name, "arguments": args})
+    try:
+        with usage.attributed(rid) if rid else nullcontext():
+            result, ok = do_tool(s, name, args, call_id, entry)
+    except Exception as error:
+        trace_tool_result(s, name, call_id, f"error: {error}", False, began=began)
+        raise
+    if rid:
+        usage.event(rid, "tool", name, secs=time.perf_counter() - began,
+                    ok=bool(ok), result=usage.result_of(result) if ok else "error")
+    trace_tool_result(s, name, call_id, result, ok, began=began)
     return result, ok
 
 
@@ -1542,9 +1617,15 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
                                  headers={"Content-Type": "application/json"})
     text, reasoning, calls, finish = "", "", {}, None
     last_push = 0
-    with code_lane.slot(s, "model_turn"):
+    queued = time.perf_counter() if s.trace else None
+    purpose = f"{s.kind.title()} helper" if s.kind else "Code"
+    with code_lane.slot(s, "model_turn"), code_trace.model_call(
+            s.trace, body, purpose, waiting_since=queued, stopped=lambda: s.stop) as call:
+        s.trace_call = call.number if call else None
         s.phase = "waiting for the GPU"
         s.response = urllib.request.urlopen(req, timeout=900)
+        if call:
+            call.received(s.response)
         first = True
         engine_input = None
         try:
@@ -1572,6 +1653,10 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
                 answer = dl.get("content") or ""
                 thinking = dl.get("reasoning_content") or dl.get("reasoning") or ""
                 tool_calls = dl.get("tool_calls") or []
+                if call:
+                    call.observe(d)
+                    if answer or tool_calls:
+                        call.first()
                 if after_tools is not None and (answer or thinking or tool_calls):
                     usage.event(s.mrid, "step_wait", "next_model", secs=time.perf_counter() - after_tools)
                     after_tools = None
@@ -1593,6 +1678,8 @@ def stream(s, model, entry, *, stable_prefix=False, after_tools=None, prepared=N
             except Exception:      # noqa: BLE001
                 pass
             s.response = None
+            if call and text:
+                call.output = {"content": text}
             s.upd(entry, text=text, reasoning=reasoning, tool_calls_started=bool(calls))
             s.context_budget = {**budget, "engine_input": engine_input}
             if getattr(s, "mrid", ""):
@@ -1665,8 +1752,18 @@ def request_handover(s, model, messages, ctx, max_reply):
             "max_tokens": budget["reply_reserve"]}
     request = urllib.request.Request(model_backend.base(STRATA) + model_backend.COMPLETIONS, data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
-    with code_lane.slot(s, "compaction"), urllib.request.urlopen(request, timeout=900) as response:
-        return json.loads(response.read())["choices"][0], budget["input"]
+    queued = time.perf_counter() if s.trace else None
+    with code_lane.slot(s, "compaction"), code_trace.model_call(
+            s.trace, body, "Context summary", waiting_since=queued, stopped=lambda: s.stop) as call:
+        with urllib.request.urlopen(request, timeout=900) as response:
+            if call:
+                call.received(response)
+            data = json.loads(response.read())
+        choice = data["choices"][0]
+        if call:
+            call.observe(data)
+            call.output = {"content": choice.get("message", {}).get("content") or ""}
+        return choice, budget["input"]
 
 
 def compact(s, model, ctx):
@@ -1765,6 +1862,8 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
             if not s.kind:
                 s.save()
         backend = model_backend.active()
+        if s.trace:
+            s.trace.engine = backend
         selection = model_backend.current.set(backend)
         if not s.kind:
             rid = s.mrid = usage.begin("code", stable_prefix=stable_prefix, bounded_observations=observations.enabled(),
@@ -1875,6 +1974,8 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 early = together(s, msg["tool_calls"])                # read-only calls of this reply, already run side by side
                 for tc in msg["tool_calls"]:
                     if s.stop:
+                        if tc["id"] not in early:
+                            trace_tool_result(s, tc["function"]["name"], tc["id"], "Stopped by the user.", False, skipped=True)
                         s.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": "Stopped by the user."})
                         continue
                     name = tc["function"]["name"]
@@ -1886,6 +1987,10 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                     except ValueError as e:
                         result, ok = f"error: the arguments were not valid JSON ({e}); send the call again", False
                         args = {}
+                        if s.trace:
+                            s.trace.add("tool_call", s.trace_call, {"name": name[:160], "tool_id": tc["id"][-40:]},
+                                        payload={"id": tc["id"], "name": name, "invalid_arguments": tc["function"]["arguments"]})
+                            trace_tool_result(s, name, tc["id"], result, False)
                         te = s.add(kind="tool", name=name, args=tc["function"]["arguments"][:2000], status="error", result=result)
                     else:
                         te = s.add(kind="tool", name=name, args=args, status="running")
@@ -2020,6 +2125,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
         H.log(f"agent run failed: {e!r}")
         s.add(kind="error", text=f"Something went wrong: {e}")
     finally:
+        outcome = "error"
         telemetry_details = {}
         try:
             if not s.kind:
@@ -2063,10 +2169,10 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
         except Exception as e:      # noqa: BLE001
             H.log(f"run record failed: {e!r}")
         finally:
+            entries = s.entries[telemetry_start:]
+            errors = [str(e.get("text", "")) for e in entries if e.get("kind") == "error"]
+            outcome = "stopped" if s.stop else "limit" if any(e.startswith("Stopped after") for e in errors) else "error" if errors else "done"
             if rid:
-                entries = s.entries[telemetry_start:]
-                errors = [str(e.get("text", "")) for e in entries if e.get("kind") == "error"]
-                outcome = "stopped" if s.stop else "limit" if any(e.startswith("Stopped after") for e in errors) else "error" if errors else "done"
                 usage.end(rid, outcome, steps=sum(e.get("kind") == "tool" for e in entries), **telemetry_details)
             s.mrid = ""
             if selection is not None:
@@ -2084,6 +2190,9 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 if error and not started and sum(e.get("kind") == "user" for e in entries) == 1:
                     s.upd(error, restore_request=user["id"])
             again = bool(s.inbox) and not s.stop       # sent just as it finished: go on with it
+            if not again and s.trace:
+                s.trace.finish(outcome)
+                s.trace, s.trace_call = None, None
             s.running = again
             s.active_request, s.recovering = None, False
             s.phase = "" if not again else s.phase
@@ -2366,6 +2475,7 @@ def delegate(parent, args):
 def run_child(child, parent, task):
     """A helper's own loop: fresh context, its own tools; returns its final message."""
     child.running = True
+    child.trace = parent.trace
     child.messages = [{"role": "user", "content": task}]
     child.add(kind="user", text=task)
     final = ""
@@ -2399,11 +2509,15 @@ def run_child(child, parent, task):
                     a = None
                 if not isinstance(a, dict):
                     result, ok = "error: the arguments were not valid JSON; send the call again", False
+                    if child.trace:
+                        child.trace.add("tool_call", child.trace_call, {"name": name[:160], "tool_id": tc["id"][-40:]},
+                                        payload={"id": tc["id"], "name": name, "invalid_arguments": tc["function"]["arguments"]})
+                        trace_tool_result(child, name, tc["id"], result, False)
                     te = child.add(kind="tool", name=name, args=tc["function"]["arguments"][:2000], status="error", result=result)
                 else:
                     te = child.add(kind="tool", name=name, args=a, status="running")
                     child.last_change = None
-                    result, ok = do_tool(child, name, a, tc["id"], te)
+                    result, ok = measured_tool(child, name, a, tc["id"], te)
                     child.upd(te, status="done" if ok else "error", result=short(result, 6000),
                               **({"change": child.last_change} if child.last_change else {}))
                 child.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": prompt_tool_result(result)})
@@ -2414,6 +2528,7 @@ def run_child(child, parent, task):
         return f"error: the helper failed: {e}"
     finally:
         child.running = False
+        child.trace = None
         child.phase = ""
         child.finished = time.time()
         with lock:

@@ -92,6 +92,7 @@ class Helper:
 
 # ------------------------------------------------------------------ the local model
 def chat(messages, tools=None, max_tokens=2000, effort="low"):
+    import code_trace
     import model_backend
     base = model_backend.active().base
     with urllib.request.urlopen(base + "/v1/models", timeout=10) as r:
@@ -104,8 +105,20 @@ def chat(messages, tools=None, max_tokens=2000, effort="low"):
                                         and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
                                         for m in messages):
         metrics.visual_call()
-    with code_lane.slot(code_lane.checking.get(), "local_check"), urllib.request.urlopen(req, timeout=300) as r:
-        return json.loads(r.read())["choices"][0]["message"]
+    session = code_lane.checking.get()
+    trace = getattr(session, "trace", None)
+    queued = time.perf_counter() if trace else None
+    with code_lane.slot(session, "local_check"), code_trace.model_call(
+            trace, body, "Local request review", waiting_since=queued, stopped=lambda: session.stop) as call:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            if call:
+                call.received(r)
+            data = json.loads(r.read())
+        message = data["choices"][0]["message"]
+        if call:
+            call.observe(data)
+            call.output = {"content": message.get("content") or ""}
+        return message
 
 
 ROOM = 240_000          # characters of conversation (about 75,000 tokens) before old windows and pages are dropped from it

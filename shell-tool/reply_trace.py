@@ -18,6 +18,8 @@ def numbers(data, *keys):
 
 
 class Trace:
+    max_steps = MAX_STEPS
+
     def __init__(self, raw):
         self.key = uuid.uuid4().hex
         self.raw = raw
@@ -30,23 +32,28 @@ class Trace:
     def elapsed(self):
         return round((time.perf_counter() - self.started) * 1000)
 
+    def payload_budget(self, kind):
+        return "remaining"
+
     def add(self, kind, call=None, detail=None, payload=None):
         with self.lock:
-            if len(self.events) >= MAX_STEPS:
+            if len(self.events) >= self.max_steps:
                 self.dropped += 1
                 return
             event = {"kind": kind, "at": self.elapsed(), "call": call, "detail": detail or {}}
             if self.raw and payload is not None:
-                raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-                if len(raw) <= self.remaining:
+                budget = self.payload_budget(kind)
+                remaining = getattr(self, budget)
+                raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":")) if remaining else None
+                if raw is not None and len(raw) <= remaining:
                     event["payload"] = raw
-                    self.remaining -= len(raw)
+                    setattr(self, budget, remaining - len(raw))
                 else:
                     event["payload_limited"] = True
             self.events.append(event)
 
-    def snapshot(self, key):
+    def snapshot(self, key, after=0):
         if not isinstance(key, str) or not compare_digest(key.encode(), self.key.encode()):
             return None
         with self.lock:
-            return {"events": list(self.events), "dropped": self.dropped, "raw": self.raw}
+            return {"events": self.events[after:], "dropped": self.dropped, "raw": self.raw}
