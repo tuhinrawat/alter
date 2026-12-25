@@ -54,6 +54,9 @@
   button { font:inherit; border-radius:8px; padding:8px 16px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
   button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-text); font-weight:600; }
   button:disabled { opacity:.5; cursor:not-allowed; }
+  .launch-log { margin-top:12px; color:var(--muted); }
+  .launch-log summary { cursor:pointer; }
+  .launch-log pre { margin-top:6px; overflow-wrap:anywhere; }
   .job { margin-top:14px; display:none; }
   .job.show { display:block; }
   .job .head { font-weight:600; margin-bottom:6px; }
@@ -79,6 +82,9 @@
       <div class="stat" title="Committed memory and Windows' limit (RAM + page files), as in Task Manager > Performance > Memory > Committed"><div class="k">Committed / limit</div><div class="v" id="sCommit">–</div><div class="k" id="sCommitFree"></div></div>
       <div class="stat"><div class="k">Answer speed</div><div class="v" id="sTok">–</div></div>
     </div>
+    <details class="launch-log" id="activeLog" hidden>
+      <summary>Active Strata engine log</summary><pre id="activeLogPath"></pre>
+    </details>
   </section>
 
   <section class="card">
@@ -115,7 +121,7 @@ function renderCtx() {
   const m = modelsFor(last, engine).find(x => x.id === pick.model);
   const allowed = m?.contexts || [];
   if (!allowed.includes(pick.context)) {
-    const preferred = m?.family === "qwen4-35b-a3b" ? "256k" : "128k";
+    const preferred = ["qwen4-35b-a3b", "nemochonk"].includes(m?.family) ? "256k" : "128k";
     pick.context = allowed.includes(preferred) ? preferred : allowed[0];
   }
   $("ctx").innerHTML = "";
@@ -154,8 +160,9 @@ const modelIdFor = (s) => {
   }
   const p = s.preset, name = (s.server.model || "").toLowerCase();
   // Match the launched family before the less specific model suffix.
-  if (name.includes("qwen4")) {
-    const model = s.models.find(m => m.family === "qwen4-35b-a3b" && name.endsWith(m.model.toLowerCase()));
+  const nativeFamily = name.includes("qwen4") ? "qwen4-35b-a3b" : name.includes("nemochonk") ? "nemochonk" : "";
+  if (nativeFamily) {
+    const model = s.models.find(m => m.family === nativeFamily && name.endsWith(m.model.toLowerCase()));
     if (model) return model.id;
   }
   const hit = s.models.find(m => name.endsWith(m.model.toLowerCase()) && (m.family === "coder") === name.includes("coder"));
@@ -237,6 +244,8 @@ function render(s) {
   $("apiAddress").hidden = !s.server.up;
   $("apiAddress").textContent = "OpenAI base URL · " + s.server.url + "/v1";
   $("curState").hidden = !s.server.up || !s.server.state; $("curState").textContent = s.server.state || "";
+  $("activeLog").hidden = !s.server.launch_log;
+  $("activeLogPath").textContent = s.server.launch_log || "";
   const h = s.hardware;
   $("sGpuMem").textContent = h.gpu_mem_used != null ? `${gb(h.gpu_mem_used)} / ${gb(h.gpu_mem_total)} GB` : "–";
   $("sGpu").textContent = h.gpu_util != null ? h.gpu_util + "%" : "–";

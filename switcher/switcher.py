@@ -175,6 +175,7 @@ def status():
     base = P.URL if is_poly else C.STRATA_URL
     health = poly_health if is_poly else strata_health
     metrics = C.fetch_json("/metrics", base=base) if health else None
+    log = C.active_launch_log() if not is_poly and health.get("loaded") else ""
     hw = (metrics or {}).get("hardware") or {}
     live = (metrics or {}).get("live") or {}
     lp = C.last()
@@ -191,7 +192,7 @@ def status():
     return {
         "server": {"up": bool(health.get("loaded")), "engine": engine, "url": base,
                    "model": health.get("model"), "context": health.get("max_context"),
-                   "state": live.get("state"), "tok_s": live.get("tok_s"),
+                   "state": live.get("state"), "tok_s": live.get("tok_s"), "launch_log": log,
                    "self_built": C.serve_pid() is not None,
                    "managed": not is_poly or owner is not None, "model_id": owner["model"] if owner else None},
         "hardware": hardware(hw), "preset": preset, "models": C.installed_models(),

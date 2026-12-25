@@ -159,6 +159,37 @@ class Switcher(unittest.TestCase):
         self.assertTrue(status["server"]["managed"])
 
 
+class NativeStrataModels(unittest.TestCase):
+    def test_nemochonk_has_one_entry_under_its_own_family(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nemo = root / "models" / "nemochonk"
+            nemo.mkdir(parents=True)
+            model = nemo / C.NEMOCHONK_FILE
+            model.touch()
+            with patch.object(C, "MODEL_ROOTS", [root]):
+                self.assertEqual(C.installed_models(), [])
+                model.with_name(model.name + ".done").touch()
+                (found,) = C.installed_models()
+                self.assertEqual((found["id"], found["family"], found["model"]),
+                                 ("nemochonk-iq2-xxs", "nemochonk", "GSQ-RCO-IQ2_XXS"))
+                self.assertIn("256k", found["contexts"])
+                self.assertEqual(C.preset_name(found["id"], "256k"), "sw-nemochonk-iq2-xxs-256k")
+
+    def test_active_engine_log_comes_from_live_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "launch"
+            folder.mkdir()
+            (folder / "sw-nemochonk-iq2-xxs-256k.engine.log").touch()
+            (folder / "other.engine.log").touch()
+            with patch.object(C.AP, "STRATA_HOME", tmp), patch.object(C, "fetch_json") as fetch:
+                fetch.return_value = {"file": "sw-nemochonk-iq2-xxs-256k.json"}
+                self.assertEqual(Path(C.active_launch_log()).name, "sw-nemochonk-iq2-xxs-256k.engine.log")
+                self.assertEqual(fetch.call_args.args, ("/config",))
+                fetch.return_value = {"file": "../other.json"}
+                self.assertEqual(C.active_launch_log(), "")
+
+
 class Workspace(unittest.TestCase):
     def serve(self, handler):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

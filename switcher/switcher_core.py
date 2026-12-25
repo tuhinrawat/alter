@@ -33,6 +33,9 @@ CONTEXTS = ["32k", "64k", "128k", "256k"]
 # half of int8's size: about 2.7 GB at 512K and 5.4 GB at 1M for Qwen4's 10 attention layers.
 LONG_CONTEXTS = {"512k": 524288, "1m": 1048576}
 QWEN4_CONTEXTS = CONTEXTS + list(LONG_CONTEXTS)
+NEMOCHONK_MODEL_ID = "nemochonk-iq2-xxs"
+NEMOCHONK_FILE = "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XXS.gguf"
+LAUNCH_CONFIG = re.compile(r"[A-Za-z0-9_-]+\.json")
 
 
 def context_args(ctx):
@@ -86,6 +89,15 @@ def installed_models():
                     if f.exists() and Path(str(f) + ".done").exists():
                         out.append({"id": f"{d.name}-{build.lower()}", "kind": "launch", "family": fam, "model": build.lower(),
                                     "label": f"Qwen4-35B-A3B {build}", "note": note, "data_dir": str(root), "contexts": QWEN4_CONTEXTS})
+                continue
+            if d.is_dir() and d.name == "nemochonk":
+                f = d / NEMOCHONK_FILE
+                if f.is_file() and f.with_name(f.name + ".done").is_file() and not any(
+                    model["id"] == NEMOCHONK_MODEL_ID for model in out
+                ):
+                    out.append({"id": NEMOCHONK_MODEL_ID, "kind": "launch", "family": "nemochonk",
+                                "model": "GSQ-RCO-IQ2_XXS", "label": "NemoChonk Nano 95B IQ2_XXS",
+                                "note": "ISTA-DASLab GGUF", "data_dir": str(root), "contexts": CONTEXTS})
                 continue
             ggufs = list(d.glob("*.gguf")) if d.is_dir() else []
             if not ggufs or not all(Path(str(g) + ".done").exists() for g in ggufs):
@@ -146,6 +158,20 @@ def fetch_json(path, timeout=2.0, *, base=STRATA_URL):
             return json.loads(r.read().decode("utf-8"))
     except Exception:  # noqa: BLE001
         return None
+
+
+def active_launch_log():
+    """Resolve the standard engine log from the serving Strata config, never the last Switcher job."""
+    config = fetch_json("/config", timeout=0.8)
+    name = config.get("file") if isinstance(config, dict) else None
+    if not isinstance(name, str) or not LAUNCH_CONFIG.fullmatch(name):
+        return ""
+    try:
+        folder = (Path(AP.STRATA_HOME) / "launch").resolve()
+        path = (folder / (name[:-5] + ".engine.log")).resolve()
+        return str(path) if path.parent == folder and path.is_file() else ""
+    except (OSError, RuntimeError):
+        return ""
 
 
 def pid_alive(pid):
