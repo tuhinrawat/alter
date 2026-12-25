@@ -32,11 +32,22 @@
 
   const sidebar = document.getElementById("sidebar");
   const toggleChats = () => { const t = document.getElementById("sidebar-toggle"); if (t) t.click(); };
+  chatsBtn.setAttribute("aria-controls", "sidebar");
+  if (sidebar) {
+    const reflectDrawer = () => {
+      chatsBtn.hidden = sidebar.hidden;
+      const opened = !sidebar.hidden && sidebar.dataset.open === "true";
+      chatsBtn.setAttribute("aria-expanded", String(opened));
+      chatsBtn.setAttribute("aria-label", opened ? "Close sidebar" : "Open sidebar");
+    };
+    new MutationObserver(reflectDrawer).observe(sidebar, {attributes: true, attributeFilter: ["data-open", "hidden"]});
+    reflectDrawer();
+  }
   chatsBtn.addEventListener("click", toggleChats);
-  // picking a chat or starting a new one closes the drawer on a phone
+  // Close the phone drawer after selecting a conversation, project or panel.
   document.addEventListener("click", (e) => {
     if (!phone.matches || !sidebar || sidebar.dataset.open !== "true") return;
-    if (e.target.closest("[data-open-chat], #sidebar-new")) setTimeout(() => { if (sidebar.dataset.open === "true") toggleChats(); }, 50);
+    if (e.target.closest("[data-open-chat], #sidebar-new, #sidebar .rt-sbstrip__btn, #sidebar .rt-code__sessionrow, #sidebar .rt-code__projrow")) setTimeout(() => { if (sidebar.dataset.open === "true") toggleChats(); }, 50);
   });
 
   // ------------------------------------------------------------------ the ⋯ sheet
@@ -52,8 +63,8 @@
     });
     const tabs = [...document.querySelectorAll(".st-tabs .st-tab:not([hidden])")].filter((b) => !b.classList.contains("on") && b.getAttribute("aria-selected") !== "true")
       .map((b, i) => `<button type="button" class="rt-msheet__item" data-tab="${i}"><span class="rt-msheet__ico">◔</span><span>${E(b.textContent.trim())}</span></button>`);
-    const unload = document.getElementById("unload-btn");
-    const update = header.querySelector(".rt-turbo");
+    const unload = header.querySelector("#unload-btn:not(.rt-engine *)");
+    const update = header.querySelector(".rt-turbo:not(.rt-engine *)");
     const review = document.querySelector(".rt-m__approve:not([hidden])");
     sheet.querySelector(".rt-msheet__items").innerHTML =
       (review ? `<button type="button" class="rt-msheet__item rt-msheet__item--warn" data-review-approval>${E(review.textContent)}</button>` : "") +

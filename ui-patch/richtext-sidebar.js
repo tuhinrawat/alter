@@ -88,7 +88,8 @@
     group.items.insertBefore(button, next || null);
   };
 
-  let history = null;
+  let history = null, historyHead = null;
+  const top = sidebar && document.createElement("div");
   const context = sidebar && document.createElement("div");
   if (context) {
     context.className = "rt-dock__context";
@@ -97,16 +98,24 @@
         <strong></strong><small></small></span><span aria-hidden="true">▾</span></button>
       <button type="button" class="rt-dock__new" hidden><span aria-hidden="true">＋</span> New chat</button>`;
     const head = sidebar.querySelector(".sidebar-head");
-    if (head?.parentElement === sidebar) head.after(context); else sidebar.prepend(context);
+    top.className = "rt-dock__top";
+    sidebar.prepend(top);
+    if (head?.parentElement === sidebar) top.append(head);
+    top.append(context);
     const search = sidebar.querySelector("#sidebar-search");
     const list = sidebar.querySelector("#sidebar-list");
     const foot = sidebar.querySelector("#sidebar-foot");
-    const historyParts = [search, list, foot].filter((el) => el?.parentElement === sidebar);
-    if (historyParts.length) {
+    if (list?.parentElement === sidebar) {
+      historyHead = document.createElement("div");
+      historyHead.className = "rt-dock__history-head";
+      historyHead.append(context.querySelector(".rt-dock__new"));
+      if (search?.parentElement === sidebar) historyHead.append(search);
+      top.append(historyHead);
       history = document.createElement("div");
       history.className = "rt-dock__history";
-      context.after(history);
-      history.append(context.querySelector(".rt-dock__new"), ...historyParts);
+      top.after(history);
+      history.append(list);
+      if (foot?.parentElement === sidebar) history.append(foot);
     }
     context.querySelector(".rt-dock__project").addEventListener("click", () => W.StrataCode?.pickProject?.());
     sidebar.querySelector(".rt-dock__new").addEventListener("click", () => {
@@ -164,7 +173,7 @@
     }
     if (projectTools.parentElement !== projectStrip) projectStrip.append(projectTools);
     if (strip.parentElement !== sidebar) sidebar.append(strip);
-    if (mode() === "code") context.after(projectStrip); else strip.before(projectStrip);
+    if (mode() === "code") top.after(projectStrip); else strip.before(projectStrip);
   }
   if (sidebar) new MutationObserver(positionDock).observe(sidebar, {attributes: true, attributeFilter: ["hidden"]});
   function syncDock() {
@@ -173,7 +182,7 @@
     groups[0].section.open = isCode;
     if (context) {
       const nativeNew = document.getElementById("sidebar-new") || document.getElementById("new-btn");
-      if (history) history.hidden = isCode;
+      if (history) history.hidden = historyHead.hidden = isCode;
       context.hidden = !isCode && !!history;
       sidebar.querySelector(".rt-dock__new").hidden = isCode || !nativeNew;
       context.querySelector(".rt-dock__project").hidden = !isCode;

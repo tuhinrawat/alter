@@ -1,6 +1,6 @@
 // richtext-header.js - Alter's header and chat list (local add-on).
 // Header: a brand mark and wordmark, Chat always visible and the rarer views (Monitor, About, Images, Experts) in a
-// "More" menu; the status pill and buttons are restyled in richtext.css.
+// "More" menu. The engine disclosure holds the native status and model controls.
 // Chat list: drag its right edge to set the width (remembered per device; double-click the edge for the default),
 // Ctrl+\ to collapse or open it.
 "use strict";
@@ -175,10 +175,34 @@
     sync();
   }
 
+  const pill = header.querySelector("#pill");
+  const unload = header.querySelector("#unload-btn");
+  if (pill && unload) {
+    const engine = document.createElement("details");
+    engine.className = "rt-engine";
+    engine.innerHTML = `<summary aria-label="Engine status and controls"><span class="rt-engine__chevron" aria-hidden="true">▾</span></summary>
+      <div class="rt-engine__controls" aria-label="Engine controls"></div>`;
+    pill.before(engine);
+    const summary = engine.querySelector("summary");
+    const controls = engine.querySelector(".rt-engine__controls");
+    summary.insertBefore(pill, summary.lastElementChild);
+    const update = header.querySelector(".rt-turbo");
+    if (update) controls.append(update);
+    controls.append(unload);
+    document.addEventListener("click", (event) => {
+      if (!engine.contains(event.target)) engine.open = false;
+    });
+    engine.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !engine.open) return;
+      engine.open = false;
+      summary.focus();
+    });
+  }
+
   // ------------------------------------------------------------------ chat list: resizable, collapsible
   const side = document.getElementById("sidebar");
   if (side) {
-    const KEY = "strata.side.w", MIN = 200, MAX = 480, DEF = side.classList.contains("rt-dock") ? 344 : 272;
+    const KEY = "strata.side.w", MIN = 200, MAX = 480, DEF = side.classList.contains("rt-dock") ? 288 : 272;
     const setW = (w) => document.documentElement.style.setProperty("--rt-side-w", Math.max(MIN, Math.min(MAX, w)) + "px");
     try { const w = +localStorage.getItem(KEY); if (w) setW(w); } catch (e) { /* storage blocked */ }
     const grip = document.createElement("div");
@@ -195,11 +219,12 @@
       const move = (ev) => setW(ev.clientX - left);
       const up = () => {
         grip.removeEventListener("pointermove", move);
+        grip.removeEventListener("lostpointercapture", up);
         document.body.classList.remove("rt-resizing");
         try { localStorage.setItem(KEY, String(parseInt(getComputedStyle(document.documentElement).getPropertyValue("--rt-side-w")) || DEF)); } catch (err) {}
       };
       grip.addEventListener("pointermove", move);
-      grip.addEventListener("pointerup", up, {once: true});
+      grip.addEventListener("lostpointercapture", up);
     });
     grip.addEventListener("dblclick", () => { setW(DEF); try { localStorage.removeItem(KEY); } catch (e) {} });
     document.addEventListener("keydown", (e) => {

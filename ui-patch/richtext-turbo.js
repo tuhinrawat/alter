@@ -6,7 +6,7 @@
 (function (W) {
   const BASE = window.StrataHostBase;
   // the Unload button gets its label only once Strata reports its state: wait for it (up to 30 s) instead of giving up
-  const findUnload = () => [...document.querySelectorAll("header button")].find((b) => /unload/i.test(b.getAttribute("aria-label") || b.textContent));
+  const findUnload = () => document.querySelector("header #unload-btn") || [...document.querySelectorAll("header button")].find((b) => /unload/i.test(b.getAttribute("aria-label") || b.textContent));
   let tries = 0;
   (function wait() {
     const u = findUnload();
