@@ -50,6 +50,7 @@ from reply_trace import numbers
 import task_state
 import tool_observations as observations
 import verification
+import markdown_check
 from session_store import Checkpoint, recover_messages
 import critic
 import choose
@@ -529,6 +530,8 @@ def handle(method, path, q, body):
         return 200, state
     if path == "/agent/project-commands" and method in ("GET", "POST"):
         return project_command_api(method, one, body)
+    if path == "/agent/markdown-check" and method == "POST":
+        return markdown_check_api(body)
     if path == "/agent/trace" and method == "POST":
         return read_trace(body)
     if path == "/agent/send" and method == "POST":
@@ -924,6 +927,79 @@ def record_verification(s, entries, changes, review=None):
         s.add(kind="verification", **summary)
 
 
+def markdown_check_api(body):
+    root, sid, path = (body.get(key) for key in ("project", "session", "path"))
+    action = body.get("action")
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", sid) or not isinstance(root, str) or not os.path.isabs(root):
+        return 400, {"error": "Open the Code project and session first."}
+    if not markdown_check.is_markdown(path) or action not in ("check", "fix"):
+        return 400, {"error": "Choose a Markdown file to check or fix."}
+    root = os.path.realpath(root)
+    s = get_session(sid, root)
+    if not s or s.kind or os.path.normcase(s.root) != os.path.normcase(root):
+        return 409, {"error": "The Code session and selected project no longer match."}
+    with lock:
+        if s.running:
+            return 409, {"error": "Wait for the current Code request to finish."}
+        if action == "fix" and s.mode == "plan":
+            return 409, {"error": "Switch out of Plan only mode to apply Markdown fixes."}
+        card = next((e for e in s.entries if e["kind"] == "verification" and e["id"] == body.get("card")), None)
+        if not card or not any(f["path"] == path for f in card.get("files", [])):
+            return 404, {"error": "This Markdown file is unavailable in the selected Verification card."}
+        stopped = s.project_command_stop = threading.Event()
+        s.running, s.stop, s.phase = True, False, "checking Markdown"
+        entry = s.add(kind="tool", name="fix_markdown" if action == "fix" else "check_markdown",
+                      args={"path": path}, status="running", project_command=True)
+    threading.Thread(target=run_markdown_check, args=(s, card, path, action, entry, stopped), daemon=True).start()
+    return 200, {"ok": True}
+
+
+def run_markdown_check(s, card, path, action, entry, stopped):
+    try:
+        s.save()
+        full = T.resolve(s.root, path)
+        if not markdown_check.is_markdown(full) or not os.path.isfile(full):
+            raise T.ToolError("The Markdown file is no longer available in this project.")
+        check, proposal = markdown_check.inspect(full, preview=action == "fix")
+        detail = check["detail"]
+        applied = False
+        if stopped.is_set():
+            s.upd(entry, status="stopped", result="Markdown check stopped.")
+            return
+        if proposal:
+            old, new = proposal
+            diff = markdown_check.diff(path, old, new)
+            if len(diff) > markdown_check.DIFF_LIMIT:
+                raise T.ToolError("The proposed Markdown diff is too large to review in one approval.")
+            label = f"Fix Markdown in {path}"
+            s.phase = "waiting for you: " + label
+            decision, _ = H.ask(label, label, False, None, terminal(s.root),
+                                {"kind": "edit", "diff": diff, "path": path, "session": s.id,
+                                 "require_approval": True, "stopped": stopped})
+            if decision != "allow" or stopped.is_set():
+                s.upd(entry, status="stopped", result="Markdown fixes were not applied.")
+                return
+            if not markdown_check.same_bytes(full, old):
+                raise T.ToolError("This file changed while the diff was open. Check it again before applying fixes.")
+            detail = record_change(s, {"full": full, "path": path, "old": old, "new": new,
+                                       "diff": diff, "created": False}, verify_target=True)
+            check = s.changes[-1]["checks"][0]
+            applied = True
+        files = [{**file, "checks": [check]} if file["path"] == path else file for file in card["files"]]
+        changes = {"awaits_rerun": True} if applied and card.get("tests") else {}
+        if applied and card.get("review", {}).get("status") in ("reviewed", "findings"):
+            changes["review"] = {**card["review"], "status": "earlier"}
+        s.upd(card, files=files, **changes)
+        s.upd(entry, status="done", result=detail, **({"change": s.last_change} if applied else {}))
+    except (OSError, T.ToolError) as error:
+        s.upd(entry, status="error", result=str(error))
+    finally:
+        with lock:
+            s.running, s.phase, s.project_command_stop = False, "", None
+            s.finished = time.time()
+        s.save()
+
+
 def run_commit_checkout(s, root, args, extra, entry, stopped):
     folder = tempfile.TemporaryDirectory(prefix="ct-", dir=pdir(root), ignore_cleanup_errors=True)
     checkout = os.path.realpath(os.path.join(folder.name, "checkout"))
@@ -1281,9 +1357,9 @@ def together(s, calls):
     return out
 
 
-def record_change(s, ch):
+def record_change(s, ch, *, verify_target=False):
     """Apply a prepared change and remember how to undo it."""
-    versioned = observations.enabled() or isinstance(s.reads.get(ch["full"]), str)
+    versioned = verify_target or observations.enabled() or isinstance(s.reads.get(ch["full"]), str)
     if versioned:
         full = T.resolve(s.root, ch["path"])
         if full != ch["full"] or (ch["created"] and os.path.exists(full)):

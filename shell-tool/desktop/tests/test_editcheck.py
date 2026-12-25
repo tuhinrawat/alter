@@ -54,7 +54,7 @@ class Checks(unittest.TestCase):
         self.assertIn("CHECK FAILED - PowerShell syntax", self.check("tools/a.ps1", "if ($x { 'y' }\n"))
 
     def test_other_files_get_no_check(self):
-        self.assertEqual(self.check("notes.md", "# hi\n"), "")
+        self.assertEqual(self.check("notes.txt", "hi\n"), "")
 
     def test_tests_are_named_with_their_command_not_run(self):
         self.put("tests/test_cart.py", "import cart\n\nassert False, 'this would fail if it ran'\n")

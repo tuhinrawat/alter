@@ -14,6 +14,7 @@ import sys
 import tomllib
 
 import agent_tools as T
+import markdown_check
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TIMEOUT = 20
@@ -121,6 +122,14 @@ def inspect_edit(root, full, rel):
     """Return the existing tool message together with structured check outcomes."""
     checks = []
     try:
+        if markdown_check.is_markdown(rel):
+            check, _ = markdown_check.inspect(full)
+            findings = "\n".join(
+                f"Line {issue['line']} ({issue['rule']}): {issue['message']}"
+                for issue in check.get("issues", [])[:5]
+            )
+            detail = "\n[Markdown check] " + check["detail"]
+            return detail + ("\n" + findings if findings else ""), [check]
         parts, broken = [], False
         s = syntax(full, root)
         if s:

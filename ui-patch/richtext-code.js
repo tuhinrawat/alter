@@ -370,6 +370,7 @@
     return render(text);
   }
   const TOOL = {list_files: ["📂", "List files"], read_file: ["📄", "Read"], read_files: ["📚", "Read files"], search_files: ["🔎", "Search"], code_map: ["🗺", "Code map"], find_symbol: ["🎯", "Find uses"], edit_file: ["✏️", "Edit"],
+    check_markdown: ["📄", "Check Markdown"], fix_markdown: ["✏️", "Fix Markdown"],
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], test_commit: ["⌨", "Test commit"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
                 web_search_exa: ["🌐", "Web search"], web_fetch_exa: ["📄", "Read web pages"],
@@ -572,6 +573,26 @@
     return status === "passed" || status === "failed" ? status : "incomplete";
   }
 
+  function markdownActions(file, check, card) {
+    if (!/\.m(?:d|arkdown)$/i.test(file.path)) return "";
+    const issues = (check.issues || []).filter((issue) => Number.isInteger(issue.line) && issue.line > 0);
+    const reports = issues.map((issue) => `<li>
+      <button type="button" class="rt-c__file-link" data-code-file="${E(file.path)}" data-code-line="${issue.line}"
+        aria-label="Open ${E(file.path)} at line ${issue.line}">Line ${issue.line}</button>
+      <code>${E(issue.rule)}</code> ${E(issue.message)}
+    </li>`).join("");
+    return `${reports ? `<ul class="rt-vfy__markdown-issues">${reports}</ul>` : ""}
+      <div class="rt-vfy__markdown-actions">
+        ${check.fixable ? markdownButton("fix", "Fix Markdown", file.path, card) : ""}
+        ${markdownButton("check", check.name === "Markdown" && check.status !== "not_run" ? "Recheck Markdown" : "Check Markdown", file.path, card)}
+      </div>`;
+  }
+
+  function markdownButton(action, label, path, card) {
+    return `<button type="button" class="rt-code__btn" data-code-markdown="${action}"
+      data-markdown-path="${E(path)}" data-markdown-card="${E(card)}">${label}</button>`;
+  }
+
   function drawVerification(el, e) {
     el.className = "rt-c rt-c--verification";
     verificationEntries.set(el, e);
@@ -607,6 +628,7 @@
       <div class="rt-vfy__result-main">
         <code>${E(file.path)}</code><div class="rt-vfy__detail">${E(check.name)}</div>
         ${check.detail ? `<pre class="rt-vfy__reason">${E(check.detail)}</pre>` : ""}
+        ${markdownActions(file, check, e.id)}
       </div>
     </li>`)).join("");
     const requirements = (review.requirements || []).map((r) => `<li>${E(r.text)} ${checkBadge(r.status)}</li>`).join("");
@@ -848,6 +870,7 @@
       running = d.running;
       for (const button of view.querySelectorAll("[data-code-stop]")) button.hidden = !running;
       for (const button of log.querySelectorAll("[data-code-resume]")) button.disabled = running;
+      for (const button of log.querySelectorAll("[data-code-markdown]")) button.disabled = running || Boolean(button.dataset.requesting);
       pmode = d.mode || "ask"; if (document.activeElement !== modeSel) modeSel.value = pmode;
       updateTestFiles(d.test_files);
       changes = d.changes || [];
@@ -892,6 +915,26 @@
       say("warn", "Could not request approval", e.message);
       button.disabled = false;
     } finally { delete button.dataset.requesting; }
+  }
+
+  async function runMarkdownAction(button) {
+    if (running || button.disabled || mode !== "code" || !project || !sid) return;
+    const target = {project: project.root, session: sid, card: button.dataset.markdownCard,
+      path: button.dataset.markdownPath, action: button.dataset.codeMarkdown};
+    button.dataset.requesting = "1";
+    button.disabled = true;
+    try {
+      await api("/agent/markdown-check", target);
+      if (sameRunTarget(target)) {
+        running = true;
+        poll();
+      }
+    } catch (error) {
+      say("warn", "Could not start Markdown check", error.message);
+    } finally {
+      delete button.dataset.requesting;
+      button.disabled = running;
+    }
   }
 
   async function selectVerificationSession(target) {
@@ -1025,6 +1068,7 @@
     if (e.target.closest("[data-code-menu]")) { const menu = view.querySelector(".rt-code__menu"); menu.hidden = !menu.hidden;
       e.target.closest("[data-code-menu]").setAttribute("aria-expanded", String(!menu.hidden)); }
     else if (e.target.closest("[data-code-run]")) openRunDialog();
+    else if (e.target.closest("[data-code-markdown]")) runMarkdownAction(e.target.closest("[data-code-markdown]"));
     else if (e.target.closest("[data-code-rerun]")) rerunTests(e.target.closest("[data-code-rerun]"));
     else if (e.target.closest("[data-code-pick]")) pick();
     else if (e.target.closest("[data-code-new]")) newSession();

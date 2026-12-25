@@ -1,0 +1,6 @@
+{
+  "name": "alter-markdown-tools",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "dependencies": { "markdownlint": "0.42.0" }
+}
