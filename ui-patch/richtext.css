@@ -1738,9 +1738,94 @@ html[data-look="cyberpunk"][data-theme="light"] {
   color-scheme: light;
 }
 
+/* Alter dark presets. Palette references:
+   Tokyo Night: https://github.com/folke/tokyonight.nvim
+   Everforest: https://github.com/sainnhe/everforest
+   Gruvbox: https://github.com/morhetz/gruvbox
+   High Contrast Dark: original palette with brighter text, borders, and focus indicators. */
+html[data-theme="dark"][data-look="tokyo-night"] {
+  --st-bg: #1a1b26; --st-surface: #24283b; --st-surface-2: #292e42; --st-line: #535d7e; --st-line-soft: #414868;
+  --st-ink: #c0caf5; --st-ink-soft: #b7c0e5; --st-ink-muted: #a9b1d6;
+  --st-accent: #7aa2f7; --st-accent-hover: #8db0ff; --st-accent-ink: #16161e;
+  --st-info: #7dcfff; --st-warn: #e0af68; --st-danger: #f7768e;
+  --st-code-bg: #16161e; --st-code-ink: #c0caf5; --rt-dock-bg: #1f2233;
+}
+
+html[data-theme="dark"][data-look="everforest"] {
+  --st-bg: #2d353b; --st-surface: #343f44; --st-surface-2: #3d484d; --st-line: #687873; --st-line-soft: #56635f;
+  --st-ink: #d3c6aa; --st-ink-soft: #e4d9be; --st-ink-muted: #c4cabe;
+  --st-accent: #a7c080; --st-accent-hover: #bdd599; --st-accent-ink: #232a2e;
+  --st-info: #9dd6cd; --st-warn: #dbbc7f; --st-danger: #ffb2b5;
+  --st-code-bg: #232a2e; --st-code-ink: #d3c6aa; --rt-dock-bg: #293438;
+}
+
+html[data-theme="dark"][data-look="gruvbox-dark"] {
+  --st-bg: #282828; --st-surface: #32302f; --st-surface-2: #3c3836; --st-line: #7c6f64; --st-line-soft: #665c54;
+  --st-ink: #ebdbb2; --st-ink-soft: #e0cfa9; --st-ink-muted: #c8b99c;
+  --st-accent: #fabd2f; --st-accent-hover: #ffcb56; --st-accent-ink: #282828;
+  --st-info: #8ec07c; --st-warn: #ffad75; --st-danger: #ffa093;
+  --st-code-bg: #1d2021; --st-code-ink: #ebdbb2; --rt-dock-bg: #252321;
+}
+
+html[data-theme="dark"][data-look="high-contrast-dark"] {
+  --st-bg: #080a0d; --st-surface: #11161c; --st-surface-2: #1c242d; --st-line: #8b9aa9; --st-line-soft: #6d7e8e;
+  --st-ink: #ffffff; --st-ink-soft: #f1f5f9; --st-ink-muted: #d2dce8;
+  --st-accent: #8ed6ff; --st-accent-hover: #c1eaff; --st-accent-ink: #071018;
+  --st-info: #a4e3ff; --st-warn: #ffd667; --st-danger: #ff9da6;
+  --st-code-bg: #05070a; --st-code-ink: #ffffff; --rt-dock-bg: #0a0f15;
+}
+
+html[data-theme="dark"][data-look-dark] {
+  --st-icon: var(--st-ink-soft);
+  --st-focus: var(--st-accent);
+  --st-accent-text: var(--st-accent-hover);
+  --st-accent-tint: color-mix(in srgb, var(--st-accent) 14%, var(--st-surface));
+  --st-info-text: var(--st-info);
+  --st-warn-text: var(--st-warn);
+  --st-danger-text: var(--st-danger);
+  --rt-up: #a7d588; --rt-down: var(--st-danger);
+  --st-info-tint: color-mix(in srgb, var(--st-info) 12%, var(--st-surface));
+  --st-warn-tint: color-mix(in srgb, var(--st-warn) 12%, var(--st-surface));
+  --st-danger-tint: color-mix(in srgb, var(--st-danger) 12%, var(--st-surface));
+}
+
+html[data-theme="dark"][data-look-dark] #sidebar.rt-dock {
+  --st-bg: var(--rt-dock-bg); --st-surface: inherit; --st-surface-2: inherit; --st-line: inherit; --st-line-soft: inherit;
+  --st-ink: inherit; --st-ink-soft: inherit; --st-ink-muted: inherit;
+  --st-accent: inherit; --st-accent-ink: inherit; --st-accent-text: inherit; --st-accent-tint: inherit;
+  scrollbar-color: var(--st-line) transparent;
+}
+html[data-theme="dark"][data-look-dark] .rt-dock__new { background: var(--st-accent); color: var(--st-accent-ink); }
+html[data-theme="dark"][data-look-dark] .rt-dock__new:hover { background: var(--st-accent-hover); }
+
+html[data-theme="dark"][data-look-dark] :is(.rt-code__bar, .rt-code__menu, .rt-term__head, .rt-term__runbar) {
+  background: var(--st-surface); border-color: var(--st-line); box-shadow: var(--st-sh-card);
+}
+html[data-theme="dark"][data-look-dark] .rt-code__proj { background: var(--st-accent-tint); color: var(--st-accent-text); border-color: var(--st-line); }
+html[data-theme="dark"][data-look-dark] :is(.rt-code__proj:hover, .rt-code__bar .rt-code__btn:hover) { border-color: var(--st-accent); }
+html[data-theme="dark"][data-look-dark] :is(.rt-code__bar .rt-code__btn, .rt-code__bar .rt-code__modesel, .rt-code__menuitem) {
+  background: var(--st-surface-2); border-color: var(--st-line); color: var(--st-ink);
+}
+html[data-theme="dark"][data-look-dark] :is(.rt-code__bar, .rt-code__menu) .rt-code__stop {
+  background: var(--st-danger-tint); border-color: var(--st-danger); color: var(--st-danger-text);
+}
+html[data-theme="dark"][data-look-dark] :is(.rt-code__meta, .rt-term__empty, .rt-term__note),
+html[data-theme="dark"][data-look-dark] .rt-term__input::placeholder { color: var(--st-ink-muted); }
+html[data-theme="dark"][data-look-dark] :is(.rt-code__branch, .rt-term__prompt) { color: var(--st-accent-text); }
+html[data-theme="dark"][data-look-dark] :is(.rt-term, .rt-approve__diff, .rt-git__diff, .rt-files__code) {
+  background: var(--st-code-bg); color: var(--st-code-ink);
+}
+html[data-theme="dark"][data-look-dark] :is(.rt-term__out, .rt-term__input, .rt-term__title) { color: var(--st-code-ink); }
+html[data-theme="dark"][data-look="high-contrast-dark"] :is(button, summary, a, input, textarea, select):focus-visible {
+  outline: 2px solid var(--st-focus); outline-offset: 2px;
+}
+html[data-theme="dark"][data-look="high-contrast-dark"] :is(.rt-dock, .rt-sb__head) :is(button, summary, input):focus-visible {
+  outline-offset: -2px;
+}
+
 /* the theme cards in the sidebar panel: each shows its own colours, not the page's */
-.rt-themes__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.rt-themes__card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line);
+.rt-themes__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); gap: var(--rt-space-2); }
+.rt-themes__card { display: flex; flex-direction: column; color: var(--st-ink); gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line);
   border-radius: var(--st-r-md); background: var(--st-surface); cursor: pointer; }
 .rt-themes__card:hover { border-color: var(--st-line); background: var(--st-surface-2); }
 .rt-themes__card--on { border-color: var(--st-accent); box-shadow: 0 0 0 1px var(--st-accent) inset; }

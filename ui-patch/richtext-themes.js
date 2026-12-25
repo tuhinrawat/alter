@@ -1,8 +1,8 @@
 // richtext-themes.js - the Themes panel (local add-on): pick a look for the whole page, the way VS Code has themes.
 // Each theme overrides Strata's own colour and shape tokens (richtext.css, "Themes" section) by setting
 // <html data-look="...">. The header's sun/moon button still flips light/dark underneath: every theme is
-// written for both bases, so "Hacker + dark" and "Professional + light" both work. The choice is kept per
-// device in localStorage, like the Appearance panel's fonts.
+// available in both modes for the original themes. Dark presets apply in dark mode and remain selected
+// when switching temporarily to light mode. The selection is stored on this device.
 "use strict";
 (function (W) {
   const KEY = "strata.look.theme";
@@ -19,6 +19,13 @@
     ["nord", "Nord", "Arctic cool, frosty and quiet; low saturation", "#88c0d0", "#2e3440", "#d8dee9"],
     ["cyberpunk", "Cyberpunk", "Electric neon on deep black; futuristic glow", "#ff2a6d", "#01012b", "#e8f4ff"],
   ];
+  const DARK_THEMES = [
+    ["tokyo-night", "Tokyo Night", "Deep navy with clear blue accents", "#7aa2f7", "#1a1b26", "#c0caf5"],
+    ["everforest", "Everforest", "Warm gray-green with sage accents", "#a7c080", "#2d353b", "#d3c6aa"],
+    ["gruvbox-dark", "Gruvbox Dark", "Warm charcoal, cream text and amber accents", "#fabd2f", "#282828", "#ebdbb2"],
+    ["high-contrast-dark", "High Contrast Dark", "Near-black, white text and stronger outlines", "#8ed6ff", "#080a0d", "#ffffff"],
+  ];
+  const isDarkPreset = (id) => DARK_THEMES.some(([key]) => key === id);
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const get = () => { try { return localStorage.getItem(KEY) || "default"; } catch (e) { return "default"; } };
   const put = (id) => { try { localStorage.setItem(KEY, id); } catch (e) { /* storage blocked */ } };
@@ -26,6 +33,7 @@
   function apply(id) {
     const root = document.documentElement;
     if (id && id !== "default") root.dataset.look = id; else delete root.dataset.look;   // "default" = Strata's own tokens
+    root.toggleAttribute("data-look-dark", isDarkPreset(id));
     // charts and diagrams redraw themselves when data-theme changes; nudge them when the look changes too
     W.dispatchEvent(new Event("strata:look"));
   }
@@ -35,25 +43,31 @@
   const panel = W.StrataSidebar.register({id: "themes", icon: "◐", title: "Themes", mount(el) {
     el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-theme-id]"); if (!b) return;
-      put(b.dataset.themeId); apply(b.dataset.themeId); draw();
+      const id = b.dataset.themeId;
+      put(id);
+      apply(id);
+      if (isDarkPreset(id) && document.documentElement.dataset.theme !== "dark") document.getElementById("theme-btn")?.click();
+      draw();
+      el.querySelector(`[data-theme-id="${CSS.escape(id)}"]`)?.focus({preventScroll: true});
     });
   }, show: () => draw()});
 
   function draw() {
     const el = panel.el; if (!el) return;
     const cur = get();
-    el.innerHTML = `<div class="rt-themes">
-      <div class="rt-sb__sec">Pick a look</div>
-      <div class="rt-themes__grid">` + THEMES.map((t) => {
-        const on = cur === t[0];
-        return `<button type="button" class="rt-themes__card${on ? " rt-themes__card--on" : ""}" data-theme-id="${E(t[0])}" aria-pressed="${on}">
+    const group = (title, themes) => `<div class="rt-sb__sec">${title}</div><div class="rt-themes__grid">` +
+      themes.map(([id, name, description, accent, background, ink]) => {
+        const on = cur === id;
+        return `<button type="button" class="rt-themes__card${on ? " rt-themes__card--on" : ""}" data-theme-id="${E(id)}" aria-pressed="${on}">
           <span class="rt-themes__swatch" aria-hidden="true">
-            <span style="background:${E(t[4])}"></span><span style="background:${E(t[3])}"></span><span style="background:${E(t[5])}"></span>
+            <span style="background:${E(background)}"></span><span style="background:${E(accent)}"></span><span style="background:${E(ink)}"></span>
           </span>
-          <b>${E(t[1])}</b><small>${E(t[2])}</small></button>`;
-      }).join("") + `</div>
-      <div class="rt-f__note">Each theme works with the header's light/dark button - the colours adapt to both.
-      Your choice is kept on this device. Fonts and sizes stay as you set them in Appearance.</div></div>`;
+          <b>${E(name)}</b><small>${E(description)}</small></button>`;
+      }).join("") + "</div>";
+    el.innerHTML = `<div class="rt-themes">${group("Dark presets", DARK_THEMES)}
+      <p class="rt-f__note">Dark presets apply in dark mode. Switch to light mode for Strata’s light colors, then switch back to restore your preset.</p>
+      ${group("Light and dark themes", THEMES)}
+      <p class="rt-f__note">Your choice is saved on this device.</p></div>`;
   }
-  W.StrataThemes = {apply, get, themes: THEMES};
+  W.StrataThemes = {apply, get, themes: [...THEMES, ...DARK_THEMES]};
 })(window);
