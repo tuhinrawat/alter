@@ -1666,18 +1666,25 @@
     <form class="rt-pick__inner">
       <div class="rt-pick__head"><b id="rt-code-run-title">Run &amp; Test</b><button type="button" class="rt-code__btn" data-run-close aria-label="Close">✕</button></div>
       <div><b>Working folder</b><div class="rt-code-run__cwd"></div></div>
+      <details data-run-requirements hidden>
+        <summary>Project requirements <span data-run-count></span></summary>
+        <ul data-run-tools></ul>
+      </details>
       <label>Project command <select class="st-input" data-run-choice></select></label>
       <div data-run-manual hidden>
         <label>Command <input class="st-input" data-run-text maxlength="8000" spellcheck="false"></label>
         <label><input type="checkbox" data-run-background> Run in the background</label>
       </div>
       <div data-run-preview><b>Command</b><pre></pre><span></span></div>
+      <p class="muted small" data-run-plan hidden>Switch out of Plan only mode to request approval.</p>
       <button type="submit" class="st-btn st-btn--primary">Request approval</button>
     </form>`;
   document.body.append(runDialog);
   const runChoice = runDialog.querySelector("[data-run-choice]");
   const runText = runDialog.querySelector("[data-run-text]");
   const runBackground = runDialog.querySelector("[data-run-background]");
+  const runRequirements = runDialog.querySelector("[data-run-requirements]");
+  const runSubmit = runDialog.querySelector('[type="submit"]');
   let runTarget = null, runOptions = [];
 
   function sameRunTarget(target) {
@@ -1689,11 +1696,25 @@
     const preview = runDialog.querySelector("[data-run-preview]");
     preview.hidden = !item;
     preview.querySelector("pre").textContent = item?.command || "";
-    preview.querySelector("span").textContent = item?.background ? "Background job" : "Foreground command";
+    preview.querySelector("span").textContent = [
+      item?.background ? "Background job" : "Foreground command",
+      item?.source && `From ${item.source}`
+    ].filter(Boolean).join(" · ");
+  }
+  function showRunRequirements(items) {
+    runRequirements.hidden = !items.length;
+    runRequirements.open = items.some((item) => !item.on_path || item.issues.length);
+    runRequirements.querySelector("[data-run-count]").textContent = `(${items.length})`;
+    runRequirements.querySelector("[data-run-tools]").innerHTML = items.map((item) => `<li>
+      <b>${E(item.label)}</b> <span>${E(item.executable)} ${item.on_path ? "found on host PATH" : "not found on host PATH"}</span>
+      <small>${E(item.files.join(", "))}</small>
+      <small>${E(item.note)}</small>
+      ${[...item.details, ...item.issues].map((line) => `<small>${E(line)}</small>`).join("")}
+    </li>`).join("");
   }
   async function openRunDialog() {
     if (!project || !sid) return pick();
-    if (running || pmode === "plan") return say("info", "Run & Test", "Finish the current request and leave Plan only mode to run a command.");
+    if (running) return say("info", "Run & Test", "Finish the current request before starting a project command.");
     const target = {project: project.root, session: sid};
     try {
       const data = await api("/agent/project-commands?" + new URLSearchParams(target));
@@ -1701,7 +1722,20 @@
       runTarget = target;
       runOptions = data.commands;
       runDialog.querySelector(".rt-code-run__cwd").textContent = data.cwd;
-      runChoice.replaceChildren(...runOptions.map((item) => new Option(item.label, item.id)), new Option("Enter a command…", "manual"));
+      showRunRequirements(data.requirements || []);
+      const groups = new Map();
+      for (const item of runOptions) {
+        const label = item.group || "Project scripts";
+        if (!groups.has(label)) {
+          const group = document.createElement("optgroup");
+          group.label = label;
+          groups.set(label, group);
+        }
+        groups.get(label).append(new Option(item.label, item.id));
+      }
+      runChoice.replaceChildren(...groups.values(), new Option("Enter a command…", "manual"));
+      runDialog.querySelector("[data-run-plan]").hidden = pmode !== "plan";
+      runSubmit.disabled = pmode === "plan";
       runText.value = "";
       runBackground.checked = false;
       showRunChoice();
@@ -1714,18 +1748,18 @@
     e.preventDefault();
     const target = runTarget;
     if (!sameRunTarget(target)) { runDialog.close(); return; }
+    if (pmode === "plan" || running || runSubmit.disabled) return;
     const id = runChoice.value;
     const item = runOptions.find((option) => option.id === id);
     const command = item?.command || runText.value.trim();
     if (!command) { runText.focus(); return; }
-    const submit = runDialog.querySelector('[type="submit"]');
-    submit.disabled = true;
+    runSubmit.disabled = true;
     try {
       await api("/agent/project-commands", {...target, id, command, background: runBackground.checked});
       runDialog.close();
       if (sameRunTarget(target)) { running = true; poll(); }
     } catch (err) { say("warn", "Could not request approval", err.message); }
-    finally { submit.disabled = false; }
+    finally { runSubmit.disabled = pmode === "plan"; }
   });
 
   // ------------------------------------------------------------------ the project picker

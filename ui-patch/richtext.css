@@ -385,6 +385,13 @@
 .rt-code-run__cwd, .rt-code-run pre { font-family: var(--st-font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
 .rt-code-run pre { margin: 4px 0; padding: 8px; border-radius: 6px; background: var(--st-surface-2); }
 .rt-code-run [data-run-preview] span { color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.rt-code-run [data-run-requirements] { border: 1px solid var(--st-line); border-radius: var(--rt-control-radius); padding: var(--rt-space-2); }
+.rt-code-run [data-run-requirements] summary { cursor: pointer; font-weight: 600; padding-block: var(--rt-space-1); }
+.rt-code-run [data-run-tools] { list-style: none; margin: 0; padding: 0; max-block-size: min(32vh, 250px); overflow: auto; }
+.rt-code-run [data-run-tools] li { padding-top: var(--rt-space-2); margin-top: var(--rt-space-2); border-top: 1px solid var(--st-line-soft); overflow-wrap: anywhere; }
+.rt-code-run [data-run-tools] :is(span, small) { color: var(--st-ink-muted); font-size: var(--st-fs-xs); }
+.rt-code-run [data-run-tools] small { display: block; margin-top: var(--rt-space-1); }
+
 
 /* diffs in the approval bar */
 .rt-approve__path { font: 600 var(--st-fs-xs) var(--st-font-mono); margin-top: 6px; }

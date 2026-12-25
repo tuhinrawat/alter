@@ -817,7 +817,7 @@ def project_command_api(method, one, body):
         return 409, {"error": "The Code session and selected folder no longer match. Reopen the project."}
 
     if method == "GET":
-        return 200, {"cwd": root, "commands": project_commands.discover(root)}
+        return 200, {"cwd": root, **project_commands.discovery(root)}
 
     key = body.get("id")
     commit = None

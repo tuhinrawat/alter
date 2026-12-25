@@ -53,6 +53,73 @@ class ProjectCommands(unittest.TestCase):
         (self.project / "package.json").write_text('{"scripts":["test"]}', encoding="utf-8")
         self.assertEqual(self.request()[1]["commands"], [])
 
+    def test_tool_discovery_groups_commands_without_running_tools(self):
+        (self.project / "compose.yaml").write_text("services: {api: {image: nginx}, 'x; bad': {image: nginx}}\n", encoding="utf-8")
+        (self.project / "compose.override.yaml").write_text("services:\n  worker: {image: nginx}\n", encoding="utf-8")
+        (self.project / "mise.toml").write_text(
+            '[tools]\nnode = "22"\n[env]\nTOKEN = "kept-local"\n[tasks]\ncheck = "echo mise-ok"\n'
+            '[tasks.hidden]\nhide = true\nrun = "echo hidden"\n', encoding="utf-8")
+        (self.project / ".mise.local.toml").write_text('[tools]\nnode = "24"\n', encoding="utf-8")
+        (self.project / "Taskfile.yml").write_text(
+            'version: "3"\ntasks:\n  on: {cmds: [echo task-ok]}\n  hidden: {internal: true}\n', encoding="utf-8")
+        with patch.object(commands.shutil, "which", side_effect=lambda name: name if name != "mise" else None), \
+                patch.object(self.agent.threading, "Thread") as thread:
+            status, result = self.request()
+        thread.assert_not_called()
+        self.assertEqual(status, 200)
+        deps = {row["label"]: row for row in result["requirements"]}
+        self.assertEqual(list(deps), ["Docker Compose", "mise", "Taskfile"])
+        self.assertEqual(deps["Docker Compose"]["files"], ["compose.yaml", "compose.override.yaml"])
+        self.assertEqual(deps["mise"]["details"], ["node · 24"])
+        self.assertFalse(deps["mise"]["on_path"])
+        self.assertNotIn("kept-local", json.dumps(result))
+        by_command = {row["command"]: row for row in result["commands"]}
+        yaml_ready = commands.yaml is not None
+        self.assertEqual("task on" in by_command, yaml_ready)
+        self.assertEqual("docker compose -f compose.yaml -f compose.override.yaml logs --tail 100 worker" in by_command, yaml_ready)
+        self.assertEqual(by_command["mise run check"]["source"], "mise.toml")
+        self.assertEqual(by_command["docker compose -f compose.yaml -f compose.override.yaml up -d"]["background"], False)
+        self.assertIn("task --list-all", by_command)
+        self.assertNotIn("task hidden", by_command)
+        self.assertNotIn("mise run hidden", by_command)
+        self.assertFalse(any("x; bad" in command for command in by_command))
+
+    def test_missing_yaml_and_malformed_configuration_keep_basic_commands(self):
+        (self.project / "compose.yml").write_text("services: [", encoding="utf-8")
+        (self.project / "Taskfile.yaml").write_text("tasks: [", encoding="utf-8")
+        (self.project / "mise.toml").write_text("[invalid", encoding="utf-8")
+        for parser in (commands.yaml, None):
+            with patch.object(commands, "yaml", parser):
+                status, result = self.request()
+            self.assertEqual(status, 200)
+            self.assertTrue(all(row["issues"] for row in result["requirements"]))
+            self.assertIn("mise tasks ls", [row["command"] for row in result["commands"]])
+            self.assertIn("task --list-all", [row["command"] for row in result["commands"]])
+            self.assertIn("docker compose -f compose.yml config --quiet", [row["command"] for row in result["commands"]])
+
+    def test_changed_mise_recipe_is_stale_and_current_recipe_still_requires_approval(self):
+        path = self.project / "mise.toml"
+        path.write_text('[tasks]\ncheck = "echo before"\n', encoding="utf-8")
+        read_recipe = lambda: next(row for row in self.request()[1]["commands"] if row["command"] == "mise run check")
+        old = read_recipe()
+        path.write_text('[tasks]\ncheck = "echo after"\n', encoding="utf-8")
+        current = read_recipe()
+        self.assertNotEqual(old["id"], current["id"])
+        host = SimpleNamespace(run_tool_with_outcome=Mock(return_value=("after", False, {"exit_code": 0})), log=Mock())
+        with patch.object(self.agent, "H", host), patch.object(self.agent, "terminal", return_value=object()), \
+                patch.object(self.agent.threading, "Thread") as thread:
+            self.assertEqual(self.request("POST", id=old["id"], command=old["command"])[0], 409)
+            self.assertEqual(self.request("POST", id=current["id"], command="mise run other")[0], 409)
+            thread.assert_not_called()
+            self.assertEqual(self.request("POST", id=current["id"], command=current["command"], background=True)[0], 200)
+            worker = thread.call_args.kwargs
+            worker["target"](*worker["args"])
+        args, _, _, approval = host.run_tool_with_outcome.call_args.args
+        self.assertEqual(args["command"], "mise run check")
+        self.assertFalse(args["background"])
+        self.assertTrue(approval["require_approval"])
+        self.assertEqual(host.run_tool_with_outcome.call_args.kwargs["cwd"], str(self.project))
+
     def test_stale_folder_stale_preset_and_plan_mode_cannot_start(self):
         with patch.object(self.agent.threading, "Thread") as thread:
             self.assertEqual(self.request(root=self.other)[0], 409)

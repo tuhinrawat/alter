@@ -95,6 +95,26 @@ if ($sourceHead -ne $installedHead) {
     throw "The Alter and Strata checkouts are on different commits ($sourceHead and $installedHead). Resolve this before restarting."
 }
 
+$pylib = Join-Path $STRATA 'shell-tool\pylib'
+if (-not (Test-Path (Join-Path $pylib 'yaml\__init__.py'))) {
+    Write-Host '== installing the project configuration reader ==' -ForegroundColor Cyan
+    try {
+        . (Join-Path $STRATA 'switcher\alter-python.ps1')
+        $hostPython = Get-AlterPython
+        if (-not $hostPython) { throw 'Alter host Python was not found.' }
+        $hostVersion = & $hostPython -I -c "import sys; print('%d.%d' % sys.version_info[:2])"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the host Python version.' }
+        $pipPython = if ($config -and $config.python) { [Environment]::ExpandEnvironmentVariables($config.python) } else { 'python' }
+        $yamlLine = Select-String -LiteralPath (Join-Path $STRATA 'requirements-host.txt') -Pattern '^PyYAML' | Select-Object -First 1
+        $yamlRequirement = ($yamlLine.Line -split '#', 2)[0].Trim()
+        & $pipPython -m pip install --disable-pip-version-check --no-deps --target $pylib --python-version $hostVersion `
+            --platform win_amd64 --only-binary=:all: $yamlRequirement
+        if ($LASTEXITCODE -ne 0) { throw 'pip could not install PyYAML.' }
+    } catch {
+        Write-Warning "Run & Test can still list basic Compose commands and mise tasks. YAML details are unavailable: $_"
+    }
+}
+
 Write-Host '== page add-ons ==' -ForegroundColor Cyan
 & python -I "$STRATA\ui-patch\apply_ui_patch.py"
 if ($LASTEXITCODE -ne 0) { throw 'The Strata page patch failed.' }
