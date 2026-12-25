@@ -1191,13 +1191,13 @@ button.rt-sbrow:hover { background: var(--st-surface-2); }
   --st-font: var(--rt-sans);
   --st-font-mono: var(--rt-mono);
 }
-.st-msg--assistant .st-bubble { font-family: var(--rt-answer); font-size: 16.5px; line-height: 1.62; font-optical-sizing: auto; }
-.st-msg--assistant .st-bubble h1, .st-msg--assistant .st-bubble h2, .st-msg--assistant .st-bubble h3,
-.st-msg--assistant .st-bubble h4 { font-family: var(--rt-answer); font-weight: 600; letter-spacing: -0.01em; }
-.st-msg--assistant .st-bubble table, .st-msg--assistant .st-bubble .rt-stats, .st-msg--assistant .st-bubble .rt-c,
-.st-msg--assistant .st-bubble .rt-fc, .st-msg--assistant .st-bubble button { font-family: var(--rt-sans); }
+:is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) { font-family: var(--rt-answer); font-size: 16.5px; line-height: 1.62; font-optical-sizing: auto; }
+:is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) h1, :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) h2, :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) h3,
+:is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) h4 { font-family: var(--rt-answer); font-weight: 600; letter-spacing: -0.01em; }
+:is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) table, :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) .rt-stats, :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) .rt-c,
+:is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) .rt-fc, :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) button { font-family: var(--rt-sans); }
 pre, code, kbd, samp, .hljs, .rt-files__code { font-family: var(--rt-mono) !important; font-variant-ligatures: var(--rt-liga, none); }
-@media (max-width: 720px) { .st-msg--assistant .st-bubble { font-size: clamp(14px, 3.8vw, 15.5px); line-height: 1.5; } }
+@media (max-width: 720px) { :is(.st-msg--assistant .st-bubble, .rt-c--ai .rt-c__md) { font-size: clamp(14px, 3.8vw, 15.5px); line-height: 1.5; } }
 .rt-look { display: flex; flex-direction: column; gap: 6px; }
 .rt-look__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .rt-look__card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 10px; border: 1px solid var(--st-line-soft);

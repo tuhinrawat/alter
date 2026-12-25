@@ -203,7 +203,8 @@
             chatActivity(bubble, m, streaming);
             const reply = {text: m.text, streaming};
             enhance(el, bubble, reply);
-            chatSources(el, bubble, m, streaming);
+            if (streaming || m.error || m.stopped) clearSources(el);
+            else renderSources(el, bubble, citedWebUrls((m.tools || []).filter((tool) => tool.ok)));
             deliverablesAtEnd(el, {
               files: streaming ? [] : m.rtFiles,
               chapter: !streaming && !m.error && !m.stopped ? {bubble, text: m.text} : null
@@ -453,22 +454,22 @@
       return url.username || url.password ? null : url;
     } catch { return null; }
   }
-  function chatSources(el, bubble, message, streaming) {
-    let card = el.querySelector(":scope > .rt-chat-sources");
-    if (streaming || message.error || message.stopped || !bubble.querySelector("a[href]")) {
-      card?.remove();
-      return;
-    }
-
-    const lookedUp = new Set();
-    for (const tool of message.tools || []) {
-      if (!tool.ok || !/(?:^|__)web_(?:search|fetch)_exa$/.test(tool.tool || tool.name || "")) continue;
+  function citedWebUrls(tools) {
+    const urls = new Set();
+    for (const tool of tools) {
+      if (!/(?:^|__)web_(?:search|fetch)_exa$/.test(tool.tool || tool.name || "")) continue;
       for (const match of String(tool.result || "").matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
         const url = sourceUrl(match[0]);
-        if (url) lookedUp.add(url.href);
+        if (url) urls.add(url.href);
       }
     }
-
+    return urls;
+  }
+  function clearSources(el) {
+    el.querySelector(":scope > .rt-chat-sources")?.remove();
+  }
+  function renderSources(el, bubble, lookedUp) {
+    let card = el.querySelector(":scope > .rt-chat-sources");
     const sources = new Map();
     let inSources = false;
     for (const block of bubble.children) {
@@ -670,6 +671,6 @@
   new MutationObserver(() => { if (document.querySelector(".st-code[data-rt-diagram]")) rediagramAll(); })
     .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  W.StrataRichLive = {morph, activity, enhance, deliverablesAtEnd, richHtml, mermaidSvg, NOTE, restoreDraft, requestFailed: chatRequestFailed};
+  W.StrataRichLive = {morph, activity, enhance, deliverablesAtEnd, richHtml, mermaidSvg, citedWebUrls, renderSources, clearSources, NOTE, restoreDraft, requestFailed: chatRequestFailed};
   redrawAll();
 })(window);

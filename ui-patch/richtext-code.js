@@ -129,6 +129,7 @@
   const nodes = new Map();
   const responseParts = new WeakMap();
   const verificationEntries = new WeakMap();
+  const webSources = new WeakMap();
   const scroller = view.closest(".chat-scroll");
   let projectRequest = 0;
 
@@ -411,6 +412,11 @@
     } else if (e.kind === "tool" && e.name === "delegate") {
       el.hidden = true;                                  // the helper's own card shows this step
     } else if (e.kind === "tool") {
+      if (e.status === "done" && /(?:^|__)web_(?:search|fetch)_exa$/.test(e.name)) {
+        webSources.set(el, W.StrataRichLive?.citedWebUrls([e]) || new Set());
+      } else {
+        webSources.delete(el);
+      }
       const [icon, label] = TOOL[e.name] || ["🔧", e.name];
       const exit = e.project_command && Number.isInteger(e.outcome?.exit_code) ? `Exit ${e.outcome.exit_code}` : "";
       const st = e.outcome_unknown ? "Outcome unknown" : e.status === "stopped" ? "Stopped" : exit || ({running: "…", done: "✓", error: "✗"}[e.status] || "");
@@ -615,18 +621,25 @@
   function updateReplyActions() {
     const candidates = [];
     const verifications = new Map();
+    const sourcesByReply = new Map();
+    let requestSources = new Set();
     let last = null;
     for (const row of log.children) {
       const response = responseParts.get(row);
       if (row.matches(".rt-c--user:not(.rt-c--queued), .rt-c--project-command")) {
         if (last) candidates.push(last);
+        requestSources = new Set();
         last = null;
       } else if (response) {
-        if (response.text?.trim() && !response.streaming) last = row;
+        if (response.text?.trim() && !response.streaming) {
+          last = row;
+          sourcesByReply.set(row, requestSources);
+        }
         else if (response.streaming) last = null;
       } else if (last && verificationEntries.has(row)) {
         verifications.set(last, verificationEntries.get(row));
       } else if (row.matches(".rt-c--tool, .rt-c--agent, .rt-c--error, .rt-c--interruption, .rt-c--stopped")) {
+        for (const url of webSources.get(row) || []) requestSources.add(url);
         last = null;
       }
     }
@@ -652,6 +665,8 @@
           row.insertBefore(evidence, row.querySelector(":scope > .rt-created"));
         }
       }
+      if (eligible.has(row)) W.StrataRichLive?.renderSources(row, response.bubble, sourcesByReply.get(row));
+      else W.StrataRichLive?.clearSources(row);
       W.StrataRichLive?.deliverablesAtEnd?.(row, {
         files: response.streaming ? [] : response.files,
         chapter: eligible.has(row) ? response : null,
