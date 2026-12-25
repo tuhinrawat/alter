@@ -1,8 +1,7 @@
 // richtext-themes.js - the Themes panel (local add-on): pick a look for the whole page, the way VS Code has themes.
 // Each theme overrides Strata's own colour and shape tokens (richtext.css, "Themes" section) by setting
-// <html data-look="...">. The header's sun/moon button still flips light/dark underneath: every theme is
-// available in both modes for the original themes. Dark presets apply in dark mode and remain selected
-// when switching temporarily to light mode. The selection is stored on this device.
+// <html data-look="...">. Single-mode presets are active in their matching mode. The header can
+// switch to the other mode without replacing the saved preset.
 "use strict";
 (function (W) {
   const KEY = "strata.look.theme";
@@ -25,7 +24,16 @@
     ["gruvbox-dark", "Gruvbox Dark", "Warm charcoal, cream text and amber accents", "#fabd2f", "#282828", "#ebdbb2"],
     ["high-contrast-dark", "High Contrast Dark", "Near-black, white text and stronger outlines", "#8ed6ff", "#080a0d", "#ffffff"],
   ];
-  const isDarkPreset = (id) => DARK_THEMES.some(([key]) => key === id);
+  const LIGHT_THEMES = [
+    ["ayu-light", "Ayu Light", "Cool white, slate ink and orange accents", "#a6460b", "#f8f9fa", "#252c33"],
+    ["flexoki-light", "Flexoki Light", "Warm paper and ink with muted teal accents", "#016960", "#fffcf0", "#100f0f"],
+    ["high-contrast-light", "High Contrast Light", "White, near-black ink and strong outlines", "#003c92", "#ffffff", "#101820"],
+  ];
+  const presetMode = (id) => {
+    if (DARK_THEMES.some(([key]) => key === id)) return "dark";
+    if (LIGHT_THEMES.some(([key]) => key === id)) return "light";
+    return "";
+  };
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const get = () => { try { return localStorage.getItem(KEY) || "default"; } catch (e) { return "default"; } };
   const put = (id) => { try { localStorage.setItem(KEY, id); } catch (e) { /* storage blocked */ } };
@@ -33,7 +41,8 @@
   function apply(id) {
     const root = document.documentElement;
     if (id && id !== "default") root.dataset.look = id; else delete root.dataset.look;   // "default" = Strata's own tokens
-    root.toggleAttribute("data-look-dark", isDarkPreset(id));
+    const mode = presetMode(id);
+    if (mode) root.dataset.lookMode = mode; else delete root.dataset.lookMode;
     // charts and diagrams redraw themselves when data-theme changes; nudge them when the look changes too
     W.dispatchEvent(new Event("strata:look"));
   }
@@ -46,7 +55,8 @@
       const id = b.dataset.themeId;
       put(id);
       apply(id);
-      if (isDarkPreset(id) && document.documentElement.dataset.theme !== "dark") document.getElementById("theme-btn")?.click();
+      const mode = presetMode(id);
+      if (mode && document.documentElement.dataset.theme !== mode) document.getElementById("theme-btn")?.click();
       draw();
       el.querySelector(`[data-theme-id="${CSS.escape(id)}"]`)?.focus({preventScroll: true});
     });
@@ -64,10 +74,10 @@
           </span>
           <b>${E(name)}</b><small>${E(description)}</small></button>`;
       }).join("") + "</div>";
-    el.innerHTML = `<div class="rt-themes">${group("Dark presets", DARK_THEMES)}
-      <p class="rt-f__note">Dark presets apply in dark mode. Switch to light mode for Strata’s light colors, then switch back to restore your preset.</p>
+    el.innerHTML = `<div class="rt-themes">${group("Light presets", LIGHT_THEMES)}
+      ${group("Dark presets", DARK_THEMES)}
       ${group("Light and dark themes", THEMES)}
-      <p class="rt-f__note">Your choice is saved on this device.</p></div>`;
+      <p class="rt-f__note">Your choice is saved on this device. Single-mode presets use Strata’s colors in the other mode and return when you switch back.</p></div>`;
   }
-  W.StrataThemes = {apply, get, themes: [...THEMES, ...DARK_THEMES]};
+  W.StrataThemes = {apply, get, themes: [...THEMES, ...DARK_THEMES, ...LIGHT_THEMES]};
 })(window);

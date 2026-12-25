@@ -1775,7 +1775,35 @@ html[data-theme="dark"][data-look="high-contrast-dark"] {
   --st-code-bg: #05070a; --st-code-ink: #ffffff; --rt-dock-bg: #0a0f15;
 }
 
-html[data-theme="dark"][data-look-dark] {
+/* Light palettes adapted for Alter's controls and secondary text.
+   Ayu: https://github.com/ayu-theme/ayu-colors
+   Flexoki: https://stephango.com/flexoki
+   High Contrast Light: original palette with strong borders and focus rings. */
+html[data-theme="light"][data-look="ayu-light"] {
+  --st-bg: #f8f9fa; --st-surface: #ffffff; --st-surface-2: #edf1f5; --st-line: #9ca8b3; --st-line-soft: #d4dbe2;
+  --st-ink: #252c33; --st-ink-soft: #354450; --st-ink-muted: #52616e;
+  --st-accent: #a6460b; --st-accent-hover: #8f3705; --st-accent-ink: #ffffff;
+  --st-info: #135d91; --st-warn: #784600; --st-danger: #a72e3c;
+  --st-code-bg: #f0f3f6; --st-code-ink: #252c33; --rt-dock-bg: #eef2f6;
+}
+
+html[data-theme="light"][data-look="flexoki-light"] {
+  --st-bg: #fffcf0; --st-surface: #fffdf6; --st-surface-2: #f2f0e5; --st-line: #a09c8e; --st-line-soft: #d0cbbc;
+  --st-ink: #100f0f; --st-ink-soft: #343331; --st-ink-muted: #575653;
+  --st-accent: #016960; --st-accent-hover: #005c55; --st-accent-ink: #ffffff;
+  --st-info: #205ea6; --st-warn: #805211; --st-danger: #a52828;
+  --st-code-bg: #f2f0e5; --st-code-ink: #100f0f; --rt-dock-bg: #f5f1e3;
+}
+
+html[data-theme="light"][data-look="high-contrast-light"] {
+  --st-bg: #ffffff; --st-surface: #ffffff; --st-surface-2: #e9eff5; --st-line: #4b5c6c; --st-line-soft: #6b7b89;
+  --st-ink: #101820; --st-ink-soft: #172431; --st-ink-muted: #32445a;
+  --st-accent: #003c92; --st-accent-hover: #002d70; --st-accent-ink: #ffffff;
+  --st-info: #004782; --st-warn: #694000; --st-danger: #960019;
+  --st-code-bg: #f3f6fa; --st-code-ink: #101820; --rt-dock-bg: #f4f7fa;
+}
+
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) {
   --st-icon: var(--st-ink-soft);
   --st-focus: var(--st-accent);
   --st-accent-text: var(--st-accent-hover);
@@ -1783,43 +1811,72 @@ html[data-theme="dark"][data-look-dark] {
   --st-info-text: var(--st-info);
   --st-warn-text: var(--st-warn);
   --st-danger-text: var(--st-danger);
-  --rt-up: #a7d588; --rt-down: var(--st-danger);
+  --rt-down: var(--st-danger);
   --st-info-tint: color-mix(in srgb, var(--st-info) 12%, var(--st-surface));
   --st-warn-tint: color-mix(in srgb, var(--st-warn) 12%, var(--st-surface));
   --st-danger-tint: color-mix(in srgb, var(--st-danger) 12%, var(--st-surface));
 }
 
-html[data-theme="dark"][data-look-dark] #sidebar.rt-dock {
+html[data-theme="dark"][data-look-mode="dark"] { --rt-up: #a7d588; }
+html[data-theme="light"][data-look-mode="light"] { --rt-up: #20642f; }
+
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) #sidebar.rt-dock {
   --st-bg: var(--rt-dock-bg); --st-surface: inherit; --st-surface-2: inherit; --st-line: inherit; --st-line-soft: inherit;
   --st-ink: inherit; --st-ink-soft: inherit; --st-ink-muted: inherit;
   --st-accent: inherit; --st-accent-ink: inherit; --st-accent-text: inherit; --st-accent-tint: inherit;
   scrollbar-color: var(--st-line) transparent;
 }
-html[data-theme="dark"][data-look-dark] .rt-dock__new { background: var(--st-accent); color: var(--st-accent-ink); }
-html[data-theme="dark"][data-look-dark] .rt-dock__new:hover { background: var(--st-accent-hover); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) .rt-dock__new { background: var(--st-accent); color: var(--st-accent-ink); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) .rt-dock__new:hover { background: var(--st-accent-hover); }
 
-html[data-theme="dark"][data-look-dark] :is(.rt-code__bar, .rt-code__menu, .rt-term__head, .rt-term__runbar) {
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__bar, .rt-code__menu, .rt-term__head, .rt-term__runbar) {
   background: var(--st-surface); border-color: var(--st-line); box-shadow: var(--st-sh-card);
 }
-html[data-theme="dark"][data-look-dark] .rt-code__proj { background: var(--st-accent-tint); color: var(--st-accent-text); border-color: var(--st-line); }
-html[data-theme="dark"][data-look-dark] :is(.rt-code__proj:hover, .rt-code__bar .rt-code__btn:hover) { border-color: var(--st-accent); }
-html[data-theme="dark"][data-look-dark] :is(.rt-code__bar .rt-code__btn, .rt-code__bar .rt-code__modesel, .rt-code__menuitem) {
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) .rt-code__proj { background: var(--st-accent-tint); color: var(--st-accent-text); border-color: var(--st-line); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__proj:hover, .rt-code__bar .rt-code__btn:hover) { border-color: var(--st-accent); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__bar .rt-code__btn, .rt-code__bar .rt-code__modesel, .rt-code__menuitem) {
   background: var(--st-surface-2); border-color: var(--st-line); color: var(--st-ink);
 }
-html[data-theme="dark"][data-look-dark] :is(.rt-code__bar, .rt-code__menu) .rt-code__stop {
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__bar, .rt-code__menu) .rt-code__stop {
   background: var(--st-danger-tint); border-color: var(--st-danger); color: var(--st-danger-text);
 }
-html[data-theme="dark"][data-look-dark] :is(.rt-code__meta, .rt-term__empty, .rt-term__note),
-html[data-theme="dark"][data-look-dark] .rt-term__input::placeholder { color: var(--st-ink-muted); }
-html[data-theme="dark"][data-look-dark] :is(.rt-code__branch, .rt-term__prompt) { color: var(--st-accent-text); }
-html[data-theme="dark"][data-look-dark] :is(.rt-term, .rt-approve__diff, .rt-git__diff, .rt-files__code) {
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__meta, .rt-term__empty, .rt-term__note),
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) .rt-term__input::placeholder { color: var(--st-ink-muted); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-code__branch, .rt-term__prompt) { color: var(--st-accent-text); }
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-term, .rt-approve__diff, .rt-git__diff, .rt-files__code) {
   background: var(--st-code-bg); color: var(--st-code-ink);
 }
-html[data-theme="dark"][data-look-dark] :is(.rt-term__out, .rt-term__input, .rt-term__title) { color: var(--st-code-ink); }
-html[data-theme="dark"][data-look="high-contrast-dark"] :is(button, summary, a, input, textarea, select):focus-visible {
+html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-look-mode="light"]) :is(.rt-term__out, .rt-term__input, .rt-term__title) { color: var(--st-code-ink); }
+/* Keep syntax and diff text readable on light code and terminal surfaces. */
+html[data-theme="light"][data-look-mode="light"] :is(.st-code pre, .rt-approve__cmd) {
+  background: var(--st-code-bg); color: var(--st-code-ink);
+}
+html[data-theme="light"][data-look-mode="light"] .st-code :is(.hljs, .hljs-subst) { color: var(--st-code-ink); }
+html[data-theme="light"][data-look-mode="light"] .st-code :is(.st-code__head, .rt-ln, .rt-viewbtn, .rt-fold) {
+  color: var(--st-ink-muted); border-color: var(--st-line);
+}
+html[data-theme="light"][data-look-mode="light"] .st-code :is(.rt-viewbtn, .rt-fold):hover { background: var(--st-surface); color: var(--st-ink); }
+html[data-theme="light"][data-look-mode="light"] :is(.rt-diff--at, .rt-git__code--M) { color: var(--st-info-text); }
+html[data-theme="light"][data-look-mode="light"] :is(.rt-diff--h, .rt-term__head) { color: var(--st-ink-muted); }
+
+html[data-theme="light"][data-look-mode="light"] :is(.st-code, .rt-approve__cmd, .rt-term__cmdline) :is(.hljs-comment, .hljs-quote, .hljs-meta, .hljs-link) { color: var(--st-ink-muted); }
+html[data-theme="light"][data-look-mode="light"] :is(.st-code, .rt-approve__cmd, .rt-term__cmdline) :is(.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-meta .hljs-keyword) { color: var(--st-danger-text); }
+html[data-theme="light"][data-look-mode="light"] :is(.st-code, .rt-approve__cmd, .rt-term__cmdline) :is(.hljs-string, .hljs-regexp, .hljs-char, .hljs-name, .hljs-tag) { color: var(--rt-up); }
+html[data-theme="light"][data-look-mode="light"] .st-code :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-class, .hljs-selector-id) { color: var(--st-info-text); }
+html[data-theme="light"][data-look-mode="light"] :is(.st-code, .rt-approve__cmd, .rt-term__cmdline) :is(.hljs-title, .hljs-section, .hljs-type, .hljs-built_in, .hljs-variable, .hljs-template-variable, .hljs-params) { color: var(--st-accent-text); }
+html[data-theme="light"][data-look-mode="light"] :is(.st-code .hljs-addition, .rt-diff--add) { color: var(--rt-up); }
+html[data-theme="light"][data-look-mode="light"] :is(.st-code .hljs-deletion, .rt-diff--del) { color: var(--st-danger-text); }
+html[data-theme="light"][data-look-mode="light"] :is(.rt-term__btn, .rt-term__chip, .rt-term__older > summary) { color: var(--st-ink-muted); }
+html[data-theme="light"][data-look-mode="light"] .rt-term__chip--ok { color: var(--rt-up); }
+html[data-theme="light"][data-look-mode="light"] .rt-term__chip--bad { color: var(--st-danger-text); }
+html[data-theme="light"][data-look-mode="light"] .rt-term__chip--waiting { color: var(--st-warn-text); }
+html[data-theme="light"][data-look-mode="light"] .rt-term__chip--running { color: var(--st-info-text); }
+html[data-theme="light"][data-look-mode="light"] .rt-term__btn:hover { background: var(--st-surface-2); color: var(--st-ink); }
+
+html:is([data-theme="dark"][data-look="high-contrast-dark"], [data-theme="light"][data-look="high-contrast-light"]) :is(button, summary, a, input, textarea, select):focus-visible {
   outline: 2px solid var(--st-focus); outline-offset: 2px;
 }
-html[data-theme="dark"][data-look="high-contrast-dark"] :is(.rt-dock, .rt-sb__head) :is(button, summary, input):focus-visible {
+html:is([data-theme="dark"][data-look="high-contrast-dark"], [data-theme="light"][data-look="high-contrast-light"]) :is(.rt-dock, .rt-sb__head) :is(button, summary, input):focus-visible {
   outline-offset: -2px;
 }
 
