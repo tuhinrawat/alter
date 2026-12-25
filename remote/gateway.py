@@ -13,6 +13,7 @@ Responses are streamed as they arrive (chat tokens, long tool calls). Standard l
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -39,6 +40,8 @@ APP = os.path.join(HERE, "app")              # home-screen app files: manifest, 
 APP_TYPES = {".webmanifest": "application/manifest+json", ".png": "image/png", ".js": "text/javascript; charset=utf-8",
              ".woff2": "font/woff2",
              ".html": "text/html; charset=utf-8"}
+TAILNET_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net(?::443)?", re.I)
+TEST_HOST = re.compile(r"(?:localhost|127\.0\.0\.1):[0-9]{1,5}", re.I)
 ID_HEADERS = ("Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info")
 _allowed = {"mtime": None, "logins": set()}
 
@@ -60,6 +63,19 @@ def allowed_logins():
     except (OSError, ValueError):
         _allowed["logins"] = set()
     return _allowed["logins"]
+
+
+def preview_policy(policy, host):
+    """Allow only the authenticated saved-preview route on the same gateway."""
+    if policy.strip() != "frame-src 'none'":
+        return policy
+    if TAILNET_HOST.fullmatch(host):
+        origin = f"https://{host}"
+    elif TEST and TEST_HOST.fullmatch(host):
+        origin = f"http://{host}"
+    else:
+        return policy
+    return f"frame-src {origin}/th/pages/content/"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -128,6 +144,9 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             if rewrite and kl == "content-length":
                 continue
+            if (which == "strata" and urlsplit(path).path == "/" and r.status == 200
+                    and kl == "content-security-policy"):
+                v = preview_policy(v, self.headers.get("Host", ""))
             self.send_header(k, v)
         if rewrite:
             data = r.read().replace(b'"/api/', b'"/switcher/api/').replace(b"'/api/", b"'/switcher/api/")

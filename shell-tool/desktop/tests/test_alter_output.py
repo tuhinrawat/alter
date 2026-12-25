@@ -5,8 +5,9 @@ import sys
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(ROOT / entry) for entry in ("", "shell-tool", "switcher", "ui-patch")]
+sys.path[:0] = [str(ROOT / entry) for entry in ("", "shell-tool", "switcher", "ui-patch", "remote")]
 import artifacts
+import gateway
 import pages
 import workspace
 import apply_ui_patch as ui
@@ -39,6 +40,16 @@ class Output(unittest.TestCase):
             self.assertEqual(ui.apply(web), "updated files")
             ui.undo(web)
             self.assertEqual(index.read_text(encoding="utf-8"), stock)
+
+    def test_remote_workspace_allows_only_saved_preview_frames(self):
+        stock = "frame-src 'none'"
+        with patch.object(gateway, "TEST", False):
+            self.assertEqual(gateway.preview_policy(stock, "pc.tailnet.ts.net"),
+                             "frame-src https://pc.tailnet.ts.net/th/pages/content/")
+            self.assertEqual(gateway.preview_policy(stock, "pc.tailnet.ts.net; img-src *"), stock)
+            self.assertEqual(gateway.preview_policy(stock, "127.0.0.1:8095"), stock)
+            other = "frame-src 'none'; object-src 'none'"
+            self.assertEqual(gateway.preview_policy(other, "pc.tailnet.ts.net"), other)
 
     def test_remote_preview_is_sandboxed_and_keeps_relative_assets(self):
         with patch.object(pages, "shown", []):
