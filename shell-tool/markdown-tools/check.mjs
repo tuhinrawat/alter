@@ -10,7 +10,7 @@ const findings = lint({
     default: false,
     MD009: true,
     MD031: {list_items: false},
-    MD047: true,
+    MD047: !process.argv.includes("--reply"),
     MD051: true,
     MD052: true,
     MD056: true,

@@ -56,6 +56,7 @@ import metrics                      # noqa: E402  what each request went through
 import prices                       # noqa: E402  daily prices and what they show (price_data)
 import artifacts                    # noqa: E402  approved output links
 import chapters                     # noqa: E402  chapter preview and file export
+import chat_markdown                # noqa: E402  lint replies and preview approved file fixes
 import reports                      # noqa: E402  Excel and Word files (make_report)
 import learned                      # noqa: E402  lessons from its own work
 import digest                       # noqa: E402  studies very long texts
@@ -778,6 +779,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return self._reply(400, {"error": "bad json"})
+        if u.path == "/chat-markdown":
+            return self._notify("POST", u, body, mod=chat_markdown)
         if u.path == "/artifacts/preview":
             if not self._page():
                 return self._reply(403, {"error": "not allowed"})

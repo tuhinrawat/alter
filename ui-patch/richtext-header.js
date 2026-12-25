@@ -9,6 +9,52 @@
   if (!header) return;
   const E = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 
+  // Keep the Monitor's current readings in the header without a second poll.
+  const hardwarePanel = document.createElement("section");
+  hardwarePanel.className = "rt-header-hardware";
+  const hardwareLabels = ["GPU load", "VRAM", "GPU temp", "Power", "CPU", "System RAM", "Experts in VRAM"];
+  hardwarePanel.innerHTML = `<button type="button" class="rt-header-hardware__toggle" aria-expanded="false"
+    aria-controls="rt-header-hardware-values">System</button>
+    <dl id="rt-header-hardware-values" aria-label="Live system readings from Strata Monitor">
+      ${hardwareLabels.map((label) => `<div><dt>${label}</dt><dd>—</dd></div>`).join("")}
+    </dl>`;
+  const hardwareToggle = hardwarePanel.querySelector("button"), hardwareValues = [...hardwarePanel.querySelectorAll("dd")];
+  const showHardware = (open) => hardwareToggle.setAttribute("aria-expanded", String(open));
+  hardwareToggle.addEventListener("click", () => showHardware(hardwareToggle.getAttribute("aria-expanded") !== "true"));
+  document.addEventListener("click", (event) => { if (!hardwarePanel.contains(event.target)) showHardware(false); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && hardwareToggle.getAttribute("aria-expanded") === "true") {
+      showHardware(false);
+      hardwareToggle.focus();
+    }
+  });
+  const number = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const measure = (value, unit) => number(value) ? `${Math.round(value)}${unit}` : "—";
+  const gib = (bytes) => (bytes / 1073741824).toFixed(1);
+  function memory(used, total) {
+    if (!number(used)) return "—";
+    return `${gib(used)}${number(total) && total > 0 ? `/${gib(total)}` : ""} GiB`;
+  }
+  function paintHardware(metrics) {
+    const {hardware: h = {}, engine = {}} = metrics || {};
+    const resident = engine?.nemochonk?.experts?.vram;
+    const experts = number(resident) ? resident : engine?.expert_slots;
+    const values = [
+      measure(h?.gpu_util, "%"), memory(h?.gpu_mem_used, h?.gpu_mem_total), measure(h?.gpu_temp, " °C"),
+      measure(h?.gpu_power, " W"), measure(h?.cpu, "%"), memory(h?.ram_used, h?.ram_total),
+      number(experts) ? Math.round(experts).toLocaleString() : "—",
+    ];
+    hardwareValues.forEach((node, index) => {
+      if (node.textContent !== values[index]) node.textContent = values[index];
+      node.title = values[index] === "—" ? "Not reported by Strata" : `${hardwareLabels[index]} ${values[index]}`;
+    });
+  }
+  async function readMetrics() {
+    const response = await fetch("/metrics", {cache: "no-store", signal: AbortSignal.timeout(2500)});
+    if (!response.ok) throw new Error(String(response.status));
+    return response.json();
+  }
+
   // Let Strata own its capsule when it updates normally. A stuck placeholder can
   // read the same metrics directly, and gives control back on a native update.
   const pillText = header.querySelector("#pill-text");
@@ -84,10 +130,12 @@
     async function readState() {
       let delay = 2000;
       if (!document.hidden) {
+        let sampledHardware = false;
         try {
-          const response = await fetch("/metrics", {cache: "no-store", signal: AbortSignal.timeout(2500)});
-          if (!response.ok) throw new Error(String(response.status));
-          const {live} = await response.json();
+          const metrics = await readMetrics();
+          paintHardware(metrics);
+          sampledHardware = true;
+          const {live} = metrics;
           if (typeof live?.state !== "string" || !live.state) throw new Error("Missing model state");
           misses = 0;
           if (live.state === "idle" && Date.now() - lastHealth >= 8000) {
@@ -113,6 +161,7 @@
         } catch (err) {
           observation = null;
           if (++misses >= 2) {
+            if (!sampledHardware) paintHardware(null);
             if (requestFailed()) showNotice("failed", "Request failed", "See the request’s error in Chat or Code.");
             else {
               let health;
@@ -135,6 +184,15 @@
       setTimeout(readState, delay);
     }
     setTimeout(readState, 1600);
+  } else {
+    async function readHardware() {
+      if (!document.hidden) {
+        try { paintHardware(await readMetrics()); }
+        catch (error) { paintHardware(null); }
+      }
+      setTimeout(readHardware, 2000);
+    }
+    readHardware();
   }
 
   // ------------------------------------------------------------------ brand
@@ -248,6 +306,7 @@
     engine.innerHTML = `<summary aria-label="Engine status and controls"><span class="rt-engine__chevron" aria-hidden="true">▾</span></summary>
       <div class="rt-engine__controls" aria-label="Engine controls"></div>`;
     pill.before(engine);
+    engine.before(hardwarePanel);
     const summary = engine.querySelector("summary");
     const controls = engine.querySelector(".rt-engine__controls");
     summary.insertBefore(pill, summary.lastElementChild);
@@ -271,6 +330,7 @@
       summary.focus();
     });
   }
+  if (!hardwarePanel.isConnected) header.append(hardwarePanel);
 
   // ------------------------------------------------------------------ chat list: resizable, collapsible
   const side = document.getElementById("sidebar");

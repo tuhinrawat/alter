@@ -108,14 +108,15 @@
   const SHELL_NOTE = " You have a persistent PowerShell terminal on the user's Windows PC (run_command; the folder, variables and settings " +
     "carry over between commands; long tasks can run with background: true and be checked with read_output). The user sees each command " +
     "and approves or denies it before it runs, so use it when a command answers the question better than guessing, explain why in " +
-    "its description, prefer read-only commands, and never claim you have no terminal access.";
+    "its description, prefer read-only commands, and never claim you have no terminal access. If a command creates a deliverable, " +
+    "print one output line per file as ALTER_ARTIFACT: followed by its path, so Alter can link it.";
   // Does this chat hold something from the person's accounts or apps? Their tools say so in their first words; anything else they say counts as yes.
   function holdsPrivate() {
     if (typeof messages === "undefined") return true;
     return messages.some((m) => (m.tools || []).some((t) => /(^|__)(use_browser|use_apps|computer_result|find_files|change_files|morning_brief|read_long)$/.test(t.tool || t.name || "") && t.result && !/^(PUBLIC PAGES ONLY|STARTED task|error:)/.test(String(t.result))));
   }
   const PAGE_NOTE = " When the user wants to see something - a mockup, a design, a prototype, a landing page, a report - make it with show_page: it appears live in the panel next to the chat. " +
-    "Do not write the page with a command, open a browser, or paste the code into the chat. If a command creates other deliverables, print one line per file as ALTER_ARTIFACT: followed by its path, so Alter can link it.";
+    "Do not write the page with a command, open a browser, or paste the code into the chat.";
   const CHAT_NOTE = " To read a WhatsApp chat or group (a summary, who said what, what each member is like): use use_browser on WhatsApp Web, open the chat and " +
     "let it collect the conversation, which keeps every message with its sender. Do not read that off WhatsApp Desktop with use_apps: it shows a sender's name only on " +
     "the first message of a run, so the rest would be guessed. When you describe a person, use only messages that carry their name.";
@@ -223,9 +224,11 @@
             enhance(el, bubble, reply);
             if (streaming || m.error || m.stopped) clearSources(el);
             else renderSources(el, bubble, citedWebUrls((m.tools || []).filter((tool) => tool.ok)));
+            attachChatMarkdown(el, !streaming && !m.error && !m.stopped ? m.text : "");
             deliverablesAtEnd(el, {
               files: streaming ? [] : m.rtFiles,
-              chapter: !streaming && !m.error && !m.stopped ? {bubble, text: m.text} : null
+              chapter: !streaming && !m.error && !m.stopped ? {bubble, text: m.text} : null,
+              checkMarkdown: !streaming && !m.error && !m.stopped
             });
           } catch (e) { console.warn("richtext:", e); }
         }
@@ -553,7 +556,109 @@
     return `<div style="font-family: 'Segoe UI', Calibri, sans-serif">${HTML.get.call(c)}</div>`;
   }
 
-  function deliverablesAtEnd(el, {files, chapter}) {
+  async function checkMarkdown(body) {
+    const response = await fetch(W.StrataHostBase + "/chat-markdown", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "The Markdown checker is unavailable.");
+    return data;
+  }
+
+  function markdownReport(check) {
+    const issues = (check.issues || []).map((issue) =>
+      `<details><summary>Line ${E(issue.line)} <code>${E(issue.rule)}</code> ${E(issue.message)}</summary>
+        <pre><code>${E(issue.source || "")}</code></pre></details>`).join("");
+    return `<div class="rt-md__status" data-state="${E(check.status)}">${E(check.detail)}</div>${issues}`;
+  }
+
+  const replyMarkdown = new WeakMap();
+  function attachChatMarkdown(el, text) {
+    const previous = replyMarkdown.get(el);
+    if (previous?.text === text) return;
+    previous?.panel.remove();
+    replyMarkdown.delete(el);
+    if (typeof text !== "string" || !text.trim()) return;
+    const panel = document.createElement("div");
+    panel.className = "rt-md rt-md--reply";
+    panel.innerHTML = '<button type="button" class="rt-created__action">Check formatting</button><div aria-live="polite"></div>';
+    const button = panel.querySelector("button"), output = panel.lastElementChild;
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      output.textContent = "Checking formatting…";
+      try {
+        const {check} = await checkMarkdown({action: "reply", text});
+        output.innerHTML = markdownReport(check);
+      } catch (error) { output.textContent = error.message; }
+      finally { button.disabled = false; }
+    });
+    const deliverables = el.querySelector(":scope > .rt-created");
+    if (deliverables) deliverables.before(panel); else el.append(panel);
+    replyMarkdown.set(el, {text, panel});
+  }
+
+  function bindMarkdownFile(panel) {
+    const id = panel.dataset.markdownFile;
+    const output = panel.querySelector("[data-md-result]");
+    let proposal = "";
+    let lastCheck = null;
+    async function run(action) {
+      if (panel.dataset.pending) return;
+      fileMarkdownObserver?.unobserve(panel);
+      if (action === "cancel") {
+        proposal = "";
+        render({check: lastCheck});
+        return;
+      }
+      panel.dataset.pending = "1";
+      output.textContent = action === "apply" ? "Applying reviewed fix…" : "Checking Markdown…";
+      try {
+        const data = await checkMarkdown({action, id, ...(action === "apply" ? {proposal} : {})});
+        proposal = data.proposal || "";
+        lastCheck = data.check;
+        render(data);
+      } catch (error) {
+        proposal = "";
+        output.innerHTML = `<div class="rt-md__status" data-state="incomplete">${E(error.message)}</div>`
+          + '<button type="button" class="rt-created__action" data-md-action="check">Recheck Markdown</button>';
+      } finally { delete panel.dataset.pending; }
+    }
+    function render(data) {
+      if (proposal && data.diff) {
+        const lines = data.diff.split("\n").map((line) => {
+          const kind = line.startsWith("+++") || line.startsWith("---") ? "h" :
+            line.startsWith("@@") ? "at" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx";
+          return `<span class="rt-diff--${kind}">${E(line) || " "}</span>`;
+        }).join("\n");
+        output.innerHTML = `<div class="rt-md__status">Review Markdown changes</div><pre class="rt-approve__diff">${lines}</pre>
+          <div class="rt-md__buttons"><button type="button" class="st-btn st-btn--primary" data-md-action="apply">Apply Markdown fix</button>
+          <button type="button" class="rt-created__action" data-md-action="cancel">Cancel</button></div>`;
+        return;
+      }
+      output.innerHTML = (data.applied ? '<div class="rt-md__status">Fix applied. Rechecked below.</div>' : "") +
+        markdownReport(data.check) + '<div class="rt-md__buttons">' +
+        (data.check.fixable ? '<button type="button" class="rt-created__action" data-md-action="preview">Fix Markdown</button>' : "") +
+        '<button type="button" class="rt-created__action" data-md-action="check">Recheck Markdown</button></div>';
+    }
+    panel.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-md-action]");
+      if (button) run(button.dataset.mdAction);
+    });
+    if (!fileMarkdownObserver) run("check");
+    else {
+      panel.checkMarkdown = () => run("check");
+      fileMarkdownObserver.observe(panel);
+    }
+  }
+
+  const fileMarkdownObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries, observer) => {
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting || !target.isConnected) observer.unobserve(target);
+      if (isIntersecting && target.isConnected) target.checkMarkdown();
+    }
+  }) : null;
+
+  function deliverablesAtEnd(el, {files, chapter, checkMarkdown: checkFiles = false}) {
     let card = el.querySelector(":scope > .rt-created");
     const seen = new Set();
     const rows = (Array.isArray(files) ? files : []).filter((file) => {
@@ -562,7 +667,11 @@
       return true;
     });
     const hasChapter = !!(chapter?.text?.trim() && W.AlterChapters);
-    if (!rows.length && !hasChapter) { card?.remove(); return; }
+    if (!rows.length && !hasChapter) {
+      for (const panel of card?.querySelectorAll("[data-markdown-file]") || []) fileMarkdownObserver?.unobserve(panel);
+      card?.remove();
+      return;
+    }
     if (!card) {
       card = document.createElement("section");
       card.className = "rt-created";
@@ -575,18 +684,23 @@
     chapterRow.hidden = !hasChapter;
     if (hasChapter) W.AlterChapters.attach(chapterRow, chapter.bubble, chapter.text);
 
-    const list = card.querySelector("ul"), key = JSON.stringify(rows);
+    const list = card.querySelector("ul"), key = JSON.stringify([rows, checkFiles]);
     if (list.dataset.files !== key) {
       list.dataset.files = key;
       list.hidden = !rows.length;
+      for (const panel of list.querySelectorAll("[data-markdown-file]")) fileMarkdownObserver?.unobserve(panel);
       list.innerHTML = rows.map((file) => {
         const name = E(file.name || "Created file");
+        const markdown = checkFiles && /\.m(?:d|arkdown)$/i.test(file.name || "");
         return `<li class="rt-created__row"><span class="rt-created__name" title="${name}">${name}</span>
           <div class="rt-created__actions">
             ${file.preview ? `<button type="button" class="rt-created__action" data-rt-file-preview="${file.id}" aria-label="Preview ${name}">Preview</button>` : ""}
             <a class="rt-created__action" href="${E(W.StrataHostBase)}/artifacts/download?id=${file.id}" data-rt-file="${file.id}" download="${name}" aria-label="Download ${name}">Download</a>
-          </div></li>`;
+          </div>${markdown ? `<div class="rt-md rt-md--file" data-markdown-file="${file.id}">
+            <div data-md-result aria-live="polite"><button type="button" class="rt-created__action" data-md-action="check">Check Markdown</button></div>
+          </div>` : ""}</li>`;
       }).join("");
+      for (const panel of list.querySelectorAll("[data-markdown-file]")) bindMarkdownFile(panel);
     }
   }
 

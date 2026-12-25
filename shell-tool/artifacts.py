@@ -14,7 +14,7 @@ ID = re.compile(r"[0-9a-f]{32}")
 LOCK = threading.Lock()
 FILE_TYPES = {
     ".html", ".htm", ".css", ".js", ".mjs", ".json", ".svg", ".png", ".gif", ".jpg", ".jpeg", ".webp",
-    ".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".tsv", ".py", ".ts", ".tsx",
+    ".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".md", ".markdown", ".csv", ".tsv", ".py", ".ts", ".tsx",
     ".jsx", ".xml", ".yaml", ".yml", ".zip",
 }
 
