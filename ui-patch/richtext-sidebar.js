@@ -88,9 +88,24 @@
     group.items.insertBefore(button, next || null);
   };
 
-  // Draw the trash icon locally. The native button still owns deletion and Undo.
-  function showChatTrash(row) {
-    const button = row.querySelector("[data-delete]");
+  // Draw the trash icon locally and reuse Strata's deletion and Undo on every row.
+  function showChatTrash(row, entry) {
+    let button = row.querySelector("[data-delete]");
+    if (!button && entry && typeof W.deleteChat === "function") {
+      const rename = row.querySelector("[data-rename]");
+      if (!rename) return;
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "st-btn st-btn--icon";
+      button.dataset.delete = "";
+      button.title = tr("sidebar.deleteShort", "Delete");
+      button.setAttribute("aria-label", tr("sidebar.delete", "Delete this chat"));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        W.deleteChat(entry);
+      });
+      rename.after(button);
+    }
     if (!button) return;
     button.classList.add("rt-chat-trash");
     button.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
@@ -102,11 +117,14 @@
     const nativeChatItem = W.chatItem;
     W.chatItem = function (...args) {
       const row = nativeChatItem.apply(this, args);
-      showChatTrash(row);
+      showChatTrash(row, args[0]);
       return row;
     };
   }
-  sidebar?.querySelectorAll("#sidebar-list .chat-item").forEach(showChatTrash);
+  const displayedChats = typeof chats !== "undefined" ? new Map(chats.map((entry) => [entry.id, entry])) : new Map();
+  sidebar?.querySelectorAll("#sidebar-list .chat-item").forEach((row) => {
+    showChatTrash(row, displayedChats.get(row.dataset.id));
+  });
 
   let history = null, historyHead = null;
   const top = sidebar && document.createElement("div");

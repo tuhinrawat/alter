@@ -695,7 +695,9 @@ main { position: relative; --rt-side-shortcuts-width: 132px; }
 .rt-dock .sidebar-group:not(:first-child) { margin-top: var(--rt-space-2); }
 .rt-dock #sidebar-foot { padding: 3px 7px 0; color: var(--st-ink-muted); }
 #sidebar-list .chat-item__actions { opacity: 1; }
-#sidebar-list .chat-item__actions .rt-chat-trash { color: var(--st-ink-soft); }
+#sidebar-list .chat-item__actions .rt-chat-trash {
+  display: inline-grid; place-items: center; flex: none; color: var(--st-ink-soft);
+}
 #sidebar-list .chat-item__actions .rt-chat-trash:is(:hover, :focus-visible) { color: var(--st-danger-text); }
 #sidebar-list .rt-chat-trash svg { display: block; flex: none; }
 .rt-dock .chat-item__title { min-height: var(--rt-control-size); font: 500 13px/1.4 var(--st-font); }
