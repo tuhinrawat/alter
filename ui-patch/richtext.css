@@ -94,8 +94,12 @@
 /* display equations: a little more air */
 .st-bubble .chat-math--display { margin: .9em 0; padding: .4em 0; overflow-y: hidden; }
 
-/* Pair the syntax palette with its reading surface in both Chat and Code. */
+/* Response fences use the same dark editor surface in every theme. */
 .st-code {
+  --rt-code-editor-bg: #0d1117;
+  --rt-code-head: #161b22;
+  --rt-code-rule: #30363d;
+  --rt-code-hover: #21262d;
   --rt-code-ink: #e6edf3;
   --rt-code-muted: #9aa3ab;
   --rt-code-keyword: #ff7b72;
@@ -109,27 +113,31 @@
   --rt-code-deleted: #ffdcd7;
   --rt-code-deleted-bg: rgba(248, 81, 73, .18);
 }
-:root:not([data-theme="dark"], [data-look="hacker"]) .st-code {
-  --rt-code-ink: #1f2328;
-  --rt-code-muted: #505b67;
-  --rt-code-keyword: #a5212b;
-  --rt-code-string: #0a426f;
-  --rt-code-value: #034fa3;
-  --rt-code-title: #6639a6;
-  --rt-code-type: #794304;
-  --rt-code-tag: #146035;
-  --rt-code-added: #16582c;
-  --rt-code-added-bg: #dafbe1;
-  --rt-code-deleted: #9a2229;
-  --rt-code-deleted-bg: #ffebe9;
-  --rt-code-paper: #f6f8fa;
-  --rt-code-rule: #c4cdd6;
-  --rt-code-hover: #e6edf3;
-}
 .st-code > :is(pre, .rt-ln) {
-  background: var(--rt-code-paper, var(--st-code-bg, #0d1117));
+  background: var(--rt-code-editor-bg);
+  color-scheme: dark;
+}
+.st-code > .st-code__head {
+  background: var(--rt-code-head);
+  border-color: var(--rt-code-rule);
+  color: var(--rt-code-muted);
+  color-scheme: dark;
+}
+.st-code > .st-code__head button {
+  background: transparent;
+  border-color: var(--rt-code-rule);
+  color: var(--rt-code-ink);
+}
+.st-code > .st-code__head button:hover {
+  background: var(--rt-code-hover);
+}
+.st-code > .st-code__head button:focus-visible,
+.st-code > .rt-fold:focus-visible {
+  outline: 2px solid var(--rt-code-value);
+  outline-offset: -2px;
 }
 .st-code > pre, .st-code > pre > code, .st-code .hljs-subst { color: var(--rt-code-ink); }
+.st-code > pre > code { background: transparent; }
 .st-code .hljs-comment, .st-code .hljs-quote { color: var(--rt-code-muted); font-style: italic; }
 .st-code .hljs-keyword, .st-code .hljs-selector-tag, .st-code .hljs-meta .hljs-keyword, .st-code .hljs-doctag { color: var(--rt-code-keyword); }
 .st-code .hljs-string, .st-code .hljs-regexp, .st-code .hljs-meta .hljs-string, .st-code .hljs-char { color: var(--rt-code-string); }
@@ -155,7 +163,7 @@
 .st-code.rt-has-ln > .st-code__preview { grid-row: 4; }
 .st-code.rt-has-ln > .rt-fold { grid-row: 5; }
 .st-code .rt-ln { margin: 0; padding: 14px 8px 14px 12px; font: 400 13px/1.6 var(--st-font-mono); color: var(--rt-code-muted); text-align: right;
-  white-space: pre; user-select: none; border-right: 1px solid var(--rt-code-rule, rgba(255, 255, 255, .06)); }
+  white-space: pre; user-select: none; border-right: 1px solid var(--rt-code-rule); }
 .st-code[data-preview="true"] > .rt-ln, .st-code.rt-wrap > .rt-ln { display: none; }
 .st-code.rt-wrap > pre { white-space: pre-wrap; overflow-wrap: anywhere; grid-column: 1 / -1; }
 .st-code .rt-wrapbtn { font-size: 15px; }
@@ -163,9 +171,9 @@
 /* long blocks fold to 40 lines */
 .st-code.rt-folded > pre, .st-code.rt-folded > .rt-ln { max-height: calc(13px * 1.6 * 24 + 28px); overflow-y: hidden; }
 .st-code.rt-folded > pre { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.st-code .rt-fold { display: block; width: 100%; font: 500 var(--st-fs-xs) var(--st-font); color: var(--rt-code-muted); background: var(--rt-code-paper, rgba(255, 255, 255, .04));
-  border: 0; border-top: 1px solid var(--rt-code-rule, rgba(255, 255, 255, .06)); padding: 8px; cursor: pointer; }
-.st-code .rt-fold:hover { color: var(--rt-code-ink); background: var(--rt-code-hover, rgba(255, 255, 255, .08)); }
+.st-code .rt-fold { display: block; width: 100%; font: 500 var(--st-fs-xs) var(--st-font); color: var(--rt-code-muted); background: var(--rt-code-head);
+  border: 0; border-top: 1px solid var(--rt-code-rule); padding: 8px; cursor: pointer; }
+.st-code .rt-fold:hover { color: var(--rt-code-ink); background: var(--rt-code-hover); }
 
 /* ---------------------------------------------------------------- mermaid diagrams */
 .st-code .rt-diagram { display: none; padding: 16px; background: var(--st-surface); text-align: center; overflow: auto; max-height: 80vh; }
@@ -173,14 +181,7 @@
 .st-code[data-rt-view="diagram"] > pre, .st-code[data-rt-view="diagram"] > .rt-ln, .st-code[data-rt-view="diagram"] > .rt-fold { display: none; }
 .st-code .rt-diagram img { max-width: 100%; height: auto; }
 .st-code .rt-diagram--error { display: block; text-align: left; font: 400 var(--st-fs-xs) var(--st-font); color: #f0b072; background: rgba(240, 176, 114, .08); padding: 8px 14px; }
-.st-code .rt-viewbtn { height: 28px; padding: 0 10px; font-size: var(--st-fs-xs); color: #9aa3ab; background: transparent; border: 1px solid rgba(255, 255, 255, .12); }
-.st-code .rt-viewbtn:hover { color: #fff; background: rgba(255, 255, 255, .08); }
-:root:not([data-theme="dark"], [data-look="hacker"]) .st-code .rt-viewbtn {
-  color: var(--rt-code-muted); background: var(--rt-code-paper); border-color: var(--rt-code-rule);
-}
-:root:not([data-theme="dark"], [data-look="hacker"]) .st-code .rt-viewbtn:hover {
-  color: var(--rt-code-ink); background: var(--rt-code-hover);
-}
+.st-code .rt-viewbtn { height: 28px; padding: 0 10px; font-size: var(--st-fs-xs); border: 1px solid var(--rt-code-rule); }
 
 /* ---------------------------------------------------------------- footnotes */
 .st-bubble .rt-fnref button { font: inherit; font-size: .75em; line-height: 1; padding: 1px 4px; margin-left: 1px; border: 0; border-radius: 4px;
@@ -2092,9 +2093,6 @@ html:is([data-theme="dark"][data-look-mode="dark"], [data-theme="light"][data-lo
 /* Light terminal and approval colors. Response fences use the shared code palette above. */
 html[data-theme="light"][data-look-mode="light"] .rt-approve__cmd {
   background: var(--st-code-bg); color: var(--st-code-ink);
-}
-html[data-theme="light"][data-look-mode="light"] .st-code .st-code__head {
-  color: var(--st-ink-muted); border-color: var(--st-line);
 }
 html[data-theme="light"][data-look-mode="light"] :is(.rt-diff--at, .rt-git__code--M) { color: var(--st-info-text); }
 html[data-theme="light"][data-look-mode="light"] :is(.rt-diff--h, .rt-term__head) { color: var(--st-ink-muted); }
