@@ -18,6 +18,7 @@ import uuid
 import askcheck
 import metrics
 import model_backend
+import reply_trace
 import learned
 from desktop import desktop as D
 
@@ -45,11 +46,12 @@ def add_files(rid, files):
 
 
 class Reply:
-    def __init__(self, chat, user, body, key, goal):
+    def __init__(self, chat, user, body, key, goal, *, visualise=False, raw=False):
         self.id, self.chat, self.user, self.body, self.key, self.goal = uuid.uuid4().hex[:12], chat, user, body, key, goal
         self.lines, self.more = [], threading.Condition()
         self.status, self.refusal, self.done, self.seen, self.rounds = 0, "", False, False, 1
         self.files, self.rid = {}, None
+        self.trace = reply_trace.Trace(raw) if visualise else None
         self.looked = False                                          # compared with the exact request once
         self.stop, self.at, self.read_at, self.conn = threading.Event(), time.time(), 0.0, None
 
@@ -108,9 +110,20 @@ class Round:
         return out
 
 
-def ask_model(r, body, offset):
+def ask_model(r, body, offset, previous=None):
     """Streams one request into the reply. -> the round, or None when it was refused before it began"""
     got = Round()
+    trace, first, started = r.trace, True, time.perf_counter()
+    usage, timings, tools_started = {}, {}, {}
+    call = r.model_calls = getattr(r, "model_calls", 0) + 1
+    if trace:
+        messages = body["messages"]
+        detail = {"messages": len(messages)}
+        if previous is not None:
+            prefix = next((i for i, (old, new) in enumerate(zip(previous, messages)) if old != new),
+                          min(len(previous), len(messages)))
+            detail.update(unchanged=prefix, changed=len(messages) - prefix, removed=len(previous) - prefix)
+        trace.add("request", call, detail, payload=body)
     r.conn = c = http.client.HTTPConnection("127.0.0.1", model_backend.PORTS[r.engine.name], timeout=900)
     try:
         c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": r.engine.base, **({"Authorization": r.key} if r.key else {})})
@@ -119,6 +132,8 @@ def ask_model(r, body, offset):
         with r.more:                                                 # the reason together with the status: the page reads both at once
             r.status, r.refusal = r.status or x.status, r.refusal or why
             r.more.notify_all()
+        if trace:
+            trace.add("response", call, {"status": x.status})
         if x.status != 200:
             return None
         for raw in x:
@@ -133,6 +148,32 @@ def ask_model(r, body, offset):
                 continue
             if isinstance(d.get("strata_mcp"), dict) and isinstance(d["strata_mcp"].get("round"), int):
                 d["strata_mcp"]["round"] += offset                   # the page groups tools by round, across all of this reply
+            if trace:
+                delta = ((d.get("choices") or [{}])[0].get("delta") or {})
+                if first and (delta.get("content") or delta.get("tool_calls") or d.get("strata_mcp")):
+                    first = False
+                    trace.add("first", call, {"elapsed_ms": round((time.perf_counter() - started) * 1000)})
+                tool = d.get("strata_mcp")
+                if isinstance(tool, dict) and tool.get("event") in ("call", "result"):
+                    tool_id = str(tool.get("id") or "")[:120]
+                    name = str(tool.get("tool") or tool.get("name") or "Tool")[:160]
+                    detail = {"name": name}
+                    if tool["event"] == "call":
+                        tools_started[tool_id] = (name, time.perf_counter())
+                        trace.add("tool_call", call, detail, payload=tool)
+                    else:
+                        known, began = tools_started.pop(tool_id, (name, None))
+                        detail.update(name=known, ok=tool.get("ok"), skipped=bool(tool.get("skipped")))
+                        detail.update(reply_trace.numbers(tool, "ms"))
+                        if began is not None:
+                            detail["observed_ms"] = round((time.perf_counter() - began) * 1000)
+                        trace.add("tool_result", call, detail, payload=tool)
+                if isinstance(d.get("usage"), dict):
+                    report = d["usage"]
+                    usage = reply_trace.numbers(report, "prompt_tokens", "completion_tokens")
+                    usage.update(reply_trace.numbers(report.get("prompt_tokens_details"), "cached_tokens"))
+                if isinstance(d.get("timings"), dict):
+                    timings = reply_trace.numbers(d["timings"], "prompt_ms", "predicted_ms", "decode_ms")
             got.take(d)
             r.event(d)
     except (OSError, http.client.HTTPException) as e:
@@ -144,6 +185,10 @@ def ask_model(r, body, offset):
             r.more.notify_all()
     finally:
         c.close()
+        if trace:
+            trace.add("output", call, {**usage, **timings, "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                                      "finish": got.finish, "failed": bool(got.error)},
+                      payload={"content": got.text} if got.text else None)
     return got
 
 
@@ -213,9 +258,11 @@ def run_pinned(r):
     body.pop("model", None)
     rid, how = metrics.begin("chat", goal=bool(r.goal), engine=r.engine.name), "error"
     r.rid = rid
+    previous = None
     try:
         while True:
-            got = ask_model(r, body, offset)
+            got = ask_model(r, body, offset, previous)
+            previous = body["messages"]
             if got is None or r.stop.is_set():
                 how = "stopped" if r.stop.is_set() else "error"
                 return
@@ -227,7 +274,11 @@ def run_pinned(r):
                 how = "error" if got.error else "plain"
                 return
             began = time.perf_counter()
+            if r.trace:
+                r.trace.add("review_start")
             v = verdict(r, rounds)
+            if r.trace:
+                r.trace.add("review_end", detail={"elapsed_ms": round((time.perf_counter() - began) * 1000)})
             metrics.event(rid, "check", "keep_going", secs=time.perf_counter() - began, ok=bool(v["met"]))
             if v["met"] and not r.stop.is_set() and not r.looked:        # done, it seems: once more next to the person's exact words
                 r.looked = True
@@ -262,6 +313,8 @@ def run_pinned(r):
     finally:
         metrics.end(rid, how, rounds=r.rounds)
         r.status = r.status or 200
+        if r.trace:
+            r.trace.add("finished", detail={"outcome": how})
         r.end()
 
 
@@ -270,7 +323,8 @@ def start(body):
     b = body.get("body")
     if not isinstance(b, dict) or not isinstance(b.get("messages"), list):
         return 400, {"error": "no messages"}
-    r = Reply(str(body.get("chat") or "")[:64], str(body.get("user") or "")[:20000], b, str(body.get("key") or "")[:400], bool(body.get("goal")))
+    r = Reply(str(body.get("chat") or "")[:64], str(body.get("user") or "")[:20000], b, str(body.get("key") or "")[:400], bool(body.get("goal")),
+              visualise=body.get("visualise") is True, raw=body.get("capture_payloads") is True)
     try:
         r.engine = model_backend.active()
     except RuntimeError as exc:
@@ -280,7 +334,10 @@ def start(body):
             replies.pop(k, None)
         replies[r.id] = r
     threading.Thread(target=run, args=(r,), daemon=True).start()
-    return 200, {"id": r.id}
+    out = {"id": r.id}
+    if r.trace:
+        out["trace_key"] = r.trace.key
+    return 200, out
 
 
 def read(q):
@@ -302,6 +359,16 @@ def handle(method, path, q, body):
     p = path[len("/replies"):]
     if method == "POST" and p == "/start":
         return start(body)
+    if method == "POST" and p == "/trace":
+        with lock:
+            r = replies.get(str(body.get("id") or ""))
+        done = bool(r and r.done)
+        snapshot = r.trace.snapshot(body.get("trace_key")) if r and r.trace else None
+        if snapshot is None:
+            return 404, {"error": "This trace is no longer available."}
+        hardware = metrics.read_hardware(r.engine.base + "/metrics") if not done else {}
+        return 200, {**snapshot, "done": done, "engine": r.engine.name,
+                     "memory": reply_trace.numbers(hardware, "ram_used", "gpu_mem_used")}
     if method == "GET" and p == "/context":
         try:
             with model_backend.using(model_backend.active()):

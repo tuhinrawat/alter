@@ -101,6 +101,34 @@ class Replies(Base):
     def words(self, lines):
         return "".join(json.loads(x[5:])["choices"][0]["delta"].get("content", "") for x in lines if '"choices"' in x)
 
+    def test_visualiser_captures_events_and_gates_exact_payloads(self):
+        for raw in (False, True):
+            with self.subTest(raw=raw):
+                Model.script = [[*tool("s1", "search", "fixture result"), text("fixture answer"),
+                                 {"usage": {"prompt_tokens": 310, "completion_tokens": 20,
+                                            "prompt_tokens_details": {"cached_tokens": 300}},
+                                  "timings": {"prompt_ms": 32.5, "predicted_ms": 280}}]]
+                code, info = R.start({"chat": "c1", "user": "secret question", "key": "Bearer fixture-secret",
+                                      "body": {"messages": [{"role": "user", "content": "secret question"}]},
+                                      "visualise": True, "capture_payloads": raw})
+                self.assertEqual(code, 200)
+                self.assertEqual(self.words(self.all(info["id"])), "fixture answer")
+                self.assertEqual(R.handle("POST", "/replies/trace", None, {**info, "trace_key": "wrong"})[0], 404)
+                code, view = R.handle("POST", "/replies/trace", None, info)
+                self.assertEqual(code, 200)
+                self.assertTrue(view["done"])
+                steps = {e["kind"]: e for e in view["events"]}
+                self.assertEqual(steps["tool_call"]["detail"]["name"], "search")
+                self.assertEqual(steps["output"]["detail"]["cached_tokens"], 300)
+                self.assertEqual(steps["output"]["detail"]["prompt_ms"], 32.5)
+                self.assertEqual("payload" in steps["request"], raw)
+                self.assertNotIn("Bearer fixture-secret", json.dumps(view))
+                if raw:
+                    self.assertEqual(json.loads(steps["request"]["payload"]), Model.seen[-1])
+                    self.assertIn("fixture result", steps["tool_result"]["payload"])
+                else:
+                    self.assertNotIn("secret question", json.dumps(view))
+
     def test_the_reply_goes_on_while_nobody_watches(self):
         i = self.start([text("one "), "wait", text("two")], goal=False)
         self.assertEqual(self.words(self.read(i)["lines"]), "one ")             # the phone saw this, then it was put away

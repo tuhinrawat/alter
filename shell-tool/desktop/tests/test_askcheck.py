@@ -131,7 +131,7 @@ class Chat(unittest.TestCase):
         rounds, real = [], (R.ask_model, R.verdict, A.look, R.H)
         self.addCleanup(lambda: (setattr(R, "ask_model", real[0]), setattr(R, "verdict", real[1]), setattr(A, "look", real[2]), setattr(R, "H", real[3])))
 
-        def ask_model(r, body, offset):
+        def ask_model(r, body, offset, previous=None):
             rounds.append(body["messages"])
             g = R.Round()
             g.text, g.tools = "Answer.", [{"id": "1", "name": "x__find_files", "tool": "find_files", "arguments": {}, "result": "ok", "ok": True, "at": 0, "round": len(rounds)}]

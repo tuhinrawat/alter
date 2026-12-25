@@ -23,6 +23,18 @@ Shell commands can register each deliverable by printing `ALTER_ARTIFACT: relati
 - **Gains and losses:** numbers like `+2.5%` and `−$3.20` turn green or red.
 - **Live activity:** expand **Activity** to see tool calls and their output while the answer streams. In Code, verification and project test runs stay visible alongside the reply.
 
+## Model Visualiser
+
+Open **Review & monitor → Model Visualiser** in Chat. Send a message and watch the timeline show when Alter sends
+the request, when the engine responds, which tool events it reports, and when the reply ends. Model call rows include
+token reuse and prefill and generation times when the engine reports them. System RAM and GPU VRAM are sampled
+while the panel is open and a request is running.
+
+Enable **Capture payloads for new requests** before sending to inspect the request body, visible model output and
+reported tool exchanges. The capture is temporary and bounded. An oversized payload is marked as omitted.
+The timeline shows the calls observed by Alter. Per-layer GPU placement and cache transfers would require additional
+engine telemetry.
+
 ## Web search
 
 Chat and Code use Exa to search the public web and read pages. Answers can cite the pages they used. In Code, a web request

@@ -23,7 +23,8 @@ CSS_TAG = '<link rel="stylesheet" href="web/richtext.css">'
 JS_TAG = '<script src="web/richtext.js"></script>\n<script src="web/richtext-charts.js"></script>\n<script src="web/richtext-live.js"></script>\n<script src="web/richtext-shell.js"></script>\n<script src="web/richtext-terminal.js"></script>\n<script src="web/richtext-code.js"></script>\n<script src="web/richtext-sidebar.js"></script>\n<script src="web/richtext-frontier.js"></script>\n<script src="web/richtext-lessons.js"></script>\n<script src="web/richtext-turbo.js"></script>\n<script src="web/richtext-files.js"></script>\n<script src="web/richtext-factcheck.js"></script>\n<script src="web/richtext-integrations.js"></script>\n<script src="web/richtext-remote.js"></script>\n<script src="web/richtext-mobile.js"></script>\n<script src="web/richtext-notify.js"></script>\n<script src="web/richtext-appearance.js"></script>\n<script src="web/richtext-header.js"></script>\n<script src="web/richtext-chatsettings.js"></script>\n<script src="web/richtext-computer.js"></script>\n<script src="web/richtext-brief.js"></script>\n<script src="web/richtext-learned.js"></script>\n<script src="web/richtext-replies.js"></script>\n<script src="web/richtext-plan.js"></script>\n<script src="web/richtext-analytics.js"></script>\n<script src="web/richtext-autoapprove.js"></script>\n<script src="web/richtext-folder.js"></script>\n<script src="web/richtext-composer.js"></script>\n<script src="web/richtext-context.js"></script>\n<script src="web/richtext-brand.js"></script>\n<script src="web/richtext-themes.js"></script>'
 
 
-FILES += ("richtext-chapters.js",)
+FILES += ("richtext-chapters.js", "richtext-model-visualiser.js")
+JS_TAG += '\n<script src="web/richtext-model-visualiser.js"></script>'
 JS_TAG = JS_TAG.replace('<script src="web/richtext-live.js"></script>',
                         '<script src="web/richtext-chapters.js"></script>\n<script src="web/richtext-live.js"></script>')
 

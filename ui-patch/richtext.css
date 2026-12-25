@@ -1849,3 +1849,15 @@ html[data-look="cyberpunk"][data-theme="light"] {
   .rt-chapter { max-height: calc(var(--rt-mobile-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px); }
   .rt-chapter__bar, .rt-chapter__pages { padding: 8px; }
 }
+
+/* Model Visualiser */
+.rt-mv { min-width: 0; }
+.rt-mv__select { display: grid; gap: 4px; font-weight: 600; }
+.rt-mv__select select { width: 100%; }
+.rt-mv__capture { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.rt-mv__meta { margin: 4px 0; color: var(--st-ink-muted); font-size: var(--st-fs-xs); overflow-wrap: anywhere; }
+.rt-mv__steps { margin: 12px 0; padding: 0; list-style: none; }
+.rt-mv__steps li { border-inline-start: 2px solid var(--st-line); padding: 7px 9px; }
+.rt-mv__steps time { display: inline-block; margin-inline-end: 8px; color: var(--st-accent-text); font-size: var(--st-fs-xs); }
+.rt-mv__steps summary { cursor: pointer; width: fit-content; font-size: var(--st-fs-xs); }
+.rt-mv__steps pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--st-fs-xs); }

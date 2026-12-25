@@ -47,9 +47,13 @@
     if (!id) {
       const user = [...messages].reverse().find((m) => m.role === "user"), key = new Headers(o.headers || {}).get("Authorization") || "";
       try {
-        const r = await post("/start", {chat: chatNow(), user: user ? user.text || "" : "", body: JSON.parse(o.body), key, goal: goal()});
+        const chat = chatNow(), visualiser = W.AlterModelVisualiser;
+        const r = await post("/start", {chat, user: user ? user.text || "" : "", body: JSON.parse(o.body), key, goal: goal(),
+          visualise: !!visualiser, capture_payloads: visualiser?.capture() === true});
         if (!r.ok) throw new Error("HTTP " + r.status);
-        id = (await r.json()).id;
+        const data = await r.json();
+        id = data.id;
+        try { visualiser?.track(id, data.trace_key, chat); } catch (e) { console.warn("Model Visualiser:", e); }
       } catch (e) { return real(url, o); }                                  // Alter's host is not there: as it always was
     }
     const it = events(id, o.signal), abort = () => { if (!W.AlterLettingGo) post("/stop", {id}).catch(() => {}); }, enc = new TextEncoder();      // letting go of a reply to open another chat is not Stop

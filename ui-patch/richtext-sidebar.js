@@ -52,6 +52,7 @@
     terminal: "M3 4h18v16H3zm4 4 4 4-4 4m6 0h4",
     preview: "M3 5h18v14H3zm0 4h18m-10 2 4 2-4 2z",
     lessons: "M12 6c-4-3-7-3-9-2v15c3-1 6-1 9 2 3-3 6-3 9-2V4c-2-1-5-1-9 2Zm0 0v15",
+    modelvisualiser: "M3 12h4l3-7 4 14 3-7h4",
     analytics: "M3 4v16h18M7 15v-4m5 4V7m5 8V4",
     frontier: "m12 2 10 10-10 10L2 12zM8 12h8m-4-4v8",
     chatsettings: "M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"
@@ -60,7 +61,7 @@
     fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="${toolIcons[id]}"/></svg>` : E(fallback);
   const groups = [
     {title: "Project tools", ids: ["session", "files", "changes", "tasks", "terminal", "preview"], icon: "files", nav: projectStrip},
-    {title: "Review & monitor", ids: ["lessons", "analytics", "frontier"]},
+    {title: "Review & monitor", ids: ["lessons", "analytics", "modelvisualiser", "frontier"]},
     {title: "Configure", ids: ["chatsettings"]},
     {title: "More tools", ids: ["plan", "instructions", "computer", "brief", "system", "integrations", "devices", "appearance", "themes"], icon: "tasks"}
   ];
