@@ -36,7 +36,9 @@ including the model-facing version when available. **Response** renders the visi
 offers an expandable field tree and indented JSON source in the captured message order. Capture is temporary and bounded, and omitted payloads are labeled.
 
 **Memory** shows the latest overall system RAM and GPU VRAM sampled while the panel was open during the request.
-KV cache placement and per-category allocation require separate engine telemetry. Drag the right panel’s left edge to resize it within the workspace. When the edge has keyboard focus, use the arrow keys to resize or End to use the maximum width.
+**Active KV cache** shows placement from the running Strata launch's engine log when available.
+Streaming logs can report a GPU-resident cell count and pinned RAM. Elastic logs can report GPU allocation
+or a cell count. Parked conversation RAM, when provided by Strata's metrics, is listed separately. Drag the right panel’s left edge to resize it within the workspace. When the edge has keyboard focus, use the arrow keys to resize or End to use the maximum width.
 
 ## Web search
 

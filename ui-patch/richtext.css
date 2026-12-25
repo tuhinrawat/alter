@@ -1946,3 +1946,6 @@ html[data-look="cyberpunk"][data-theme="light"] {
 .rt-mv__view pre.rt-mv__json-string { padding: 7px; margin: 0 3px 5px; background: var(--st-surface-2); font-family: var(--st-font); }
 .rt-mv__card-body > [data-mv-raw-tree] { margin-bottom: 8px; }
 .rt-mv__card-body > [data-mv-task-json] { margin-bottom: 6px; }
+
+.rt-mv__kv { margin-top: 9px; padding: 8px 10px; border: 1px solid var(--st-line); border-radius: 8px; }
+.rt-mv__kv [data-mv-kv-parked] { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--st-line); }

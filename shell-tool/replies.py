@@ -18,6 +18,7 @@ import uuid
 import askcheck
 import metrics
 import model_backend
+import kv_cache
 import reply_trace
 import learned
 from desktop import desktop as D
@@ -366,9 +367,10 @@ def handle(method, path, q, body):
         snapshot = r.trace.snapshot(body.get("trace_key")) if r and r.trace else None
         if snapshot is None:
             return 404, {"error": "This trace is no longer available."}
-        hardware = metrics.read_hardware(r.engine.base + "/metrics") if not done else {}
+        report = metrics.read_metrics(r.engine.base + "/metrics") if not done else {}
         return 200, {**snapshot, "done": done, "engine": r.engine.name,
-                     "memory": reply_trace.numbers(hardware, "ram_used", "gpu_mem_used")}
+                     "memory": reply_trace.numbers(report.get("hardware"), "ram_used", "gpu_mem_used"),
+                     "kv_cache": kv_cache.cache_summary(r.engine, r.trace.started_at, report)}
     if method == "GET" and p == "/context":
         try:
             with model_backend.using(model_backend.active()):

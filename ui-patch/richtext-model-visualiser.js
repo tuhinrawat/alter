@@ -318,6 +318,38 @@
         '<div><dt>' + label + '</dt><dd>' + value + '</dd></div>').join("") + '</dl>' : "") + '</section>';
   }
 
+  function renderMemory(trace) {
+    const sample = trace.memory || {}, kv = trace.kvCache || {};
+    replace(field("ram"), memory(sample.ram_used));
+    replace(field("vram"), memory(sample.gpu_mem_used));
+    replace(field("memory-state"), trace.memory ? "Latest system sample" : "No system sample");
+
+    const active = field("kv-active");
+    const hasPlacement = ["streaming", "lazy_streaming", "elastic"].includes(kv.mode);
+    active.hidden = !hasPlacement;
+    if (hasPlacement) {
+      const gib = (value) => value.toFixed(2) + " GiB";
+      const cells = Number.isInteger(kv.gpu_cells) ? units.format(kv.gpu_cells) +
+        (Number.isInteger(kv.context_cells) ? " of " + units.format(kv.context_cells) : "") +
+        (kv.mode === "elastic" ? " cache cells" : " cells per attention layer") : "";
+      replace(field("kv-mode"), (kv.mode === "elastic" ? "Elastic GPU cache" : "KV streaming") + " · Strata engine log");
+      replace(field("kv-gpu"), [Number.isFinite(kv.gpu_gib) ? gib(kv.gpu_gib) : "", cells].filter(Boolean).join(" · ") || "Unavailable");
+      replace(field("kv-ram"), Number.isFinite(kv.ram_gib) ? gib(kv.ram_gib) + " pinned" :
+        Number.isFinite(kv.ram_start_gib) ? gib(kv.ram_start_gib) + " pinned at startup" +
+          (Number.isFinite(kv.ram_reserved_gib) ? " · " + gib(kv.ram_reserved_gib) + " reserved" : "") :
+          "Unavailable");
+      replace(field("kv-scope"), kv.mode === "elastic" ?
+        "Latest reported GPU allocation or cell count. Active KV in RAM is not quantified here." :
+        "The GPU cell count is a resident window. Strata did not report a GPU byte count for this window.");
+    }
+    field("kv-unavailable").hidden = hasPlacement;
+    const parked = field("kv-parked");
+    parked.hidden = !Number.isFinite(kv.parked_ram_bytes);
+    if (!parked.hidden) replace(parked, "Parked conversations in RAM · " + memory(kv.parked_ram_bytes) +
+      (Number.isInteger(kv.parked_count) ? " · " + units.format(kv.parked_count) + (kv.parked_count === 1 ? " conversation" : " conversations") : "") +
+      " · Strata /metrics");
+  }
+
   function refreshList() {
     const mode = modeNow(), label = mode === "code" ? "Code request" : "Chat request";
     replace(field("select-label"), label);
@@ -380,11 +412,7 @@
     title.hidden = !trace.title;
     replace(field("engine"), [engine, data.raw ? "Payload captured" : "Timing and events only",
       data.dropped ? units.format(data.dropped) + " events omitted" : ""].filter(Boolean).join(" · "));
-    const sample = trace.memory || {};
-    replace(field("ram"), memory(sample.ram_used));
-    replace(field("vram"), memory(sample.gpu_mem_used));
-    replace(field("memory-state"), trace.memory ? "Latest system sample" : "No memory sample");
-    replace(field("memory-note"), "Samples show overall system usage. KV cache placement and allocation by category are unavailable.");
+    renderMemory(trace);
     field("request-events").hidden = !trace.requestEvents.length;
     if (switched || trace.drawnRequestEvents !== trace.requestEvents.length) {
       field("request-events-body").innerHTML = eventRows(trace.requestEvents);
@@ -455,6 +483,12 @@
       const data = await response.json();
       addEvents(trace, code ? data.events : data.events.slice(after));
       if (Object.keys(data.memory).length) trace.memory = data.memory;
+      const {parked_ram_bytes, parked_count, ...placement} = data.kv_cache || {};
+      trace.kvCache = {
+        ...(placement.mode ? placement : trace.kvCache),
+        parked_ram_bytes: parked_ram_bytes ?? trace.kvCache?.parked_ram_bytes,
+        parked_count: parked_count ?? trace.kvCache?.parked_count,
+      };
       trace.snapshot = data;
       trace.error = "";
     } catch (error) {
@@ -493,7 +527,19 @@
               <details class="rt-mv__memory" data-mv-memory>
                 <summary>Memory <small data-mv-memory-state></small></summary>
                 <dl class="rt-mv__timing"><div><dt>System RAM</dt><dd data-mv-ram></dd></div><div><dt>GPU VRAM</dt><dd data-mv-vram></dd></div></dl>
-                <p class="rt-mv__meta" data-mv-memory-note></p>
+                <section class="rt-mv__kv" aria-label="KV cache placement">
+                  <h4>Active KV cache</h4>
+                  <div data-mv-kv-active hidden>
+                    <p class="rt-mv__meta" data-mv-kv-mode></p>
+                    <dl class="rt-mv__timing">
+                      <div><dt>GPU VRAM</dt><dd data-mv-kv-gpu></dd></div>
+                      <div><dt>System RAM</dt><dd data-mv-kv-ram></dd></div>
+                    </dl>
+                    <p class="rt-mv__meta" data-mv-kv-scope></p>
+                  </div>
+                  <p class="rt-mv__meta" data-mv-kv-unavailable>KV placement was unavailable for this engine trace.</p>
+                  <p class="rt-mv__meta" data-mv-kv-parked hidden></p>
+                </section>
               </details>
               <details class="rt-mv__memory" data-mv-request-events hidden>
                 <summary>Request events</summary><div data-mv-request-events-body></div>

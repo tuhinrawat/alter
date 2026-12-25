@@ -30,6 +30,7 @@ import codemap                       # the project's map: code_map and find_symb
 import code_compaction
 import code_lane
 import code_trace
+import kv_cache
 import artifacts
 import model_backend
 import context_budget
@@ -404,9 +405,10 @@ def read_trace(body):
     if snapshot is None:
         return 404, {"error": "This trace is no longer available."}
     engine = trace.engine
-    hardware = usage.read_hardware(engine.base + "/metrics") if engine and not done else {}
+    report = usage.read_metrics(engine.base + "/metrics") if engine and not done else {}
     return 200, {**snapshot, "done": done, "engine": engine.name if engine else None,
-                 "memory": numbers(hardware, "ram_used", "gpu_mem_used")}
+                 "memory": numbers(report.get("hardware"), "ram_used", "gpu_mem_used"),
+                 "kv_cache": kv_cache.cache_summary(engine, trace.started_at, report) if engine else {}}
 
 
 def handle(method, path, q, body):

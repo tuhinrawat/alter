@@ -24,6 +24,7 @@ class Trace:
         self.key = uuid.uuid4().hex
         self.raw = raw
         self.started = time.perf_counter()
+        self.started_at = time.time()
         self.events = []
         self.remaining = LIMIT
         self.dropped = 0

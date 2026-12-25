@@ -165,15 +165,21 @@ def record_memory(rid, hardware):
                 samples[count] = samples.get(count, 0) + 1
 
 
-def read_hardware(url):
-    """Read one bounded sample from Strata, or return an empty sample."""
+def read_metrics(url, *, limit=1 << 20):
+    """Read a bounded JSON object from a local engine."""
     try:
         with urllib.request.urlopen(url, timeout=1) as response:
-            payload = json.loads(response.read(256_000))
-        hardware = payload.get("hardware") if isinstance(payload, dict) else None
-        return hardware if isinstance(hardware, dict) else {}
+            data = response.read(limit + 1)
+        payload = json.loads(data) if len(data) <= limit else None
+        return payload if isinstance(payload, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_hardware(url):
+    """Read one sample from Strata, or return an empty sample."""
+    hardware = read_metrics(url).get("hardware")
+    return hardware if isinstance(hardware, dict) else {}
 
 
 def watch_memory(rid, url):

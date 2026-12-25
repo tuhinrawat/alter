@@ -36,7 +36,12 @@ class CodeVisualiser(unittest.TestCase):
             decide_log=lambda *_: None, record_run=lambda *_: None, model_info=lambda: ("fixture", 32768)))
         self.enterContext(patch.object(a, "usage", Mock()))
         a.usage.begin.return_value = ""
-        a.usage.read_hardware.return_value = {"ram_used": 123}
+        a.usage.read_metrics.return_value = {
+            "hardware": {"ram_used": 123},
+            "conversation_cache": {"enabled": True, "parked": 1, "bytes": 1048576},
+        }
+        self.enterContext(patch.object(a.kv_cache, "reported_placement",
+                                       return_value={"mode": "streaming", "gpu_cells": 32768, "ram_gib": 2.58}))
         self.enterContext(patch.object(a.model_backend, "active", return_value=a.model_backend.DEFAULT))
 
     def send(self, capture):
@@ -78,6 +83,8 @@ class CodeVisualiser(unittest.TestCase):
                 live = self.get_trace(access)
                 self.assertFalse(live["done"])
                 self.assertEqual(live["memory"], {"ram_used": 123})
+                self.assertEqual(live["kv_cache"], {"mode": "streaming", "gpu_cells": 32768, "ram_gib": 2.58,
+                                                    "parked_count": 1, "parked_ram_bytes": 1048576})
                 code, _ = a.handle("POST", "/agent/trace", {}, {**access, "trace_key": "wrong"})
                 self.assertEqual(code, 404)
                 events = live["events"]
