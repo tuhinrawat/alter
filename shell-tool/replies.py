@@ -67,8 +67,10 @@ class Reply:
     def say(self, text):
         self.event({"choices": [{"index": 0, "delta": {"content": text}}]})
 
-    def end(self):
+    def end(self, *, completed=False):
         with self.more:
+            if completed and not self.stop.is_set():
+                self.lines.append("data: [DONE]")
             self.done = True
             self.at = time.time()
             self.more.notify_all()
@@ -137,14 +139,20 @@ def ask_model(r, body, offset, previous=None):
             trace.add("response", call, {"status": x.status})
         if x.status != 200:
             return None
+        finished = False
         for raw in x:
             if r.stop.is_set():
                 break
             line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+            if not line.startswith("data:"):
                 continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                # The browser must only see this after all follow-up rounds and checks.
+                finished = True
+                break
             try:
-                d = json.loads(line[5:])
+                d = json.loads(payload)
             except ValueError:
                 continue
             if isinstance(d.get("strata_mcp"), dict) and isinstance(d["strata_mcp"].get("round"), int):
@@ -177,6 +185,13 @@ def ask_model(r, body, offset, previous=None):
                     timings = reply_trace.numbers(d["timings"], "prompt_ms", "predicted_ms", "decode_ms")
             got.take(d)
             r.event(d)
+        if not got.error and not r.stop.is_set():
+            if not finished:
+                got.error = "The model connection closed before it finished the reply."
+            elif got.finish in ("error", "cancel", "cancelled", "timeout", "disconnect"):
+                got.error = f"The model ended the reply early ({got.finish})."
+            if got.error:
+                r.event({"error": {"message": got.error}})
     except (OSError, http.client.HTTPException) as e:
         if not r.stop.is_set():
             got.error = f"the model's server broke off ({type(e).__name__})"
@@ -269,10 +284,10 @@ def run_pinned(r):
                 return
             rounds.append(got)
             offset = max([offset, *[t["round"] + 1 for t in got.tools if isinstance(t.get("round"), int)]])
-            if got.error and len(rounds) > 1 and not got.text and not got.tools:
+            if got.error:
                 return
             if not r.goal or not any(x.tools for x in rounds):           # a plain answer is not checked
-                how = "error" if got.error else "plain"
+                how = "plain"
                 return
             began = time.perf_counter()
             if r.trace:
@@ -316,7 +331,7 @@ def run_pinned(r):
         r.status = r.status or 200
         if r.trace:
             r.trace.add("finished", detail={"outcome": how})
-        r.end()
+        r.end(completed=how in {"plain", "checked", "needs_you", "gave_up", "limit"})
 
 
 # ------------------------------------------------------------------ the page

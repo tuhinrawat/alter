@@ -114,7 +114,20 @@
           observation = null;
           if (++misses >= 2) {
             if (requestFailed()) showNotice("failed", "Request failed", "See the request’s error in Chat or Code.");
-            else showNotice("quiet", "Model status unavailable", "Alter cannot read the model status right now.");
+            else {
+              let health;
+              try {
+                const response = await fetch("/health", {cache: "no-store", signal: AbortSignal.timeout(1500)});
+                if (response.ok) health = await response.json();
+              } catch (error) { /* a second failed probe leaves connectivity unknown */ }
+              if (health?.loaded === true) {
+                showNotice("quiet", "Live speed unavailable", "The model still reports loaded. Alter cannot read its live telemetry right now.");
+              } else if (health?.loaded === false && health.status !== "offline") {
+                showNotice("quiet", "Model not loaded", "Strata reports no loaded model. Check Switcher for its current state.");
+              } else {
+                showNotice("quiet", "Model connection unavailable", "Alter could not confirm engine health or read live telemetry.");
+              }
+            }
           }
           delay = 2200;
         }

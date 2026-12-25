@@ -44,6 +44,8 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             for d in part:
+                if d == "disconnect":
+                    return
                 if d == "wait":
                     while not Model.gate.wait(.05):
                         self.wfile.write(b": keep-alive\n\n")
@@ -139,6 +141,17 @@ class Replies(Base):
         self.assertEqual(self.words(self.all(i)), "one two")                    # another look, from the start: all of it, once
         self.assertEqual(Model.dropped, [])
 
+    def test_completed_reply_sends_one_terminal_marker(self):
+        lines = self.all(self.start([text("complete")], goal=False))
+        self.assertEqual(lines, ['data: {"choices": [{"delta": {"content": "complete"}}]}', "data: [DONE]"])
+
+    def test_partial_reply_is_not_marked_complete_or_reviewed(self):
+        i = self.start([*tool("t", "search", "partial result"), text("partial"), "disconnect"])
+        lines = self.all(i)
+        self.assertIn("partial", self.words(lines))
+        self.assertNotIn("data: [DONE]", lines)
+        self.assertIn("closed before it finished", json.loads(lines[-1][5:])["error"]["message"])
+
     def test_a_page_that_was_closed_finds_it_again(self):
         ask = lambda **k: R.handle("GET", "/replies/open", lambda n: {"chat": "c1", **k}.get(n, ""), {})[1]["reply"]      # noqa: E731
         i = self.start([text("x")], goal=False, user="my question")
@@ -179,6 +192,7 @@ class Replies(Base):
         self.assertEqual((second[2]["tool_call_id"], second[1]["tool_calls"][0]["function"]["name"]), ("t1", "shell__use_apps"))
         self.assertTrue("the second half" in second[-1]["content"] and "use the file" in second[-1]["content"] and "approval and safety" in second[-1]["content"])
         rounds = [json.loads(x[5:])["strata_mcp"]["round"] for x in lines if '"call"' in x]
+        self.assertEqual((lines[-1], lines.count("data: [DONE]")), ("data: [DONE]", 1))
         self.assertEqual(rounds, [0, 1])                                        # numbered on, or the page would mix them up
 
     def test_when_it_does_not_go_on(self):

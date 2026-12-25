@@ -56,25 +56,39 @@
         try { visualiser?.track(id, data.trace_key, chat); } catch (e) { console.warn("Model Visualiser:", e); }
       } catch (e) { return real(url, o); }                                  // Alter's host is not there: as it always was
     }
-    const it = events(id, o.signal), abort = () => { if (!W.AlterLettingGo) post("/stop", {id}).catch(() => {}); }, enc = new TextEncoder();      // letting go of a reply to open another chat is not Stop
+    let finished = false;
+    const it = events(id, o.signal), enc = new TextEncoder();
+    const abort = () => { if (!finished && !W.AlterLettingGo) post("/stop", {id}).catch(() => {}); };
+    const acknowledge = () => {
+      if (finished) return;
+      finished = true;
+      o.signal?.removeEventListener("abort", abort);
+      post("/seen", {id}).catch(() => {});
+    };
     if (o.signal) { if (o.signal.aborted) abort(); else o.signal.addEventListener("abort", abort, {once: true}); }
     const gone = () => new DOMException("stopped", "AbortError");
     let first; do { first = await it.next(); } while (!first.done && !first.value.status);
     if (first.done && o.signal && o.signal.aborted) throw gone();
-    if (first.value && first.value.status !== 200) { post("/seen", {id}).catch(() => {}); return new Response(first.value.refusal || "{}", {status: first.value.status, headers: {"Content-Type": "application/json"}}); }
-    const lines = (d) => {
+    if (first.value && first.value.status !== 200) { acknowledge(); return new Response(first.value.refusal || "{}", {status: first.value.status, headers: {"Content-Type": "application/json"}}); }
+    function deliver(c, next) {
+      const d = next.value;
       if (message && d?.done && Array.isArray(d.files) && d.files.length) message.rtFiles = d.files;
-      return d?.lines.length ? enc.encode(d.lines.join("\n") + "\n") : null;
-    };
+      if (d?.lines.length) c.enqueue(enc.encode(d.lines.join("\n") + "\n"));
+      if (d?.done || next.done) {
+        note("");
+        acknowledge();
+        c.close();
+      }
+      return next.done || d?.done || d?.lines.length;
+    }
     return new Response(new ReadableStream({
-      start(c) { const x = lines(first.value); if (x) c.enqueue(x); },
+      start(c) { deliver(c, first); },
       async pull(c) {
         try {
           for (;;) {
             const x = await it.next();
             if (o.signal && o.signal.aborted) return c.error(gone());
-            if (x.done) { note(""); post("/seen", {id}).catch(() => {}); return c.close(); }
-            const b = lines(x.value); if (b) return c.enqueue(b);
+            if (deliver(c, x)) return;
           }
         } catch (e) { note(""); c.error(e); }
       }, cancel: abort}), {status: 200, headers: {"Content-Type": "text/event-stream"}});
