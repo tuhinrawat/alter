@@ -53,11 +53,9 @@ def clean_addons(html):
 
 
 def has_workspace(web, html):
-    scripts = ADDON_SCRIPT.findall(html)
-    return all(
-        any(re.search(r"/" + re.escape(f) + r"(?:[?\"'])", tag) for tag in scripts) and (web / f).is_file()
-        for f in ("richtext.js", "richtext-code.js")
-    )
+    return (CSS_TAG in html and JS_TAG in html
+            and (EARLY_ANCHOR not in html or EARLY_TAG in html)
+            and all(dest(web, f).is_file() for f in FILES + FONTS + (BUILD_FILE,)))
 
 
 def with_early(html):

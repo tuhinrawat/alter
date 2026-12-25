@@ -35,7 +35,7 @@ class Deployment(unittest.TestCase):
             web = Path(folder) / "1.0" / "serve" / "web"
             web.mkdir(parents=True)
             index = web / "index.html"
-            index.write_text(STOCK_PAGE + P.CSS_TAG + "\n" + P.OLD_TAGS[0], encoding="utf-8")
+            index.write_text(STOCK_PAGE + P.CSS_TAG + '\n<script src="web/richtext.js"></script>', encoding="utf-8")
             (web / P.BACKUP).write_text(STOCK_PAGE, encoding="utf-8")
             initial = P.build_metadata()
             self.assertEqual(P.apply(web, initial), "repaired")

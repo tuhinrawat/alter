@@ -206,6 +206,30 @@ class Workspace(unittest.TestCase):
         reply = conn.getresponse()
         return reply.status, reply.read()
 
+    def test_repairs_missing_mermaid_in_the_newest_workspace(self):
+        from apply_ui_patch import apply, web_dirs
+
+        with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", {"LOCALAPPDATA": home}):
+            root = Path(home) / "Strata" / "components" / "control"
+            page = ('<head><link rel="stylesheet" href="web/app.css"></head>'
+                    '<script src="web/app.js"></script>')
+            for version in ("0.2.41", "0.2.42"):
+                web = root / version / "serve" / "web"
+                web.mkdir(parents=True)
+                (web / "index.html").write_text(page, encoding="utf-8")
+                apply(web)
+            old, current = web_dirs()
+            mermaid = current / "rt-mermaid.min.js"
+            expected = mermaid.read_bytes()
+            mermaid.unlink()
+            self.assertEqual(S.workspace.installed_web(), old)
+
+            port = self.serve(S.Handler)
+            with patch.object(S, "PORT", port):
+                self.assertEqual(self.request(port, "/alter/")[0], 200)
+                self.assertEqual(S.workspace.installed_web(), current)
+                self.assertEqual(self.request(port, "/alter/web/rt-mermaid.min.js"), (200, expected))
+
     def test_same_page_and_streaming_chat_across_both_engines(self):
         class Model(BaseHTTPRequestHandler):
             def log_message(self, *_):

@@ -34,28 +34,22 @@ def installed_web(repair=False):
     dirs = sorted(web_dirs(), key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.parent.parent.name)),
                   reverse=True)
 
-    def patched():
-        for folder in dirs:
-            try:
-                if has_workspace(folder, (folder / "index.html").read_text(encoding="utf-8")):
-                    return folder
-            except OSError:
-                continue
-        return None
+    def ready(folder):
+        try:
+            return has_workspace(folder, (folder / "index.html").read_text(encoding="utf-8"))
+        except OSError:
+            return False
 
-    folder = patched()
-    if folder or not repair:
-        return folder
-    # An engine update may install a stock page. Use the normal patcher once on entry,
-    # never while serving individual static files.
+    if not repair:
+        return next((folder for folder in dirs if ready(folder)), None)
+    # Prefer the newest compatible control page. Repair on entry, never on asset requests.
     with REPAIR:
-        folder = patched()
-        if folder:
-            return folder
-        for candidate in dirs:
+        for folder in dirs:
+            if ready(folder):
+                return folder
             try:
-                if not apply(candidate).startswith("SKIPPED"):
-                    return candidate
+                if not apply(folder).startswith("SKIPPED") and ready(folder):
+                    return folder
             except OSError:
                 continue
     return None

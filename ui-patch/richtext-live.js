@@ -296,7 +296,10 @@
       } finally {
         for (const x of [id, "d" + id, "i" + id]) { const n = document.getElementById(x); if (n) n.remove(); }
       }
-    }).catch((e) => ({ok: false, error: "Mermaid could not load: " + e.message}));
+    }).catch((e) => {
+      diagrams.delete(key);
+      return {ok: false, retry: true, error: "Mermaid could not load: " + e.message};
+    });
     mermaidQueue = job.then(() => undefined);
     diagrams.set(key, job);
     return job;
@@ -313,7 +316,20 @@
       if (!box.isConnected) return;
       if (!r.ok) {
         delete box.dataset.rtView;
-        view.className = "rt-diagram rt-diagram--error"; view.textContent = "This diagram has an error, so the code is shown: " + r.error;
+        view.className = "rt-diagram rt-diagram--error";
+        view.textContent = r.retry ? r.error + ". Showing the diagram source. " : "Mermaid syntax error: " + r.error;
+        if (r.retry) {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "st-btn";
+          retry.textContent = "Retry diagram";
+          retry.addEventListener("click", () => {
+            view.remove();
+            delete box.dataset.rtDiagram;
+            diagram(box);
+          });
+          view.append(retry);
+        }
         return;
       }
       box.dataset.rtDiagram = "1";

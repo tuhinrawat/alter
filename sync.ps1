@@ -56,15 +56,20 @@ function Stop-AlterProcess {
 
 function Assert-ServedAddons {
     param([string]$Page, [string]$AssetBase)
-    foreach ($name in 'richtext.css', 'richtext-header.js', 'richtext-sidebar.js', 'richtext-themes.js', 'richtext-code.js', 'richtext-sync.js', 'richtext-replies.js', 'richtext-composer.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js', 'richtext-model-visualiser.js') {
-        if ($name.EndsWith('.css')) {
-            $tag = '<link\b[^>]*\bhref=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
-        } else {
-            $tag = '<script\b[^>]*\bsrc=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
+    $linked = 'richtext.css', 'richtext-header.js', 'richtext-live.js', 'richtext-sidebar.js', 'richtext-themes.js', 'richtext-code.js', 'richtext-sync.js', 'richtext-replies.js', 'richtext-composer.js', 'richtext-context.js', 'richtext-analytics.js', 'richtext-chapters.js', 'richtext-model-visualiser.js'
+    $lazy = 'rt-mermaid.min.js', 'rt-echarts.min.js', 'rt-hljs.min.js'
+    foreach ($name in ($linked + $lazy)) {
+        if ($name -in $linked) {
+            if ($name.EndsWith('.css')) {
+                $tag = '<link\b[^>]*\bhref=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
+            } else {
+                $tag = '<script\b[^>]*\bsrc=["'']/?(?:web/){0}(?:\?[^"'']*)?["'']' -f [regex]::Escape($name)
+            }
+            $count = [regex]::Matches($Page, $tag, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
+            if ($count -ne 1) { throw "The Strata page uses $name $count times. Expected one asset tag." }
         }
-        $count = [regex]::Matches($Page, $tag, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase).Count
-        if ($count -ne 1) { throw "The Strata page uses $name $count times. Expected one asset tag." }
-        $source = Join-Path $STRATA "ui-patch\$name"
+        $relative = if ($name -in $lazy) { "vendor\$name" } else { $name }
+        $source = Join-Path $STRATA "ui-patch\$relative"
         $download = [IO.Path]::GetTempFileName()
         try {
             Invoke-WebRequest "$AssetBase/web/$name" -Headers @{'Cache-Control' = 'no-cache'} -UseBasicParsing -OutFile $download -TimeoutSec 8
