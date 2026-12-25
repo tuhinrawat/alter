@@ -18,7 +18,7 @@ class Output(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
-    def test_workspace_accepts_older_build_and_repairs_stock(self):
+    def test_workspace_repairs_stock_and_incomplete_pages(self):
         web = self.root / "0.1.89" / "serve" / "web"
         web.mkdir(parents=True)
         index = web / "index.html"
@@ -33,8 +33,8 @@ class Output(unittest.TestCase):
             index.write_text(older.replace(ui.JS_TAG.splitlines()[0],
                                             ui.JS_TAG.splitlines()[0] + '\n<script src="/web/richtext-build.js?old"></script>'),
                              encoding="utf-8")
-            self.assertEqual(workspace.installed_web(), web)
-            self.assertEqual(ui.apply(web), "repaired")
+            self.assertIsNone(workspace.installed_web())
+            self.assertEqual(workspace.installed_web(repair=True), web)
             self.assertEqual(index.read_text(encoding="utf-8").count("richtext-build.js"), 1)
             self.assertEqual(ui.apply(web), "updated files")
             ui.undo(web)
