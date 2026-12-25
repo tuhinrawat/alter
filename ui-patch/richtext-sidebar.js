@@ -93,9 +93,13 @@
   const context = sidebar && document.createElement("div");
   if (context) {
     context.className = "rt-dock__context";
-    context.innerHTML = `<button type="button" class="rt-dock__project" aria-label="Choose a Code project" hidden>
+    context.innerHTML = `<div class="rt-code__projectrow"><button type="button" class="rt-dock__project" aria-label="Choose a Code project" hidden>
       <span class="rt-dock__projecticon" aria-hidden="true">${toolIcon("files")}</span><span class="rt-dock__projecttext">
         <strong></strong><small></small></span><span aria-hidden="true">▾</span></button>
+      <button type="button" class="st-btn st-btn--icon rt-code__projectclose" data-dock-close-project
+        title="Close project" aria-label="Close project" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button></div>
       <button type="button" class="rt-dock__new" hidden><span aria-hidden="true">＋</span> New chat</button>`;
     const head = sidebar.querySelector(".sidebar-head");
     top.className = "rt-dock__top";
@@ -118,6 +122,13 @@
       if (foot?.parentElement === sidebar) history.append(foot);
     }
     context.querySelector(".rt-dock__project").addEventListener("click", () => W.StrataCode?.pickProject?.());
+    context.querySelector("[data-dock-close-project]").addEventListener("click", async (event) => {
+      const root = W.StrataCode?.project()?.root;
+      if (!root) return;
+      const close = event.currentTarget;
+      await W.StrataCode.closeProject(root, close);
+      if (close.hidden && mode() === "code") context.querySelector(".rt-dock__project").focus();
+    });
     sidebar.querySelector(".rt-dock__new").addEventListener("click", () => {
       (document.getElementById("sidebar-new") || document.getElementById("new-btn"))?.click();
     });
@@ -162,6 +173,9 @@
     projectButton.querySelector("strong").textContent = project ? (W.StrataCode.projectDisplayName?.(project.name) || project.name) : "Choose a project";
     projectButton.querySelector("small").textContent = project?.git?.branch || (project ? "Project folder" : "Open a folder");
     projectButton.title = project?.root || "";
+    const close = context.querySelector("[data-dock-close-project]");
+    close.hidden = mode() !== "code" || !project;
+    if (project) close.setAttribute("aria-label", `Close project ${project.name}`);
   }
   function positionDock() {
     if (!sidebar) return;

@@ -104,11 +104,33 @@ def recent():
         return []
 
 
+def save_recent(items):
+    path = os.path.join(DATA, "recent.json")
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA, delete=False) as f:
+            pending = f.name
+            json.dump(items, f, indent=1)
+        os.replace(pending, path)
+        pending = None
+    finally:
+        if pending:
+            os.unlink(pending)
+
+
 def remember(root):
-    items = [r for r in recent() if r.get("root", "").lower() != root.lower()]
-    items.insert(0, {"root": root, "name": os.path.basename(root.rstrip("\\/")) or root, "last": time.time()})
-    with open(os.path.join(DATA, "recent.json"), "w", encoding="utf-8") as f:
-        json.dump(items[:20], f, indent=1)
+    with lock:
+        items = [r for r in recent() if r.get("root", "").lower() != root.lower()]
+        items.insert(0, {"root": root, "name": os.path.basename(root.rstrip("\\/")) or root, "last": time.time()})
+        save_recent(items[:20])
+
+
+def forget_recent(root):
+    with lock:
+        items = recent()
+        remaining = [r for r in items if r.get("root", "").lower() != root.lower()]
+        if len(remaining) != len(items):
+            save_recent(remaining)
 
 
 def project_info(root):
@@ -454,6 +476,12 @@ def handle(method, path, q, body):
         return 200, {"path": p, "parent": parent, "dirs": names[:300], "truncated": len(names) > 300,
                      "crumbs": list(reversed(crumbs)), "drives": drives,
                      "is_git": os.path.exists(os.path.join(p, ".git"))}
+    if path == "/agent/projects/close" and method == "POST":
+        root = body.get("project")
+        if not isinstance(root, str) or not root.strip():
+            return 400, {"error": "Choose a project to close."}
+        forget_recent(root)
+        return 200, {"ok": True}
     if path == "/agent/open" and method == "POST":
         root = os.path.realpath(str(body.get("path") or ""))
         if not os.path.isdir(root):

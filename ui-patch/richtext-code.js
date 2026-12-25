@@ -131,7 +131,8 @@
   const verificationEntries = new WeakMap();
   const webSources = new WeakMap();
   const scroller = view.closest(".chat-scroll");
-  let projectRequest = 0;
+  let projectRequest = 0, railRequest = 0;
+  const closingProjects = new Set();
 
   function setMode(m) {
     const changed = mode !== m;
@@ -166,6 +167,7 @@
 
   // ------------------------------------------------------------------ projects and sessions
   async function openProject(path, keepSession, onError = (message) => say("warn", "Could not open the folder", message)) {
+    if (closingProjects.has(path.toLowerCase())) return false;
     const request = ++projectRequest;
     try {
       const next = await api("/agent/open", {path});
@@ -193,6 +195,50 @@
     await loadRail();                              // the rail shows this project open, with its sessions as nodes
     return true;
   }
+  async function closeProject(path, trigger) {
+    const root = path.toLowerCase();
+    if (closingProjects.has(root)) return;
+    closingProjects.add(root);
+    if (trigger) trigger.disabled = true;
+    try {
+      await api("/agent/projects/close", {project: path});
+      if (project?.root.toLowerCase() === root) {
+        ++projectRequest;
+        project = null;
+        ls.set("project", null);
+        running = false;
+        changes = [];
+        lastPlan = null;
+        lastTodos = [];
+        pmode = modeSel.value = "ask";
+        loadSession(null);
+        empty.hidden = false;
+        gitEl.hidden = true;
+        planOffer(false);
+        for (const dialog of [gitReviewDialog, gitPushDialog, gitWorkflowDialog]) {
+          if (dialog.open) dialog.close();
+        }
+        for (const button of view.querySelectorAll("[data-code-stop], [data-code-undoall], [data-code-check]")) button.hidden = true;
+        view.querySelector(".rt-code__projname").textContent = "Choose a project";
+        view.querySelector(".rt-code__proj").title = "Choose a project folder";
+        view.querySelector(".rt-code__meta").textContent = "";
+        box.placeholder = "Pick a project first…";
+        W.dispatchEvent(new Event("strata:project-changed"));
+        W.dispatchEvent(new Event("strata:project-info"));
+      }
+      await loadRail();
+      if (mode === "code" && !trigger?.isConnected) {
+        (railList.querySelector(".rt-code__recentprojects [data-rail]") ||
+          sidebar?.querySelector(".rt-dock__project") || view.querySelector(".rt-code__proj")).focus();
+      }
+    } catch (error) {
+      say("warn", "Could not close the project", error.message);
+    } finally {
+      closingProjects.delete(root);
+      if (trigger) trigger.disabled = false;
+    }
+  }
+
   // ------------------------------------------------------------------ the projects list (in Strata's left sidebar)
   function projectDisplayName(name) {
     const fixture = name.match(/^(alter-.+)-([a-f\d]{32})$/i);
@@ -205,12 +251,15 @@
     const parent = p.root.split(/[\\/]/).filter(Boolean).at(-2);
     const meta = [p.git?.branch || parent, tag].filter(Boolean).join(" · ");
     const changed = p.git?.changed || 0;
-    return `<button type="button" class="rt-code__projrow" data-rail="${E(p.root)}" title="${E(p.root)}">
+    return `<div class="rt-code__projectrow"><button type="button" class="rt-code__projrow" data-rail="${E(p.root)}" title="${E(p.root)}">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h7l2 3h9v10H3z"/></svg>
       <span class="rt-code__projrowtext"><strong class="rt-code__projrowname">${E(title)}</strong>
       ${meta ? `<span class="rt-code__projrowmeta">${E(meta)}</span>` : ""}</span>
       ${changed ? `<span class="rt-code__projrowchanges" aria-label="${changed} ${changed === 1 ? "change" : "changes"}">${changed}</span>` : ""}
-    </button>`;
+    </button><button type="button" class="st-btn st-btn--icon rt-code__projectclose" data-rail-close="${E(p.root)}"
+      aria-label="Close project ${E(title)}" title="Close project">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button></div>`;
   }
   const sessionDisplayTitle = (title) => !title || title === "New session" ? "Untitled session" : title;
   function railSessions(p) {
@@ -241,11 +290,15 @@
       </section>` : ""}`;
   }
   async function loadRail() {
+    const request = ++railRequest;
     try {
       const d = await api("/agent/projects/list");
+      if (request !== railRequest) return;
       railList.innerHTML = renderRail(d.projects, railList.querySelector(".rt-code__olderprojects")?.open);
       markRail();
-    } catch (e) { railList.innerHTML = `<div class="rt-code__note">The terminal is not running: ${E(e.message)}</div>`; }
+    } catch (e) {
+      if (request === railRequest) railList.innerHTML = `<div class="rt-code__note">The terminal is not running: ${E(e.message)}</div>`;
+    }
   }
   function markRail() {
     for (const b of railList.querySelectorAll("[data-rail]")) b.setAttribute("aria-current", String(project && b.dataset.rail.toLowerCase() === project.root.toLowerCase()));
@@ -289,6 +342,8 @@
   // The project rail is outside the Code view, so it owns its delegated clicks.
   railList.addEventListener("click", async (event) => {
     if (mode !== "code") return;
+    const close = event.target.closest("[data-rail-close]");
+    if (close) return closeProject(close.dataset.railClose, close);
     const projectRow = event.target.closest("[data-rail]");
     if (projectRow) return openProject(projectRow.dataset.rail, true);
     const root = project?.root.toLowerCase();
@@ -2094,7 +2149,7 @@
   }).observe(approveBar);
 
   W.StrataCode = {activeSession: () => (mode === "code" ? sid : null), mode: () => mode,
-    project: () => project, pickProject: pick, projectDisplayName, addFileReference, openVerification, rerunVerification,
+    project: () => project, pickProject: pick, closeProject, projectDisplayName, addFileReference, openVerification, rerunVerification,
     gitLoad: () => gitLoad(), running: () => running, requestFailed: () => !running && failedRequest,
     used: () => (mode === "code" && sid ? used : null),
     budget: () => (mode === "code" && sid ? contextBudget : null),
