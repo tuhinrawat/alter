@@ -1,24 +1,18 @@
-// richtext-turbo.js - the Turbo button next to Unload (local add-on). Turbo = our additions on top of stock Strata: these
+// richtext-turbo.js - the Turbo button in the engine controls (local add-on). Turbo = our additions on top of stock Strata: these
 // page add-ons, the web search and terminal tools, the 2 GB GPU memory reserve, and the terminal / Code mode agent. The model
 // switcher checks and repairs them every minute by itself (<Alter>\turbo\turbo.py); this button shows the state and asks
 // for a check right now. Build stamps distinguish this tab, the served assets, and the running host.
 "use strict";
 (function (W) {
   const BASE = window.StrataHostBase;
-  // the Unload button gets its label only once Strata reports its state: wait for it (up to 30 s) instead of giving up
-  const findUnload = () => document.querySelector("header #unload-btn") || [...document.querySelectorAll("header button")].find((b) => /unload/i.test(b.getAttribute("aria-label") || b.textContent));
-  let tries = 0;
-  (function wait() {
-    const u = findUnload();
-    if (u) return build(u);
-    if (++tries < 60) setTimeout(wait, 500);
-  })();
-  function build(unload) {
+  const anchor = document.querySelector("header #pill, header #unload-btn");
+  if (anchor) build(anchor);
+  function build(anchor) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "st-btn rt-turbo";
   btn.innerHTML = `<span class="rt-turbo__dot" aria-hidden="true"></span><span class="rt-turbo__label">⚡ Alter</span>`;
-  unload.before(btn);
+  anchor.before(btn);
   const label = btn.querySelector(".rt-turbo__label");
   const loaded = W.StrataLoadedBuild;
   let busy = false, request = 0;

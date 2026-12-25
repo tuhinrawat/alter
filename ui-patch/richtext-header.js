@@ -1,6 +1,6 @@
 // richtext-header.js - Alter's header and chat list (local add-on).
 // Header: a brand mark and wordmark, Chat always visible and the rarer views (Monitor, About, Images, Experts) in a
-// "More" menu. The engine disclosure holds the native status and model controls.
+// "More" menu. The engine capsule keeps status visible and groups compact controls.
 // Chat list: drag its right edge to set the width (remembered per device; double-click the edge for the default),
 // Ctrl+\ to collapse or open it.
 "use strict";
@@ -188,9 +188,61 @@
     sync();
   }
 
+  const appearance = document.getElementById("appearance");
+  if (appearance && !header.querySelector("#theme-btn")) {
+    const theme = document.createElement("button");
+    theme.id = "theme-btn";
+    theme.type = "button";
+    theme.className = "st-btn st-btn--icon";
+    theme.innerHTML = `<svg class="st-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path/></svg>`;
+    const root = document.documentElement;
+    const isDark = () => root.dataset.theme === "dark";
+    const syncTheme = () => {
+      const label = isDark() ? "Switch to light mode" : "Switch to dark mode";
+      theme.title = label;
+      theme.setAttribute("aria-label", label);
+      theme.querySelector("path").setAttribute("d", isDark()
+        ? "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+        : "M20.9 13.3A9 9 0 0 1 10.7 3.1 9 9 0 1 0 20.9 13.3Z");
+    };
+    theme.addEventListener("click", () => {
+      appearance.value = isDark() ? "light" : "dark";
+      appearance.dispatchEvent(new Event("change", {bubbles: true}));
+    });
+    new MutationObserver(syncTheme).observe(root, {attributes: true, attributeFilter: ["data-theme"]});
+    syncTheme();
+    header.append(theme);
+  }
+
   const pill = header.querySelector("#pill");
-  const unload = header.querySelector("#unload-btn");
-  if (pill && unload) {
+  const nativeModelButton = document.getElementById("unload-btn");
+  const about = header.querySelector('.st-tab[data-tab="about"]');
+  let modelButton = header.querySelector("#unload-btn");
+  if (!modelButton && nativeModelButton && about) {
+    // Newer Strata runs its native model action only while About is active.
+    modelButton = document.createElement("button");
+    modelButton.type = "button";
+    modelButton.className = "st-btn st-btn--secondary";
+    const hint = document.getElementById("model-hint");
+    const syncModel = () => {
+      modelButton.textContent = nativeModelButton.textContent;
+      modelButton.disabled = nativeModelButton.disabled;
+      modelButton.title = nativeModelButton.title || hint?.textContent || "";
+    };
+    const modelObserver = new MutationObserver(syncModel);
+    modelObserver.observe(nativeModelButton, {
+      attributes: true, attributeFilter: ["disabled", "title"], childList: true, characterData: true, subtree: true
+    });
+    if (hint) modelObserver.observe(hint, {childList: true, characterData: true, subtree: true});
+    modelButton.addEventListener("click", () => {
+      about.click();
+      nativeModelButton.click();
+    });
+    syncModel();
+  }
+  modelButton?.classList.add("rt-engine__model");
+
+  if (pill) {
     const engine = document.createElement("details");
     engine.className = "rt-engine";
     engine.innerHTML = `<summary aria-label="Engine status and controls"><span class="rt-engine__chevron" aria-hidden="true">▾</span></summary>
@@ -201,7 +253,15 @@
     summary.insertBefore(pill, summary.lastElementChild);
     const update = header.querySelector(".rt-turbo");
     if (update) controls.append(update);
-    controls.append(unload);
+    if (modelButton) {
+      const phone = matchMedia("(max-width: 720px)");
+      const placeModelButton = () => {
+        if (phone.matches) controls.append(modelButton);
+        else engine.after(modelButton);
+      };
+      phone.addEventListener("change", placeModelButton);
+      placeModelButton();
+    }
     document.addEventListener("click", (event) => {
       if (!engine.contains(event.target)) engine.open = false;
     });

@@ -1295,10 +1295,10 @@ header .st-pill[data-alter-notice="quiet"] { color: var(--st-warn-text); border-
 header .st-pill[data-alter-notice="failed"] { color: var(--st-danger-text); border-color: var(--st-danger-text); }
 header .st-pill[data-alter-notice] .st-pill__dot { animation: none; }
 header .st-pill #pill-text[hidden] { display: none; }
-header .rt-engine__controls :is(.rt-turbo, #unload-btn) {
+header .rt-engine__controls :is(.rt-turbo, .rt-engine__model) {
   width: 100%; min-height: var(--rt-compact-size); padding-inline: var(--rt-space-3); border-radius: var(--rt-control-radius);
   justify-content: flex-start; font: 600 12px var(--rt-sans); }
-header #unload-btn:not(:disabled):hover { border-color: var(--st-warn); color: var(--st-warn-text); }
+header .rt-engine__model:not(:disabled):hover { border-color: var(--st-warn); color: var(--st-warn-text); }
 /* chat list: its own shade, a resize edge */
 .chat-sidebar { position: relative;
   background: color-mix(in srgb, var(--st-surface) 70%, var(--st-bg)) !important;
