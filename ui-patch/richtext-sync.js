@@ -46,8 +46,21 @@
     const pending = new Map();
     let timer = null;
     const flush = () => { for (const [id, c] of pending) { pending.delete(id); post("/put", {chat: c}).then((r) => r && seen(r.time || 0)); } };
-    function put(c) { st.put(c); pending.set(c.id, c); clearTimeout(timer); timer = setTimeout(flush, 1200); }
-    function remove(id) { st.remove(id); pending.delete(id); post("/delete", {id, time: Date.now()}); }
+    async function put(c) {
+      // Strata 0.2.42 waits for the IndexedDB write and can reject a stale tab's update.
+      // Older stores return undefined after queuing the write.
+      if (await st.put(c) === false) return false;
+      pending.set(c.id, c);
+      clearTimeout(timer);
+      timer = setTimeout(flush, 1200);
+      return true;
+    }
+    async function remove(id) {
+      if (await st.remove(id) === false) return false;
+      pending.delete(id);
+      post("/delete", {id, time: Date.now()});
+      return true;
+    }
     async function all() {
       const mine = await st.all();
       let srv;
