@@ -212,6 +212,38 @@ class Replies(Base):
 
 
 class Verdict(Base):
+    def test_preview_review_treats_prior_web_research_as_context(self):
+        seen = []
+
+        def check(messages, *_args, **_kwargs):
+            seen.extend(messages)
+            return {"tool_calls": [{"function": {"arguments": json.dumps({"state": "done"})}}]}
+
+        self.put(R.D, "chat", check)
+        earlier = "Find the official Microsoft documentation."
+        current = "Show a responsive Cedar benchmark preview."
+        r = R.Reply("c", current, {"messages": [
+            {"role": "user", "content": earlier},
+            {"role": "assistant", "content": "Here is the official page."},
+            {"role": "user", "content": [{"type": "text", "text": current}]},
+        ]}, "", True)
+        preview = R.Round()
+        for event in [*tool("p", "show_page", "Shown live."), text("Created Cedar.")]:
+            preview.take(event)
+        follow_up = R.Round()
+        follow_up.take(text("The cards stack on a phone."))
+        self.assertTrue(R.verdict(r, [preview, follow_up])["met"])
+        self.assertIn(f"CURRENT USER REQUEST:\n{current}\n", seen[1]["content"])
+        self.assertIn(f"EARLIER REQUESTS (context only):\n{earlier}\n", seen[1]["content"])
+        self.assertIn("Created Cedar.\n\nThe cards stack on a phone.", seen[1]["content"])
+        self.assertIn("Do not count an earlier request", seen[0]["content"])
+
+    def test_chat_repair_only_adds_the_missing_result(self):
+        prompt = R.askcheck.handoff([("Include the phone layout.", "")], [], append=True)
+        self.assertIn("Continue only the current request", prompt)
+        self.assertIn("Do not restate the reply", prompt)
+        self.assertIn("never repeat an order", prompt)
+
     def test_a_declined_card_is_for_the_person(self):
         self.put(R.D, "chat", lambda *a, **k: self.fail("the model was asked"))
         x = R.Round()

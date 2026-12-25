@@ -42,6 +42,8 @@
     "| Check | Result |\n|---|---|\n| unit tests | **14 passed** |\n| runtime | 0.8 s |\n\n" +
     "One thing to watch: the timeout is still 10 s.\n\n" +
     "Short answers like that need no headings; a longer one may use ## and ###, a table for comparisons and a list only for truly discrete items.";
+  const TURN_NOTE = "Respond to the latest user message. Use earlier turns to resolve references and build on previous work. " +
+    "Only revisit an earlier request when the latest message asks for that. ";
   const NOTE = "Formatting: this chat shows GitHub Markdown. Use short paragraphs, headings only for long replies, tables for comparisons, " +
     "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
@@ -76,7 +78,7 @@
     const orig = apiMessages;
     W.apiMessages = function () {
       const out = orig.apply(this, arguments);
-      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: NOTE + (W.AlterStyleNote === false ? "" : STYLE_NOTE + SHAPE_NOTE) + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
+      if (opt("formatHint", true) && !(out[0] && out[0].role === "system")) out.unshift({role: "system", content: TURN_NOTE + NOTE + (W.AlterStyleNote === false ? "" : STYLE_NOTE + SHAPE_NOTE) + DATE_NOTE.replace("{today}", today()) + (hasShell() ? SHELL_NOTE + (window.AlterFolderNote ? window.AlterFolderNote() : "") : "") + (hasTool("show_page") ? PAGE_NOTE : "") + (hasTool("use_browser") ? COMPUTER_NOTE : "")});
       if (hasTool("use_browser")) {                             // the person's own words: an account they did not speak of needs a click first
         const text = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p.text || "").join("\n") : "";
         fetch(W.StrataHostBase + "/computer/said", {method: "POST", headers: {"Content-Type": "application/json"},

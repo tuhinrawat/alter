@@ -287,15 +287,20 @@ def tries(request, effort="none"):
     return found + [f"{json.dumps(x, ensure_ascii=False)} (borderline: an empty or doubled part)" for x in edges(valid)[:10] if json.dumps(x, ensure_ascii=False) not in known]
 
 
-def handoff(wrong, inputs):
+def handoff(wrong, inputs, *, append=False):
     """The one message the worker gets."""
-    t = "[From Alter, not written by the user: before the user gets this, it was compared with their request.]\n"
+    t = ("[From Alter, not written by the user: checking the reply so far against the current request.]\n" if append
+         else "[From Alter, not written by the user: before the user gets this, it was compared with their request.]\n")
     if wrong:
         t += "Not as asked:\n" + "\n".join(f"{n}. {w}" + (f' It says: "{q}"' if q else "") for n, (w, q) in enumerate(wrong, 1)) + "\nThis comparison can be mistaken. Look at each point: put it right in the file or the answer if it is true, and leave it if it is not.\n"
     if inputs:
         t += "Try these inputs. Decide for each by the words of the request whether it must be refused; correct the code where one that must be refused is accepted, and keep those in one short test that goes through a list:\n" + "\n".join("- " + x for x in inputs) + "\nThe list can be mistaken: an input the request allows must go on working.\n"
-    return t + ("Only correct the text, the file or the code: never repeat an order, a message, a payment, a deletion or any other step that already happened. "
-                "Then give the user the complete final answer again, as if it were the first; do not speak of this comparison.")
+    t += ("Only correct the text, the file or the code: never repeat an order, a message, a payment, "
+          "a deletion or any other step that already happened. ")
+    if append:
+        return t + ("The user already saw the reply so far. Continue only the current request. "
+                    "Give just the correction or missing result. Do not restate the reply or answer an earlier request.")
+    return t + "Then give the user the complete final answer again, as if it were the first; do not speak of this comparison."
 
 
 def files_of(paths, limit=200_000):
