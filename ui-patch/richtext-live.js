@@ -45,7 +45,7 @@
   const TURN_NOTE = "Respond to the latest user message. Use earlier turns to resolve references and build on previous work. " +
     "Only revisit an earlier request when the latest message asks for that. ";
   const NOTE = "Formatting: this chat shows GitHub Markdown. Use short paragraphs, headings only for long replies, tables for comparisons, " +
-    "fenced code blocks with a language name, LaTeX math with $...$ inline and $$...$$ on lines of their own, " +
+    "fenced code blocks with a language name, LaTeX math with $...$ inline and $$ on separate lines around standalone calculations, " +
     "```mermaid blocks for flowcharts, sequence diagrams and other diagrams, callouts such as > [!NOTE], > [!TIP] or > [!WARNING], " +
     "task lists with - [ ], and footnotes [^1]. Do not write HTML tags. " +
     "When citing a web page you consulted, put [Source: Page title](<exact URL>) near the claim it supports. Copy the URL from the source. " +
@@ -191,15 +191,31 @@
     });
     bubble.append(button);
   }
+  const morphChatAnswers = new WeakSet();
+  const nativePaintAnswer = typeof paintAnswer === "function" ? paintAnswer : null;
+  if (nativePaintAnswer) {
+    W.paintAnswer = function (bubble, html) {
+      // Modern Strata patches child nodes directly. Use the same block keys as Code so a
+      // closing fence counts as a change even when the text inside the block is identical.
+      if (morphChatAnswers.has(bubble)) return morph(bubble, html);
+      return nativePaintAnswer.apply(this, arguments);
+    };
+  }
   if (typeof updateAssistant === "function") {
     const orig = updateAssistant;
     W.updateAssistant = function (el, m, streaming) {
       const bubble = el && el.querySelector(".st-bubble");
       const plain = !bubble || m.error || (!m.text && streaming && !(m.tools && m.tools.length));
-      if (!plain) Object.defineProperty(bubble, "innerHTML", {configurable: true, get() { return HTML.get.call(this); }, set(h) { morph(this, h); }});
+      if (!plain) {
+        if (nativePaintAnswer) morphChatAnswers.add(bubble);
+        else Object.defineProperty(bubble, "innerHTML", {configurable: true, get() { return HTML.get.call(this); }, set(h) { morph(this, h); }});
+      }
       try { return orig.apply(this, arguments); }
       finally {
-        if (bubble) delete bubble.innerHTML;
+        if (!plain) {
+          if (nativePaintAnswer) morphChatAnswers.delete(bubble);
+          else delete bubble.innerHTML;
+        }
         if (bubble) {
           try {
             chatActivity(bubble, m, streaming);
