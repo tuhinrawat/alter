@@ -88,6 +88,26 @@
     group.items.insertBefore(button, next || null);
   };
 
+  // Draw the trash icon locally. The native button still owns deletion and Undo.
+  function showChatTrash(row) {
+    const button = row.querySelector("[data-delete]");
+    if (!button) return;
+    button.classList.add("rt-chat-trash");
+    button.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+      stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/>
+    </svg>`;
+  }
+  if (typeof W.chatItem === "function") {
+    const nativeChatItem = W.chatItem;
+    W.chatItem = function (...args) {
+      const row = nativeChatItem.apply(this, args);
+      showChatTrash(row);
+      return row;
+    };
+  }
+  sidebar?.querySelectorAll("#sidebar-list .chat-item").forEach(showChatTrash);
+
   let history = null, historyHead = null;
   const top = sidebar && document.createElement("div");
   const context = sidebar && document.createElement("div");
