@@ -14,11 +14,18 @@ window.StrataHostBase = "http://127.0.0.1:8092";
       const response = await fetch("/api/code-engine", { cache: "no-store" });
       if (!response.ok) return;
       const state = await response.json();
-      const revision = state.engine + ":" + state.generation;
-      if (state.busy || revision === refreshed) return;
+      if (state.busy) return;
 
       const health = await fetch("/alter/health", { cache: "no-store" });
-      if (!health.ok || !(await health.json()).loaded) return;
+      if (!health.ok) return;
+      const model = await health.json();
+      if (!model.loaded) {
+        refreshed = "";
+        return;
+      }
+      // A terminal launch can replace a Strata model without a Switcher job.
+      const revision = JSON.stringify([state.engine, state.generation, model.model, model.max_context]);
+      if (revision === refreshed) return;
 
       // The installed Strata page owns these controls and their rendering.
       await window.loadHealth?.();
