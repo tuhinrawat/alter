@@ -31,12 +31,12 @@ and generation times. **Timing** shows events within that call. **Request events
 events from the full turn.
 
 Enable **Capture payloads for new requests** before sending. **Messages** opens the latest user-role message and
-groups instructions and earlier history. **Tools** shows arguments, execution time, status and returned content,
+groups instructions and earlier history. In Code, stamped project and saved task context are shown separately from the user text. **Tools** shows arguments, execution time, status and returned content,
 including the model-facing version when available. **Response** renders the visible reply as Markdown. **Raw JSON**
-preserves the captured message order and fields. Capture is temporary and bounded, and omitted payloads are labeled.
+offers an expandable field tree and indented JSON source in the captured message order. Capture is temporary and bounded, and omitted payloads are labeled.
 
 **Memory** shows the latest overall system RAM and GPU VRAM sampled while the panel was open during the request.
-KV cache placement and per-category allocation require separate engine telemetry.
+KV cache placement and per-category allocation require separate engine telemetry. Drag the right panel’s left edge to resize it within the workspace. When the edge has keyboard focus, use the arrow keys to resize or End to use the maximum width.
 
 ## Web search
 

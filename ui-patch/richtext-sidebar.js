@@ -14,7 +14,7 @@
 
   const side = document.createElement("aside");
   side.className = "rt-sb"; side.hidden = true; side.setAttribute("aria-label", "Side panel");
-  side.innerHTML = `<div class="rt-sb__grip" title="Drag to resize" aria-hidden="true"></div>
+  side.innerHTML = `<div class="rt-sb__grip" title="Drag to resize" role="separator" aria-label="Resize the right panel" aria-orientation="vertical" tabindex="0"></div>
     <div class="rt-sb__head"><span class="rt-sb__title"></span><span class="rt-sb__sub"></span>
       <button type="button" class="rt-sb__x" aria-label="Close the side panel">✕</button></div>
     <div class="rt-sb__body"></div>`;
@@ -239,15 +239,63 @@
     else if (phone()) document.querySelector(".rt-m__more")?.focus({preventScroll: true});
   });
 
-  // width: drag the left edge
-  side.style.width = ls.get("width", 380) + "px";
+  // Keep the saved preference when the window temporarily gets narrower.
   const grip = side.querySelector(".rt-sb__grip");
-  grip.addEventListener("pointerdown", (e) => {
-    e.preventDefault(); grip.setPointerCapture(e.pointerId);
-    const startX = e.clientX, startW = side.offsetWidth;
-    const move = (ev) => { const w = Math.max(280, Math.min(760, startW + (startX - ev.clientX))); side.style.width = w + "px"; };
-    const up = () => { grip.removeEventListener("pointermove", move); ls.set("width", side.offsetWidth); };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up, {once: true});
+  const overlay = W.matchMedia("(max-width: 900px)");
+  let preferredWidth = Number(ls.get("width", 380)) || 380;
+  let drag = null;
+
+  function widthLimits() {
+    const rightRail = strip.parentElement === main ? Math.ceil(strip.getBoundingClientRect().width) : 0;
+    const leftRail = !overlay.matches && sidebar ? Math.ceil(sidebar.getBoundingClientRect().width) : 0;
+    const max = Math.max(1, main.clientWidth - rightRail - leftRail - (overlay.matches ? 0 : 48));
+    side.style.setProperty("--rt-panel-right", rightRail + "px");
+    return {min: Math.min(280, max), max};
+  }
+
+  function applyWidth() {
+    const {min, max} = widthLimits();
+    const width = Math.max(min, Math.min(max, Math.round(preferredWidth)));
+    side.style.width = width + "px";
+    grip.setAttribute("aria-valuemin", min);
+    grip.setAttribute("aria-valuemax", max);
+    grip.setAttribute("aria-valuenow", width);
+    return width;
+  }
+
+  const resize = new ResizeObserver(applyWidth);
+  for (const element of [main, strip, sidebar]) if (element) resize.observe(element);
+  overlay.addEventListener("change", applyWidth);
+  applyWidth();
+
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || drag) return;
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    drag = {id: event.pointerId, x: event.clientX, width: side.offsetWidth};
+    grip.dataset.dragging = "true";
+  });
+  grip.addEventListener("pointermove", (event) => {
+    if (drag?.id !== event.pointerId) return;
+    preferredWidth = drag.width + drag.x - event.clientX;
+    preferredWidth = applyWidth();
+  });
+  function finishDrag(event) {
+    if (drag?.id !== event.pointerId) return;
+    ls.set("width", preferredWidth);
+    drag = null;
+    delete grip.dataset.dragging;
+  }
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(event, finishDrag);
+
+  grip.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const {min, max} = widthLimits();
+    const delta = (event.key === "ArrowLeft" ? 1 : -1) * (event.shiftKey ? 100 : 24);
+    preferredWidth = event.key === "Home" ? min : event.key === "End" ? max : side.offsetWidth + delta;
+    preferredWidth = applyWidth();
+    ls.set("width", preferredWidth);
   });
 
   W.StrataSidebar = {register, show, hide, isOpen, badge, sub};

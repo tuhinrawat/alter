@@ -46,6 +46,96 @@
     return Array.isArray(messages) ? messages.findLastIndex((message) => message?.role === "user") : -1;
   }
 
+  function splitCodeContext(value) {
+    // Older traces only have the wire text. Recognise the generated trailing blocks
+    // by their complete format before changing how they are presented.
+    let message = value;
+    const blocks = [];
+    const task = /(?:^|\r?\n\r?\n)\[Alter Code task state\]\r?\n(Historical excerpts and observed results from this session\.[^\r\n]*)\r?\n(\{[^\r\n]*\})\s*$/.exec(message);
+    if (task) {
+      const data = parse(task[2]);
+      if (data && typeof data === "object") {
+        blocks.unshift({title: "Saved task state", description: task[1], data});
+        message = message.slice(0, task.index);
+      }
+    }
+    const project = /(?:^|\r?\n\r?\n)\[Alter project state\]\r?\n(Today is \d{4}-\d{2}-\d{2}\. (?:Git: branch [^\r\n]+, \d+ changed file\(s\)\.|Not a git repository\.))\s*$/.exec(message);
+    if (project) {
+      blocks.unshift({title: "Project state", description: project[1]});
+      message = message.slice(0, project.index);
+    }
+    return {message, blocks};
+  }
+
+  const roleLabels = {system: "System instructions", developer: "Developer instructions", user: "User message",
+    assistant: "Assistant message", tool: "Tool message", function: "Function result"};
+
+  const humanKeys = {first_session_request: "Original request", recent_prior_requests: "Recent requests",
+    recorded_edit_paths: "Edited files", recorded_todos: "Tasks", recorded_test_results: "Test results",
+    interrupted_actions: "Interrupted actions"};
+
+  function jsonValue(value) {
+    return value !== null && typeof value === "object";
+  }
+
+  function jsonTree(container, data, friendly = false) {
+    const list = document.createElement("ul");
+    list.className = "rt-mv__json-tree";
+    for (const [key, value] of Object.entries(data)) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "rt-mv__json-key";
+      label.textContent = Array.isArray(data) ? roleLabels[value?.role] || String(Number(key) + 1) :
+        friendly ? humanKeys[key] || key.replaceAll("_", " ").replace(/^./, (ch) => ch.toUpperCase()) : key;
+      if (jsonValue(value) || (typeof value === "string" && (value.length > 96 || /[\r\n]/.test(value)))) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        const badge = document.createElement("small");
+        const count = jsonValue(value) ? Object.keys(value).length : 0;
+        const noun = Array.isArray(value) ? "item" : "field";
+        badge.textContent = jsonValue(value) ? count + " " + noun + (count === 1 ? "" : "s") : "Text";
+        summary.append(label, badge);
+        details.append(summary);
+        details.addEventListener("toggle", () => {
+          if (!details.open || summary.nextElementSibling) return;
+          if (jsonValue(value)) jsonTree(details, value, friendly);
+          else {
+            const body = document.createElement("pre");
+            body.className = "rt-mv__json-string";
+            body.textContent = value;
+            details.append(body);
+          }
+        });
+        item.append(details);
+      } else {
+        const entry = document.createElement("span");
+        entry.className = "rt-mv__json-value";
+        entry.dataset.type = value === null ? "null" : typeof value;
+        entry.textContent = typeof value === "string" ? value : String(value);
+        const row = document.createElement("div");
+        row.className = "rt-mv__json-row";
+        row.append(label, entry);
+        item.append(row);
+      }
+      list.append(item);
+    }
+    if (list.childElementCount) container.append(list);
+    else container.insertAdjacentHTML("beforeend", note(Array.isArray(data) ? "Empty list." : "Empty object."));
+  }
+
+  function formattedJson(value) {
+    const json = JSON.stringify(value, null, 2);
+    const tokens = /"(?:[^"\\]|\\.)*"(?:[ \t]*:)?|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b/g;
+    let html = "", offset = 0;
+    for (const match of json.matchAll(tokens)) {
+      const token = match[0], type = token.startsWith('"') ? (token.endsWith(":") ? "key" : "string") :
+        /^(true|false)$/.test(token) ? "boolean" : token === "null" ? "null" : "number";
+      html += escape(json.slice(offset, match.index)) + '<span data-type="' + type + '">' + escape(token) + '</span>';
+      offset = match.index + token.length;
+    }
+    return '<pre class="rt-mv__json-source">' + html + escape(json.slice(offset)) + '</pre>';
+  }
+
   function requestTitle(trace) {
     const payload = trace.calls.values().next().value?.request?.payload;
     if (payload === undefined) return "";
@@ -53,7 +143,8 @@
     const at = latestUser(messages);
     const content = at < 0 ? "" : messages[at]?.content;
     const firstText = Array.isArray(content) ? content.find((part) => typeof part?.text === "string")?.text : content;
-    const title = typeof firstText === "string" ? firstText.replace(/\s+/g, " ").trim() : "";
+    const plain = trace.mode === "code" && typeof firstText === "string" ? splitCodeContext(firstText).message : firstText;
+    const title = typeof plain === "string" ? plain.replace(/\s+/g, " ").trim() : "";
     return title.length > 90 ? title.slice(0, 89).trimEnd() + "…" : title;
   }
 
@@ -64,21 +155,32 @@
     if (!Array.isArray(body?.messages)) return note("This request has no message list. Open Raw JSON to inspect the captured body.");
     const messages = body.messages;
     const latest = latestUser(messages);
+    const appended = [];
     const block = (message, i, highlight = false) => {
-      const labels = {system: "System instructions", developer: "Developer instructions", user: "User message",
-        assistant: "Assistant message", tool: "Tool message", function: "Function result"};
-      const title = highlight ? "Latest user-role message" : labels[message?.role] || "Message";
+      const title = highlight ? "Latest user-role message" : roleLabels[message?.role] || "Message";
       const content = message?.content;
+      const context = [];
+      const renderText = (value) => {
+        const parts = trace.mode === "code" && ["user", "tool"].includes(message.role) ?
+          splitCodeContext(value) : {message: value, blocks: []};
+        context.push(...parts.blocks);
+        if (!parts.message) return "";
+        if (["tool", "function"].includes(message.role)) return pre(parts.message);
+        return '<div class="st-bubble rt-mv__markdown">' + markdown(parts.message) + '</div>';
+      };
       let formatted = "";
-      if (typeof content === "string" && content) {
-        formatted = ["system", "developer", "tool", "function"].includes(message.role) ? pre(content) :
-          '<div class="st-bubble rt-mv__markdown">' + markdown(content) + '</div>';
-      } else if (Array.isArray(content)) {
+      if (typeof content === "string") formatted = renderText(content);
+      else if (Array.isArray(content)) {
         for (const part of content) {
-          if (typeof part?.text === "string") formatted += '<div class="st-bubble rt-mv__markdown">' + markdown(part.text) + '</div>';
+          if (typeof part?.text === "string") formatted += renderText(part.text);
           else formatted += note(part?.type === "image_url" ? "Image attachment" : "Attachment · " + (part?.type || "unknown type"));
         }
       } else if (content != null) formatted = pre(content);
+      const panels = context.map((part, j) => disclosure(part.title, "",
+        part.data ? '<div data-mv-task-json="' + escape(JSON.stringify(part.data)) + '"></div>' + note(part.description) :
+          note(part.description), "context-" + i + "-" + j)).join("");
+      if (highlight) appended.push(panels);
+      else if (panels) formatted += panels;
       if (Array.isArray(message?.tool_calls)) {
         formatted += message.tool_calls.map((tool, j) => disclosure(tool?.function?.name || "Tool call", "Arguments",
           formatArguments(parse(tool?.function?.arguments)), "history-tool-" + i + "-" + j)).join("");
@@ -91,7 +193,7 @@
       else if (i !== latest) history.push(block(message, i));
     });
     const schemas = Array.isArray(body.tools) ? body.tools : [];
-    return (latest >= 0 ? '<div class="rt-mv__highlight">' + block(messages[latest], latest, true) + '</div>' : "") +
+    return (latest >= 0 ? '<div class="rt-mv__highlight">' + block(messages[latest], latest, true) + '</div>' + appended.join("") : "") +
       instructions.join("") + (history.length ? disclosure("Conversation and tool history",
         history.length + (history.length === 1 ? " message" : " messages"), history.join(""), "history") : "") +
       (schemas.length ? disclosure("Available tools", String(schemas.length),
@@ -149,11 +251,37 @@
 
   function rawPayloads(trace, call) {
     if (!trace.snapshot.raw) return note(unavailable(trace));
-    const items = call.events.filter((event) => event.payload !== undefined || event.payload_limited);
-    if (!items.length) return note("Waiting for captured payloads.");
     const labels = {request: "Request body", output: "Visible response", tool_call: "Tool call", tool_result: "Tool result"};
-    return items.map((item, i) => disclosure(labels[item.kind] || "Payload", detailOf(item).name || "",
-      item.payload_limited ? note(unavailable(trace, item)) : pre(parse(item.payload)), "raw-" + i)).join("");
+    const items = call.events.map((item, i) => {
+      if (item.payload === undefined && !item.payload_limited) return "";
+      const body = item.payload_limited ? note(unavailable(trace, item)) :
+        '<div data-mv-raw-tree="' + i + '"></div>' + disclosure("JSON source", "", '<div data-mv-raw-source="' +
+        i + '"></div>', "raw-source-" + i);
+      return disclosure(labels[item.kind] || "Payload", detailOf(item).name || "", body, "raw-" + i, item.kind === "request");
+    }).join("");
+    return items || note("Waiting for captured payloads.");
+  }
+
+  function mountJsonViews(content, call) {
+    for (const tree of content.querySelectorAll("[data-mv-task-json]")) {
+      jsonTree(tree, JSON.parse(tree.dataset.mvTaskJson), true);
+      delete tree.dataset.mvTaskJson;
+    }
+    for (const tree of content.querySelectorAll("[data-mv-raw-tree]")) {
+      const value = parse(call.events[Number(tree.dataset.mvRawTree)].payload);
+      if (jsonValue(value)) jsonTree(tree, value);
+      else tree.innerHTML = pre(value);
+    }
+    for (const source of content.querySelectorAll("[data-mv-raw-source]")) {
+      const parent = source.closest("details");
+      const show = () => {
+        if (!parent.open || source.firstChild) return;
+        const value = parse(call.events[Number(source.dataset.mvRawSource)].payload);
+        source.innerHTML = formattedJson(value);
+      };
+      parent.addEventListener("toggle", show);
+      show();
+    }
   }
 
   function eventRows(events) {
@@ -306,6 +434,7 @@
     for (const item of content.querySelectorAll("details[data-mv-key]")) {
       if (old.has(item.dataset.mvKey)) item.open = old.get(item.dataset.mvKey);
     }
+    mountJsonViews(content, call);
     renderedBody = {call, view: trace.view, revision};
   }
 
