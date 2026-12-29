@@ -67,6 +67,14 @@ MULTI_BUILD = {
     ]),
 }
 
+# folder -> a community build in Strata's own format, started from its file (`strata launch --model-path`). It lies in the official folder,
+# because Strata looks beside it for the word table, drafter and picture files the two share.
+CUSTOM_BUILDS = {
+    "qwen4-35b-a3b": dict(id="qwen4-35b-a3b-uncensored", family="qwen4-35b-a3b", model="balanced",
+                                     file="Qwen4-35B-A3B-Balanced-v3-abliterated.strata", label="Qwen4-35B-A3B Uncensored",
+                                     note="Balanced with far fewer refusals (SC117); check important answers", contexts=QWEN4_CONTEXTS),
+}
+
 state = {"busy": False, "action": None, "target": None, "started": None, "finished": None, "ok": None, "log": []}
 lock = threading.Lock()
 
@@ -89,6 +97,10 @@ def installed_models():
                     if f.exists() and Path(str(f) + ".done").exists():
                         out.append({"id": f"{d.name}-{build.lower()}", "kind": "launch", "family": fam, "model": build.lower(),
                                     "label": f"Qwen4-35B-A3B {build}", "note": note, "data_dir": str(root), "contexts": QWEN4_CONTEXTS})
+                c = CUSTOM_BUILDS.get(d.name)
+                if c and (d / c["file"]).is_file() and (d / (c["file"] + ".done")).exists():
+                    out.append({**{k: c[k] for k in ("id", "family", "model", "label", "note", "contexts")},
+                                "kind": "launch", "path": str(d / c["file"]), "data_dir": str(root)})
                 continue
             if d.is_dir() and d.name == "nemochonk":
                 f = d / NEMOCHONK_FILE

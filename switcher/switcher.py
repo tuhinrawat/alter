@@ -107,7 +107,9 @@ def start_action(action, body):
                     # Reopen the saved preset so its drafting and other launch choices survive a switch.
                     args = ["launch", "--preset", preset, "--restart", "--yes", "--no-tui"]
                 else:
-                    args = ["launch", "--family", m["family"], "--model", m["model"], *C.context_args(ctx),
+                    which = (["--model-path", m["path"], "--custom-label", m["label"]] if m.get("path")
+                             else ["--family", m["family"], "--model", m["model"]])
+                    args = ["launch", *which, *C.context_args(ctx),
                             "--data-dir", m["data_dir"], "--save-preset", preset, "--restart", "--yes", "--no-tui"]
                 steps = [release_poly_for_strata, C.stop_serve, lambda say: C.run_strata(args, say)]
                 rec = {"kind": "launch", "preset": preset, "model": m["id"], "context": ctx}

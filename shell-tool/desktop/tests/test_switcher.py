@@ -176,6 +176,29 @@ class NativeStrataModels(unittest.TestCase):
                 self.assertIn("256k", found["contexts"])
                 self.assertEqual(C.preset_name(found["id"], "256k"), "sw-nemochonk-iq2-xxs-256k")
 
+    def test_uncensored_build_starts_from_its_own_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = C.CUSTOM_BUILDS["qwen4-35b-a3b"]
+            model = Path(tmp) / "models" / "qwen4-35b-a3b" / build["file"]
+            model.parent.mkdir(parents=True)
+            model.touch()
+            with patch.object(C, "MODEL_ROOTS", [Path(tmp)]):
+                self.assertEqual(C.installed_models(), [])               # still downloading
+                Path(str(model) + ".done").touch()
+                (found,) = C.installed_models()
+                self.assertEqual((found["id"], found["path"]), (build["id"], str(model)))
+
+                def now(target, args, daemon):
+                    return Mock(start=lambda: target(*args))
+                with patch.object(S.threading, "Thread", side_effect=now), patch.object(S, "release_poly_for_strata", return_value=True), \
+                        patch.object(C, "stop_serve", return_value=True), patch.object(C, "last", return_value={}), \
+                        patch.object(C, "saved_preset", return_value={}), patch.object(C, "LAST_FILE", Path(tmp) / "last.json"), \
+                        patch.object(C, "LOG_FILE", Path(tmp) / "log"), patch.object(C, "run_strata", return_value=True) as start:
+                    self.assertEqual(S.start_action("switch", {"model": found["id"], "context": "256k"})[0], 202)
+                args = start.call_args.args[0]
+                self.assertEqual(args[args.index("--model-path") + 1], str(model))
+                self.assertNotIn("--model", args)
+
     def test_active_engine_log_comes_from_live_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "launch"
