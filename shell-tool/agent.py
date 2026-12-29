@@ -31,6 +31,7 @@ import code_compaction
 import code_lane
 import code_trace
 import kv_cache
+import long_task
 import artifacts
 import model_backend
 import context_budget
@@ -1304,11 +1305,12 @@ def code_messages(s, stable_prefix, *, preview=False, include_task_state=True):
                         s.messages[-1] = history[-1]
     messages = [{"role": "system", "content": system_prompt(s, stable_prefix=use_prefix, state=state)}]
     for m in history:
-        if not {"alter_project_state", "alter_summary", "alter_request", "alter_request_id", "alter_task_state"} & m.keys():
+        if not {"alter_project_state", "alter_summary", "alter_request", "alter_request_id", "alter_task_state", "alter_progress"} & m.keys():
             messages.append(m)
             continue
         wire = dict(m)
         wire.pop("alter_summary", None)
+        wire.pop("alter_progress", None)
         wire.pop("alter_request", None)
         wire.pop("alter_request_id", None)
         saved_task = wire.pop("alter_task_state", None)
@@ -1928,7 +1930,7 @@ def compact(s, model, ctx):
         latest = next((i for i in indices if s.messages[i]["role"] == "user"), 0)
     earlier, current = s.messages[:latest], s.messages[latest:]
     if not earlier or (len(earlier) == 1 and earlier[0].get("alter_summary")):
-        return False
+        return compact_request(s, model, ctx, earlier, current)
 
     recorded = {}
     state_enabled = task_state_enabled(s)
@@ -1964,6 +1966,30 @@ def compact(s, model, ctx):
     s.add(kind="note", text=note)
     s.save()
     return {"strategy": strategy, "summary_input": summary_input}
+
+
+def compact_request(s, model, ctx, earlier, current):
+    """One request filled the context by itself: summarise its older steps; the request and the newest steps stay word for word."""
+    older, newest = long_task.split(current, ctx)
+    if not older or (len(older) == 1 and older[0].get("alter_progress")):
+        return False
+    s.add(kind="note", text="This request is getting long: summarising its older steps…")
+    reply, summary_input = request_handover(s, model, long_task.handover(current[0], older, ctx), ctx, 4000)
+    if s.stop or not reply:
+        return False
+    summary = reply.get("message", {}).get("content") or ""
+    if not summary.strip():
+        raise RuntimeError("the summary came back empty")
+    began = next((e["time"] for e in s.entries if e["id"] == current[0].get("alter_request_id")), 0)
+    with lock:
+        recorded = long_task.facts([c for c in s.changes if c["time"] >= began], s.todos,
+                                   [e for e in s.entries if e["time"] >= began], TEST_RX)
+    s.messages = [*earlier, current[0], {"role": "user", "content": long_task.progress_note(summary, recorded),
+                                         "alter_progress": True}, *newest]
+    s.reads = {}                                  # read files again before editing them
+    s.add(kind="note", text="Summarised the older steps of this request; continuing with it.")
+    s.save()
+    return {"strategy": "current-request", "summary_input": summary_input}
 
 
 def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
@@ -2031,6 +2057,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
         fe = s.add(kind="frontier", purpose="final check", status="waiting", now="Final check after Qwen finishes",
                    round=0) if check_ready(s) else None
         check_round, previous, looked, began = 0, None, False, time.time()
+        segments, nudges = 1, 0
         if user_text and not s.kind:
             try:
                 lessons_fired(s.home)
@@ -2054,6 +2081,7 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                     s.plan_next = False
         while True:
             errors_before = sum(1 for e in s.entries if e.get("kind") == "error")
+            segment_start = len(s.entries)
             for step in range(MAX_STEPS):
                 if s.stop:
                     break
@@ -2078,6 +2106,12 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                         compacted = compact(s, model, budget["window"])
                         if s.stop:
                             break
+                        if compacted and compacted["strategy"] != "current-request":      # older turns are gone; is this request itself too long?
+                            prepared = prepare_code_request(s, model, ctx, stable_prefix)
+                            if prepared[1]["input"] > prepared[1]["summary_at"]:
+                                compacted = compact(s, model, budget["window"]) or compacted
+                                if s.stop:
+                                    break
                         if compacted:
                             prepared = prepare_code_request(s, model, ctx, stable_prefix)
                             budget = prepared[1]
@@ -2164,7 +2198,23 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                 maybe_critic(s, rs, start_entry)
                 s.save()
             else:
-                s.add(kind="error", text=f"Stopped after {MAX_STEPS} steps. Say 'continue' to go on.")
+                if not s.stop and segments < long_task.SEGMENTS and long_task.moved(s.entries[start_entry:segment_start], s.entries[segment_start:]):
+                    s.add(kind="note", text=f"{segments * MAX_STEPS} steps done and still moving forward: carrying on.")
+                    s.messages.append({"role": "user", "content": long_task.go_on(segments * MAX_STEPS)})
+                    segments += 1
+                    rs["rescues"] = min(rs["rescues"], 1)       # a long task may ask for one more hint in each part
+                    continue
+                why = "" if segments >= long_task.SEGMENTS else " The last ones brought nothing new."
+                s.add(kind="error", text=f"Stopped after {segments * MAX_STEPS} steps.{why} Say 'continue' to go on.")
+            # ---- its own task list first: a long task is not done while parts of it are open
+            if not s.kind and not s.stop and s.mode != "plan" and nudges < long_task.NUDGES \
+                    and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:
+                left = long_task.unfinished(s.todos, s.entries[start_entry:])
+                if left:
+                    nudges += 1
+                    s.add(kind="note", text=f"{len(left)} task(s) on the list are still open: going back to them.")
+                    s.messages.append({"role": "user", "content": long_task.finish_note(left)})
+                    continue
             # ---- once, for free: is it exactly what was asked for?
             if not looked and not s.kind and not s.stop and s.mode != "plan" and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:
                 looked = True
@@ -2642,7 +2692,9 @@ def run_child(child, parent, task):
             if child.stop or parent.stop:
                 return "error: stopped by the user."
             prepared = prepare_code_request(child, model, ctx, stable_prefix)
-            if prepared[1]["input"] > prepared[1]["summary_at"]:
+            if prepared[1]["input"] > prepared[1]["summary_at"] and compact(child, model, prepared[1]["window"]):
+                prepared = prepare_code_request(child, model, ctx, stable_prefix)
+            if prepared[1]["over_limit"]:
                 return final or "error: the helper ran out of context before finishing."
             entry = child.add(kind="assistant", text="", reasoning="", status="streaming")
             text, calls, finish = stream(child, model, entry, prepared=prepared)

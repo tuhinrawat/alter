@@ -2,7 +2,7 @@
 
 The critic sees the request and a compact record of what was done. It does not solve anything and names no tool calls: it says whether the work is on
 track and, if not, gives one or two sentences of direction. A problem only counts if its evidence stands in the record; at most a few critiques go out
-in one run. Off unless EVERY is set (Code mode, main sessions only), because whether it helps has to be measured first.
+in one run (Code mode, main sessions only). ALTER_CRITIC_EVERY sets how often; without it only long runs get a look, and 0 switches it off.
 """
 import json
 import os
@@ -10,7 +10,8 @@ import re
 
 from desktop import desktop as D
 
-EVERY = int(os.environ.get("ALTER_CRITIC_EVERY") or 0)                # tool steps between two looks; 0 = off
+EVERY = int(os.environ.get("ALTER_CRITIC_EVERY") or -1)               # tool steps between two looks; 0 = off, -1 = long runs only
+LONG = 25                                                             # with -1: one look after each LONG tool steps, so short tasks stay as fast
 MOST, ROOM = 4, 9000
 KINDS = {"repeats": "repeats an action without a new idea", "wrong_place": "works on code or files that have nothing to do with the problem", "untested": "changes code but does not run it or the tests",
          "ignores_error": "an error in a result is not dealt with", "off_task": "does things that were not asked for", "gives_up": "stops, or asks the person, although it could go on by itself",
@@ -68,4 +69,4 @@ def due(rs, n_tools):
     """Every EVERY steps, and at most MOST times in one run."""
     if not EVERY or rs.get("critiques", 0) >= MOST:
         return False
-    return n_tools - rs.get("critic_at", 0) >= EVERY
+    return n_tools - rs.get("critic_at", 0) >= (LONG if EVERY < 0 else EVERY)

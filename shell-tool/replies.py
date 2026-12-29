@@ -21,6 +21,7 @@ import model_backend
 import kv_cache
 import reply_trace
 import learned
+import long_task
 from desktop import desktop as D
 
 KEEP_S, KEEP_N = 24 * 3600, 40
@@ -281,6 +282,17 @@ def kinds(wrong):
     return ["stand_in" if w.startswith(askcheck.ALWAYS[0][1]) else "exact_value" if "cannot be read" in w else "only_offered" if w.startswith(askcheck.ALWAYS[1][1]) else "requirement" for w, _ in wrong]
 
 
+def window(r):
+    """The loaded model's context, asked for once in a reply; None when it is not known (then nothing is shortened)."""
+    if not hasattr(r, "window"):
+        try:
+            r.window = H.agent.model_info()[1]
+        except Exception as e:      # noqa: BLE001 - never a reason to end a reply
+            H.log(f"reply {r.id}: context size unknown: {e!r}")
+            r.window = None
+    return r.window
+
+
 def run(r):
     with model_backend.using(r.engine):
         run_pinned(r)
@@ -294,6 +306,8 @@ def run_pinned(r):
     previous = None
     try:
         while True:
+            if rounds:                                                   # a long job: older tool results make room for the new ones
+                body = {**body, "messages": long_task.shorten(body["messages"], window(r))}
             got = ask_model(r, body, offset, previous)
             previous = body["messages"]
             if got is None or r.stop.is_set():

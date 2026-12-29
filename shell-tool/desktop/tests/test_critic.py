@@ -1,4 +1,4 @@
-"""test_critic.py - the look at work in progress: off unless switched on, at most a few times, and only with evidence from the record. No model needed.
+"""test_critic.py - the look at work in progress: long runs only by default, at most a few times, and only with evidence from the record. No model needed.
 
     python -I test_critic.py
 """
@@ -47,6 +47,8 @@ class Look(unittest.TestCase):
         self.addCleanup(lambda: setattr(C, "EVERY", real))
         C.EVERY = 0
         self.assertFalse(C.due({}, 50))
+        C.EVERY = -1
+        self.assertEqual([C.due({}, n) for n in (C.LONG - 1, C.LONG)], [False, True])
         C.EVERY = 5
         self.assertEqual([C.due({"critic_at": 0}, n) for n in (4, 5)], [False, True])
         self.assertFalse(C.due({"critic_at": 5}, 9))
