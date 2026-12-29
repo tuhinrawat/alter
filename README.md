@@ -86,7 +86,7 @@ Every feature in detail: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ## Safety model
 
-- **You approve every command and file change.** The page has no auto-approve, and nothing approves from a notification.
+- **You approve commands and file changes by default.** Accept-edits mode, a project's always-allow list, an approved job plan and the **Auto-approve** switch (off until you turn it on) skip the card. Nothing approves from a notification.
 - **Frontier calls are opt-in per project, have budgets, and have secrets scrubbed.** What was sent is saved for you to
   read in the Frontier panel. Budgets apply across every provider, including after a failover.
 - **Subscription CLIs run read-only.** The Gemini CLI runs in plan mode (it cannot run tools) from an empty folder, so
