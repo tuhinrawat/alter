@@ -31,6 +31,7 @@ import code_compaction
 import code_lane
 import code_trace
 import kv_cache
+import design
 import long_task
 import artifacts
 import model_backend
@@ -1167,7 +1168,8 @@ TOOLS = [
     fn("pc_settings", 'Read or change everyday Windows settings: dark mode, transparency, show file extensions, show hidden files, taskbar alignment, volume, mute, mouse speed, scroll lines, screen off after, sleep after, wallpaper. The person approves each change. For others (display, night light, sound devices, bluetooth and devices, default apps, notifications, startup apps and so on) do: open shows the right Settings page. Security, accounts and updates are never touched.', {'do': {'type': 'string', 'enum': ['read', 'set', 'open']}, 'name': {'type': 'string', 'description': 'the setting or page; leave out with read to see all'}, 'value': {'type': 'string', 'description': 'on, off, a number, left, center, or the path of a picture'}}, ['do']),
     fn("morning_brief", "The person's morning brief: their holdings with moves, headlines about them, and emails that wait for them, as made last. Use it for questions about today's brief, and for the holdings when a recent reading is enough. new: true makes a fresh one, which takes a few minutes; only when they ask for that.", {'new': {'type': 'boolean'}}, []),
     fn("read_long", 'Read a very long text file completely and answer a question about it: months of an exported WhatsApp chat (.txt or .zip), a log, notes. It studies the whole file part by part and counts messages exactly. The person approves the file once. For WhatsApp this is the most complete way: in the phone app, open the chat, menu, More, Export chat, Without media, and save it to the PC.', {'path': {'type': 'string', 'description': 'full path, or starting with Downloads, Documents, Desktop'}, 'question': {'type': 'string', 'description': 'everything the person wants to know, complete'}, 'since': {'type': 'string', 'description': 'only from this day on, such as 2026-06-20'}}, ["path", "question"]),
-    fn("show_page", 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.', {"title": S, "html": S, "path": {**S, "description": "Instead of html: an .html file of this project"}, "device": {"type": "string", "enum": ["desktop", "phone"]}}, ["title"]),
+    fn("show_page", 'Show the person a web page live in the panel next to the chat: a mockup, a design, a prototype, a report, a chart page. Use it whenever they ask for something to look at. Give the complete page as html (one file, styles and scripts inside; libraries from a CDN are fine), or the path of an .html file that exists. It is saved for them; do not write it with a command or open a browser.', {"title": S, "html": S, "path": {**S, "description": "Instead of html: an .html file of this project"}, "edits": {'type': 'array', 'description': 'Instead of html: small changes to the page made before with this title. Each old text must stand in it exactly once.', 'items': {'type': 'object', 'properties': {'old': {'type': 'string'}, 'new': {'type': 'string'}}, 'required': ['old', 'new']}}, "device": {"type": "string", "enum": ["desktop", "phone"]}}, ["title"]),
+    fn("design_guide", "Call this FIRST whenever the person wants something designed: a website, landing page, app screen, mockup, prototype, dashboard, or a document that should look good. It gives the design rules and a starter template, and from then on every show_page is opened at computer and phone size, looked at and answered with what to fix.", {"kind": {'type': 'string', 'enum': ['website', 'mobile', 'dashboard', 'document'], 'description': 'mobile: phone app screens. dashboard: web apps and tools. document: proposals, reports, CVs, letters, brochures'}}, ["kind"]),
     fn("use_browser", "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. For a general question a web search is faster. An address on localhost must be in the person's Accounts list (Computer panel) first.", {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}, "wait": {'type': 'boolean', 'description': 'false: it goes on by itself while the conversation continues. Use false when the person wants to keep talking, or asks for several things at once; leave it out when the answer needs the result'}}, ["task"]),
     fn("use_apps", 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files), use run_command instead; for a new Excel or Word file use make_report.', {"task": {**S, "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}, "wait": {'type': 'boolean', 'description': 'false: it goes on by itself while the conversation continues. Use false when the person wants to keep talking, or asks for several things at once; leave it out when the answer needs the result'}}, ["task"]),
     fn("computer_result", 'The result of a use_browser or use_apps task: go on waiting for one that was still working, or get the one that was started with wait: false.', {'task': {'type': 'string', 'description': 'its id; leave out for the last one'}}, []),
@@ -1194,7 +1196,7 @@ TOOLS = [
 ]
 
 
-COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page", "price_data", "make_report", "find_files", "change_files", "pc_settings", "morning_brief", "read_long"}        # only for the main session, not for helpers
+COMPUTER = {"use_browser", "use_apps", "computer_result", "show_page", "design_guide", "price_data", "make_report", "find_files", "change_files", "pc_settings", "morning_brief", "read_long"}        # only for the main session, not for helpers
 READ_ONLY = {"list_files", "read_file", "read_files", "search_files", "code_map", "find_symbol", "update_todos"}
 TOGETHER = READ_ONLY - {"update_todos"}       # several of these in one reply run at the same time
 WEB_TOOLS = [
@@ -1517,7 +1519,7 @@ def do_tool(s, name, args, call_id, entry=None):
     """Run one tool call; returns (text for the model, ok)."""
     a = args if isinstance(args, dict) else {}
     s.phase = {"run_command": "running a command", "edit_file": "changing a file", "write_file": "writing a file",
-               "delegate": "working with a helper", "show_page": "showing a page", "make_report": "making a file", "find_files": "looking for files", "change_files": "changing files", "pc_settings": "Windows settings", "morning_brief": "reading the morning brief", "read_long": "reading a long text", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
+               "delegate": "working with a helper", "show_page": "showing a page", "design_guide": "reading the design guide", "make_report": "making a file", "find_files": "looking for files", "change_files": "changing files", "pc_settings": "Windows settings", "morning_brief": "reading the morning brief", "read_long": "reading a long text", "use_browser": "using Alter's browser", "use_apps": "using your apps", "computer_result": "waiting for the browser or app task", "read_file": "reading", "search_files": "searching",
                "list_files": "listing files", "read_files": "reading files", "code_map": "mapping the code", "find_symbol": "finding where it is used"}.get(name, name) + (f": {a.get('path') or a.get('command') or a.get('title') or ''}"[:80]
                                                                   if (a.get('path') or a.get('command') or a.get('title')) else "")
     root = s.root
@@ -1674,7 +1676,11 @@ def do_tool(s, name, args, call_id, entry=None):
                     card = artifacts.record(page["path"], title=page["title"], preview=True, private=page["private"])
                     if card and entry is not None:
                         s.upd(entry, files=[card])
-                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private, on_file=preview_file)
+                text, err = H.pages.tool(args, "code", lambda p: T.resolve(root, p), s.private, on_file=preview_file, key=f"code {s.id}",
+                                         asked=next((text_of(m) for m in reversed(s.messages) if m["role"] == "user" and not text_of(m).startswith("[")), "").split("\n\n[From Alter")[0])
+                return text, not err
+            if name == "design_guide":
+                text, err = design.guide(args, f"code {s.id}")
                 return text, not err
             asked = "\n".join(text_of(m) for m in s.messages if m["role"] == "user" and not text_of(m).startswith("["))[-6000:]
             text, err, private = H.pc_tool(name, args, "code") if name in H.PC_TOOLS else H.computer.tool(name, args, "code", f"code {s.id}", asked, tainted=s.private)
@@ -2018,6 +2024,10 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                      "Follow any later user instructions in this session. Use recorded results as history and complete "
                      "only the remaining work.]\n" + task)
         if user_text:
+            if not s.kind:
+                design.begin(f"code {s.id}")
+                if design.on() and s.mode != "plan":
+                    note += "\n\n" + design.NOTE
             content = user_text + note
             if pics:                                    # pictures go to the model as image parts (Strata reads them)
                 content = [{"type": "text", "text": content}] + [{"type": "image_url", "image_url": {"url": u}} for u in pics]
@@ -2214,6 +2224,13 @@ def run(s, user_text, pics=None, *, restore_plain_prompt=False, recovery=None):
                     nudges += 1
                     s.add(kind="note", text=f"{len(left)} task(s) on the list are still open: going back to them.")
                     s.messages.append({"role": "user", "content": long_task.finish_note(left)})
+                    continue
+            # ---- a page it designed: the review's open points come before the end
+            if not s.kind and not s.stop and s.mode != "plan" and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:
+                back = design.owed(f"code {s.id}")
+                if back:
+                    s.add(kind="note", text="The design review still has open points: going back to them.")
+                    s.messages.append({"role": "user", "content": back})
                     continue
             # ---- once, for free: is it exactly what was asked for?
             if not looked and not s.kind and not s.stop and s.mode != "plan" and sum(1 for e in s.entries if e.get("kind") == "error") == errors_before:

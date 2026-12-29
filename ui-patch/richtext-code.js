@@ -379,7 +379,7 @@
                 write_file: ["📝", "Write"], run_command: ["⌨", "Run"], test_commit: ["⌨", "Test commit"], read_output: ["📜", "Job output"], stop_job: ["⏹", "Stop job"],
                 update_todos: ["☑", "Task list"],
                 web_search_exa: ["🌐", "Web search"], web_fetch_exa: ["📄", "Read web pages"],
-                show_page: ["▣", "Show a page"], price_data: ["📈", "Prices"], compare_options: ["⚖", "Compare options"], make_report: ["📊", "Make a file"], find_files: ["🔎", "Find files"], change_files: ["🗂", "Change files"], pc_settings: ["🎛", "Windows settings"], morning_brief: ["☀", "Morning brief"], read_long: ["📚", "Read a long text"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
+                show_page: ["▣", "Show a page"], design_guide: ["🎨", "Design guide"], price_data: ["📈", "Prices"], compare_options: ["⚖", "Compare options"], make_report: ["📊", "Make a file"], find_files: ["🔎", "Find files"], change_files: ["🗂", "Change files"], pc_settings: ["🎛", "Windows settings"], morning_brief: ["☀", "Morning brief"], read_long: ["📚", "Read a long text"], use_browser: ["🌐", "Use the browser"], use_apps: ["🖱", "Use apps"], computer_result: ["⏳", "Wait for the result"]};
   function toolSummary(e) {
     const a = e.args || {};
     if (typeof a === "string") return a.slice(0, 120);

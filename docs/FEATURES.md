@@ -268,6 +268,21 @@ right: at phone width when it is a phone design, and again by itself when it cha
 shown too. Pages are kept in `designs/`, with earlier versions. They are served from an address of their own, apart from Alter's, and
 cannot read other addresses.
 
+### Design mode
+
+Ask Chat or Code to design a website, app screen, dashboard or document, or turn on the **Design** switch next to Auto-approve to use it for every
+request that wants something to look at.
+
+- **Guide and templates:** the model first reads `shell-tool/design/guide.md` and one of four starters in `shell-tool/design/templates/` (website,
+  mobile, dashboard, document). Edit these files to change the house style.
+- **Look and fix:** each version is opened at 1366px and 390px in the optional mockup browser (setup in [EVALUATION.md](EVALUATION.md)). Code measures
+  overflow, contrast, tiny or cut text, icon sizes, tap targets, labels, blocked files and script errors. Then the local model looks at the pictures.
+- **Limits:** at most three reviews for one page in one request. Measured faults and serious remarks must be dealt with; milder remarks are advice.
+  The reviewer can miss things or be wrong. Pictures are drawn as SVG, not photos. Nothing is sent online.
+- **Small changes:** `show_page` takes `edits`, so a fix does not write the whole page again. Earlier versions stay in `designs/`.
+
+Tests: `test_design.py`, `test_pages.py`.
+
 ## Share prices and trends
 
 Ask "what is the trend in Reliance over 9 months" or "compare TCS, Infosys and HDFC Bank" in Chat, Code or a browser task.

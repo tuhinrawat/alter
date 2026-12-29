@@ -21,6 +21,7 @@ import model_backend
 import kv_cache
 import reply_trace
 import learned
+import design
 import long_task
 from desktop import desktop as D
 
@@ -35,6 +36,14 @@ H = None
 def init(host):
     global H
     H = host
+
+
+def asked(rid):
+    """The person's last words in the reply that is being written, for the design review."""
+    with lock:
+        reply = next((r for r in replies.values() if rid and r.rid == rid and not r.done), None)
+    said = list(user_requests(reply)) if reply else []
+    return "\n".join(x for x in said[-2:] if x.strip())
 
 
 def add_files(rid, files):
@@ -233,7 +242,7 @@ def user_requests(reply):
         content = message.get("content")
         text = content if isinstance(content, str) else " ".join(
             part.get("text", "") for part in content or [] if isinstance(part, dict))
-        yield re.split(r"\n\n\[(?:Note from the chat app|Lessons from your own)", text, maxsplit=1)[0]
+        yield re.split(r"\n\n\[(?:Note from the chat app|Lessons from your own|Alter mockup guidance)", text, maxsplit=1)[0]
 
 
 def verdict(r, rounds):
@@ -317,6 +326,11 @@ def run_pinned(r):
             offset = max([offset, *[t["round"] + 1 for t in got.tools if isinstance(t.get("round"), int)]])
             if got.error:
                 return
+            back = design.owed(f"chat {rid}")                            # a page it designed: the review's open points come before the end
+            if back and not r.stop.is_set():
+                r.say("\n\n*The design review still has open points, fixing them:*\n\n")
+                body = {**body, "messages": [*body["messages"], *got.messages(), {"role": "user", "content": back}]}
+                continue
             if not r.goal or not any(x.tools for x in rounds):           # a plain answer is not checked
                 how = "plain"
                 return

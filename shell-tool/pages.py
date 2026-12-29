@@ -13,6 +13,7 @@ import threading
 import time
 
 import alter_paths as AP
+import design
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, unquote, urlsplit
 
@@ -74,10 +75,21 @@ def save(title, html):
     return path
 
 
-def tool(args, by="chat", resolve=None, private=False, on_file=None):
-    """-> (text for the model, failed)"""
+def tool(args, by="chat", resolve=None, private=False, on_file=None, key=None, asked=""):
+    """-> (text for the model, failed). key: the request it belongs to; asked: its words, for the design review."""
     title, html, path = str(args.get("title") or "").strip(), args.get("html"), str(args.get("path") or "").strip()
     try:
+        if args.get("edits") and not (isinstance(html, str) and html.strip()):      # small changes to a page made before
+            target = (resolve(path) if resolve else path) if path else os.path.join(DIR, slug(title or "page") + ".html")
+            if path and os.path.dirname(os.path.realpath(target)) != os.path.realpath(DIR):
+                return "error: edits are for pages made with html. Change this file with the edit tools, then call show_page with its path.", True
+            if not os.path.isfile(target):
+                return f"error: there is no page called {title!r} yet. Give html, or the title it was made with.", True
+            with open(target, encoding="utf-8") as f:
+                html = design.edited(f.read(), args["edits"])
+            title = title or os.path.basename(target)[:-5]
+            if slug(title) + ".html" != os.path.basename(target):
+                title = os.path.basename(target)[:-5]
         if isinstance(html, str) and html.strip():
             if len(html.encode()) > MAX_HTML:
                 return "error: the page is larger than 4 MB", True
@@ -87,18 +99,25 @@ def tool(args, by="chat", resolve=None, private=False, on_file=None):
         elif path:
             path = resolve(path) if resolve else path
         else:
-            return "error: give html (a complete page) or the path of an .html file", True
+            return "error: give html (a complete page), edits to a page made before, or the path of an .html file", True
         e = show(path, title, str(args.get("device") or ""), by, private)
         if on_file:
             on_file(e)
     except (ValueError, OSError) as ex:
         return f"error: {ex}", True
     review = ""
-    if by == "chat" and args.get("review") is True and isinstance(html, str) and html.strip():
+    if design.wanted(key, e["path"]):
+        try:
+            with open(e["path"], encoding="utf-8", errors="replace") as f:
+                page = design.inline(f.read(MAX_HTML), os.path.dirname(e["path"]))
+            review = "\n\n" + design.review(page, e["path"], e["title"], key, asked, args.get("review_action"))
+        except (OSError, ValueError) as ex:
+            review = f" It could not be reviewed ({type(ex).__name__})."
+    elif by == "chat" and args.get("review") is True and isinstance(html, str) and html.strip():
         from mockup_browser import installed_review
         review = " " + installed_review(html, args.get("review_action"))
     return (f"Shown live in the Preview panel next to the chat ({e['device']} size) and saved as {e['path']}. The person sees it now: do not open it in a browser or repeat its code. "
-            "To change it, call show_page again with the same title and the whole new page." + review), False
+            "To change it, call show_page again with the same title and edits (a list of {old, new}, each old text exactly as in the page), or the whole new page." + review), False
 
 
 HTML_PATH = re.compile(r"""["']([A-Za-z]:[\\/][^"'<>|*?\r\n]+?\.html?)["']|([A-Za-z]:[\\/][^\s"'<>|*?]+?\.html?)\b""", re.I)

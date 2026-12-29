@@ -57,8 +57,11 @@
   const MOCKUP_GUIDE = {
     "design": "For this mockup, choose a clear primary action, a consistent type and spacing scale, and a restrained palette. Use an existing design brief or supplied reference when present. Design the main flow and its relevant empty, selected, or error state. Use semantic controls, visible focus, responsive CSS, and wrap long text. Keep the preview self-contained with inline styles and scripts.",
     "picker": "Project picker reference: use a compact dialog header, a Recent projects list with strong names and secondary paths, then a Browse folders section with breadcrumbs, search, and a folder list. Put Clone from GitHub in its own quieter section. Use two columns where space permits and stack them on phones. Separate the body from a footer containing the selected path and the primary Open project action. Keep long paths readable without forcing horizontal scroll.",
-    "review": "When first calling show_page with this mockup, set review to true. If a button performs the main interaction from the initial screen, supply review_action with its exact accessible name as button and the new visible result as expected_text. Read the returned desktop and phone checks. Fix any actionable issues in one replacement using the same title and review true. If browser review is unavailable, say so briefly and leave the preview available."
+    "review": "When first calling show_page with this mockup, set review to true. If a button performs the main interaction from the initial screen, supply review_action with its exact accessible name as button and the new visible result as expected_text. Read the returned desktop and phone checks. Fix any actionable issues in one replacement using the same title and review true. If browser review is unavailable, say so briefly and leave the preview available.",
+    "design_mode": "Call design_guide first with the kind that fits, and follow it. Then call show_page with the whole page. Alter opens it at computer and phone size, looks at it and answers with a design review: fix its points with show_page, the same title and edits, until it passes or says it was the last review. If a button performs the main interaction from the initial screen, supply review_action with its exact accessible name as button and the new visible result as expected_text."
   };
+  const DESIGN_NOTE = "\n\n[Note from the chat app, not written by the user: design mode is on. If this message asks for something to look at, such as a website, app screen, dashboard, mockup or a designed document, " +
+    "do this; otherwise ignore this note. ";
   function addMockupGuide(out) {
     const index = out.findLastIndex((message) => message.role === "user");
     if (index < 0) return;
@@ -67,7 +70,16 @@
       Array.isArray(user.content) ? user.content.filter((part) => part.type === "text").map((part) => part.text).join("\n") : "";
     const wantsMockup = /\b(?:mock[ -]?ups?|wireframes?|prototypes?)\b/i.test(text) &&
       /\b(?:create|build|design|make|show|draft|generate|revise|update|change|preview|improve|redesign)\b/i.test(text);
-    if (!wantsMockup) return;
+    const page = /\b(?:web ?sites?|web ?pages?|landing pages?|home ?pages?|app (?:screens?|ui|design)|(?:mobile|phone|web) app (?:ui|design|screens?)|dashboards?|user interface|ui design|brochures?|flyers?|posters?)\b/i.test(text) &&
+      /\b(?:design|redesign|mock)/i.test(text);
+    const guided = hasTool("design_guide"), mode = guided && W.AlterDesignMode === true;
+    if (!wantsMockup && !mode && !(guided && page)) return;
+    if (guided) {
+      const known = /\b(?:project|folder) picker\b|\bchoose a project\b/i.test(text) ? MOCKUP_GUIDE.picker + " " : "";
+      const add = wantsMockup || page ? "\n\n[Alter mockup guidance] " + known + MOCKUP_GUIDE.design_mode : DESIGN_NOTE + MOCKUP_GUIDE.design_mode + "]";
+      out[index] = {...user, content: typeof user.content === "string" ? user.content + add : [...user.content, {type: "text", text: add}]};
+      return;
+    }
     const picker = /\b(?:project|folder) picker\b|\bchoose a project\b/i.test(text);
     const guide = "\n\n[Alter mockup guidance] " + MOCKUP_GUIDE.design + (picker ? " " + MOCKUP_GUIDE.picker : "") + " " + MOCKUP_GUIDE.review;
     out[index] = {...user, content: typeof user.content === "string" ? user.content + guide :

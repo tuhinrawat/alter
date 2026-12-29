@@ -150,11 +150,14 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "A short name; the same name again replaces the page"},
          "html": {"type": "string", "description": "The complete page"}, "path": {"type": "string", "description": "Instead of html: an existing .html file"},
+         "edits": {'type': 'array', 'description': 'Instead of html: small changes to the page made before with this title. Each old text must stand in it exactly once.', 'items': {'type': 'object', 'properties': {'old': {'type': 'string'}, 'new': {'type': 'string'}}, 'required': ['old', 'new']}},
          "device": {"type": "string", "enum": ["desktop", "phone"], "description": "phone for a mobile app"},
          "review": {"type": "boolean", "description": "Check a Chat mockup at desktop and phone widths; use with inline HTML."},
          "review_action": {"type": "object", "description": "Optional simulated button action to check from the initial screen.",
                            "properties": {"button": {"type": "string"}, "expected_text": {"type": "string"}},
                            "required": ["button", "expected_text"]}}, "required": ["title"]}},
+    {"name": "design_guide", "description": "Call this FIRST whenever the person wants something designed: a website, landing page, app screen, mockup, prototype, dashboard, or a document that should look good. It gives the design rules and a starter template, and from then on every show_page is opened at computer and phone size, looked at and answered with what to fix.",
+     "inputSchema": {"type": "object", "properties": {"kind": {'type': 'string', 'enum': ['website', 'mobile', 'dashboard', 'document'], 'description': 'mobile: phone app screens. dashboard: web apps and tools. document: proposals, reports, CVs, letters, brochures'}}, "required": ["kind"]}},
     {"name": "use_browser", "description": "Do something on websites in Alter's own browser: read and summarise the person's signed-in accounts (such as Gmail, Kite, GitHub), look something up on a particular site, or try out a web app on localhost. A helper does the whole task, also finding out whether the page can be reached, and reports back. One task takes any number of websites: for the same facts from several sites or pages give all the addresses in one task, never one task for each site. For a general question a web search is faster.",
      "inputSchema": {"type": "object", "properties": {"task": {"type": "string", "description": 'What the person asked for, with every name, number, address and limit they gave, because the helper sees nothing of this conversation. Keep it short and add nothing: no extra details to report, no steps.'}, "wait": {'type': 'boolean', 'description': 'false: it goes on by itself while the conversation continues. Use false when the person wants to keep talking, or asks for several things at once; leave it out when the answer needs the result'}}, "required": ["task"]}},
     {"name": "use_apps", "description": 'Work Windows desktop apps through their buttons and fields, for example Calculator, Word, Excel or a business app: open apps, fill in forms, read what they show. A helper does the whole task, also finding the right open window, and reports back. If a command or a script can do it (finding or changing files), use run_command instead; for a new Excel or Word file use make_report. When a form holds a choice you have to work out (which supplier, which date), first check every option against every condition the person gave, and start this only when the choice is final, because a saved form can be an order.',
@@ -192,7 +195,9 @@ def handle(msg):
             elif name in ("find_files", "change_files", "pc_settings", "morning_brief", "read_long", "job_plan"):
                 r = call("/pc-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=3600 if name == "read_long" else 650)
             elif name == "show_page":
-                r = call("/page-tool", {"arguments": args}, timeout=30)
+                r = call("/page-tool", {"arguments": args}, timeout=240)      # a design is opened and looked at first
+            elif name == "design_guide":
+                r = call("/design-tool", {"arguments": args}, timeout=20)
             elif name in ("use_browser", "use_apps", "computer_result"):
                 r = call("/computer-tool", {"name": name, "arguments": args, "call_id": str(mid)}, timeout=640)
             else:

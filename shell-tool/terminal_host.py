@@ -51,6 +51,7 @@ import files                        # noqa: E402  finding and changing files
 import pc_settings                  # noqa: E402  everyday Windows settings
 import jobplan                      # noqa: E402
 import workfolder                   # noqa: E402  the folder Chat works in, picked next to the message box
+import design                       # noqa: E402  design mode: guide, templates and the review of a page (its rounds live in memory: never hot-reloaded)
 import autoapprove                  # noqa: E402  the person's switch that answers every card with yes
 import metrics                      # noqa: E402  what each request went through, for the Analytics panel  the plan of a longer job and its one yes (job_plan)
 import prices                       # noqa: E402  daily prices and what they show (price_data)
@@ -680,6 +681,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("GET", u, mod=metrics)
         if u.path.startswith("/autoapprove/"):
             return self._notify("GET", u, mod=autoapprove)
+        if u.path.startswith("/design/"):
+            return self._notify("GET", u, mod=design)
         if u.path.startswith("/workfolder/"):
             return self._notify("GET", u, mod=workfolder)
         if u.path.startswith("/replies/"):
@@ -814,6 +817,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._notify("POST", u, body, mod=metrics)
         if u.path.startswith("/autoapprove/"):
             return self._notify("POST", u, body, mod=autoapprove)
+        if u.path.startswith("/design/"):
+            return self._notify("POST", u, body, mod=design)
         if u.path.startswith("/workfolder/"):
             return self._notify("POST", u, body, mod=workfolder)
         if u.path.startswith("/replies/"):
@@ -932,9 +937,12 @@ class Handler(BaseHTTPRequestHandler):
             done("make_report", text, err)
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/page-tool":
-            text, err = pages.tool(body.get("arguments") or {}, "chat", resolve=workfolder.resolve, private=outbound.holds_private(),
+            text, err = pages.tool(body.get("arguments") or {}, "chat", resolve=workfolder.resolve, private=outbound.holds_private(), key=f"chat {rid}", asked=replies.asked(rid),
                                    on_file=lambda page: replies.add_files(rid, [artifacts.record(
                                        page["path"], title=page["title"], preview=True, private=page["private"])]))
+            return self._reply(200, {"text": text, "isError": err})
+        if u.path == "/design-tool":
+            text, err = design.guide(body.get("arguments") or {}, f"chat {rid}")
             return self._reply(200, {"text": text, "isError": err})
         if u.path == "/job/read":
             text, err = job_status(str(body.get("job_id") or ""), body.get("lines"))
@@ -1011,6 +1019,7 @@ def main():
     files.init(sys.modules[__name__])
     jobplan.init(sys.modules[__name__])
     autoapprove.init(sys.modules[__name__])
+    design.init(sys.modules[__name__])
     workfolder.init(sys.modules[__name__])
     metrics.ON = True                                                 # this is the real host: requests are recorded
     pc_settings.init(sys.modules[__name__])

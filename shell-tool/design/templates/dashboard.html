@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deliveries, Northgate depot</title>
+<style>
+:root{--bg:#f3f4f6;--surface:#fff;--ink:#1b2430;--muted:#55606e;--line:#d9dde3;--accent:#0b6b62;--on-accent:#fff;--late:#a32912;--late-bg:#fce8e2;--ok:#1c6338;--ok-bg:#e1f2e6;
+ --font:"Segoe UI Variable Text","SF Pro Text",system-ui,Roboto,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--font);display:grid;grid-template-columns:208px 1fr;min-height:100vh}
+h1,h2,p{margin:0}h1{font-size:1.6rem;letter-spacing:-.01em}h2{font-size:1.05rem}button,input{font:inherit;color:inherit}.muted{color:var(--muted)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+aside{background:var(--ink);color:#fff;padding:20px 12px}aside strong{display:block;padding:0 12px 20px;font-size:1.05rem}
+aside a{display:flex;align-items:center;min-height:44px;padding:0 12px;border-radius:6px;color:#d5dbe3;text-decoration:none}aside a[aria-current]{background:#34404f;color:#fff;font-weight:600}
+main{padding:28px 32px;min-width:0}.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px}
+.primary{min-height:44px;padding:0 18px;border:0;border-radius:6px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer}
+/* the one number that needs action is large; the rest supports it */
+.now{display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:32px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:24px;margin:24px 0}
+.big{font-size:3.4rem;line-height:1;font-weight:700;color:var(--late);font-variant-numeric:tabular-nums}.now svg{width:100%;height:auto}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px}
+.bar input{flex:1 1 200px;min-height:44px;padding:0 12px;border:1px solid #8a95a3;border-radius:6px;background:var(--surface)}
+.seg{display:flex;border:1px solid #8a95a3;border-radius:6px;overflow:hidden}.seg button{min-height:44px;padding:0 16px;border:0;background:var(--surface);cursor:pointer}.seg [aria-pressed=true]{background:var(--ink);color:#fff}
+.box{background:var(--surface);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--muted);font-weight:600;font-size:.875rem}tbody tr:last-child td{border:0}tbody tr:hover{background:#f8f9fb}
+.num{text-align:right;font-variant-numeric:tabular-nums}.tag{display:inline-block;padding:2px 10px;border-radius:4px;font-weight:600;font-size:.875rem}.Late{background:var(--late-bg);color:var(--late)}.On{background:var(--ok-bg);color:var(--ok)}
+.none{padding:40px 16px;text-align:center}
+@media(max-width:800px){.now text{font-size:20px}body{display:block}aside{padding:8px 12px;display:flex;align-items:center;overflow-x:auto}aside strong{padding:0 12px 0 4px;white-space:nowrap}main{padding:20px 16px}.now{grid-template-columns:1fr;gap:20px;padding:16px}
+ thead{position:absolute;left:-9999px}tr{display:grid;grid-template-columns:1fr auto;padding:12px 16px;border-bottom:1px solid var(--line)}td{border:0;padding:2px 0}td:nth-child(even){text-align:right}}
+</style>
+</head>
+<body>
+<aside><strong>Northgate</strong><nav aria-label="Main" style="display:contents"><a href="#" aria-current="page">Deliveries</a><a href="#">Drivers</a><a href="#">Vans</a></nav></aside>
+<main>
+<div class="top"><div><h1>Deliveries today</h1><p class="muted">Tuesday 14 May, updated 11:20</p></div><button class="primary" id="call">Message late drivers</button></div>
+<section class="now" aria-label="Late deliveries"><div><p class="big" id="late">3</p><h2 style="margin-top:8px">running late</h2><p class="muted">Most since 10:00, when the ring road closed.</p></div>
+ <svg viewBox="0 0 560 150" role="img" aria-label="Late deliveries by hour: 0 at 7, 0 at 8, 1 at 9, 4 at 10, 3 at 11"><g stroke="#d9dde3"><path d="M30 20H550M30 70H550M30 120H550"/></g><g font-size="13" fill="#55606e"><text x="4" y="24">4</text><text x="4" y="74">2</text><text x="4" y="124">0</text><text x="66" y="143">7:00</text><text x="166" y="143">8:00</text><text x="266" y="143">9:00</text><text x="362" y="143">10:00</text><text x="462" y="143">11:00</text></g>
+ <g fill="#b9c1cb"><rect x="60" y="117" width="44" height="3"/><rect x="160" y="117" width="44" height="3"/><rect x="260" y="95" width="44" height="25"/><rect x="360" y="20" width="44" height="100"/></g><rect x="460" y="45" width="44" height="75" fill="#a32912"/></svg></section>
+<div class="bar"><input type="search" aria-label="Search deliveries" placeholder="Search customer or driver"><div class="seg" role="group" aria-label="Show"><button aria-pressed="true">All</button><button aria-pressed="false">Late</button><button aria-pressed="false">On time</button></div></div>
+<div class="box"><table><thead><tr><th>Customer</th><th>Status</th><th>Driver</th><th class="num">Due</th></tr></thead><tbody></tbody></table><div class="none" hidden><h2>No delivery matches</h2><p class="muted">Clear the search or choose All.</p></div></div>
+<p role="status" id="said" style="margin-top:16px;font-weight:600"></p>
+</main>
+<script>
+const rows=[["Orchard Dental","Late","Mina Okafor","10:45"],["Bell & Sons Bakery","Late","Tom Reyes","11:00"],["Kestrel Primary School","Late","Mina Okafor","11:10"],["Hollis Pharmacy","On time","Ada Lund","11:40"],["Fern Street Clinic","On time","Tom Reyes","12:15"],["Marsh Hardware","On time","Ada Lund","13:00"]];
+const $=s=>document.querySelector(s);let show="All";
+function draw(){const q=$("input").value.toLowerCase(),r=rows.filter(x=>(show==="All"||x[1]===show)&&(x[0]+x[2]).toLowerCase().includes(q));
+ $("tbody").replaceChildren(...r.map(x=>{const t=document.createElement("tr");x.forEach((v,i)=>{const d=document.createElement("td");if(i===1){const s=document.createElement("span");s.className="tag "+v.split(" ")[0];s.textContent=v;d.append(s)}else d.textContent=v;if(i===3)d.className="num";t.append(d)});return t}));$(".none").hidden=r.length>0;$("table").hidden=!r.length}
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{show=b.textContent;document.querySelectorAll(".seg button").forEach(x=>x.setAttribute("aria-pressed",x===b));draw()});
+$("input").oninput=draw;$("#call").onclick=()=>{$("#said").textContent="Message sent to Mina Okafor and Tom Reyes."};draw();
+</script>
+</body>
+</html>

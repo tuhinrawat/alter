@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harrow Cycle Works</title>
+<style>
+:root{--bg:#eef1ea;--surface:#fff;--ink:#17251f;--muted:#4c5d54;--line:#c5cfc6;--accent:#b3271e;--on-accent:#fff;
+ --display:Bahnschrift,"DIN Alternate","Roboto Condensed",sans-serif;--body:"Segoe UI Variable Text","SF Pro Text",system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--body)}
+.wrap{width:min(1120px,100% - 40px);margin-inline:auto}
+h1,h2,h3{font-family:var(--display);line-height:1.05;margin:0;text-wrap:balance}
+h1{font-size:clamp(2.7rem,7vw,5.2rem);letter-spacing:-.02em}h2{font-size:clamp(1.7rem,3.4vw,2.5rem)}h3{font-size:1.2rem;line-height:1.25}
+p{margin:0;max-width:62ch}a{color:inherit}.muted{color:var(--muted)}
+.skip{position:absolute;left:-999px}.skip:focus{left:20px;top:12px;background:var(--surface);padding:8px 12px;z-index:9}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+header .wrap{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-block:16px}
+.name{font:600 1.25rem var(--display);text-decoration:none}
+nav{display:flex;gap:24px}nav a{padding:12px 0;text-decoration-thickness:1px;text-underline-offset:5px}
+.button{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border:0;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 1rem var(--body);text-decoration:none;cursor:pointer}
+.button:hover{filter:brightness(.9)}
+.hero{display:grid;grid-template-columns:1.05fr 1fr;gap:48px;align-items:center;padding-block:48px 72px}
+.hero p{font-size:1.2rem;margin:24px 0 32px}.hero svg{width:100%;height:auto;display:block}
+.prices{background:var(--surface);padding-block:72px}.split{display:grid;grid-template-columns:1fr 1.7fr;gap:48px}
+dl{margin:0}dl div{display:grid;grid-template-columns:1fr auto;gap:4px 24px;padding:16px 0;border-top:1px solid var(--line)}
+dt{font-weight:600}dl .price{margin:0;font:600 1.25rem var(--display)}dl .what{margin:0;grid-column:1/-1;color:var(--muted)}
+.visit{padding-block:72px}form{display:grid;gap:16px;max-width:440px}label{display:grid;gap:4px;font-weight:600}
+input,select{font:inherit;min-height:48px;padding:0 12px;border:1px solid var(--muted);border-radius:4px;background:var(--surface);color:var(--ink);width:100%}
+output{font-weight:600}address{font-style:normal;margin-top:16px}
+footer{border-top:1px solid var(--line);padding-block:24px}
+@media(max-width:760px){.hero,.split{grid-template-columns:1fr;gap:32px}.hero{padding-block:24px 48px}.prices,.visit{padding-block:48px}nav a:not(:last-child){display:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap"><a class="name" href="#main">Harrow Cycle Works</a><nav aria-label="Main"><a href="#prices">Prices</a><a href="#visit">Book a repair</a></nav></div></header>
+<main id="main">
+<section class="hero wrap">
+ <div><h1>Back on your bike by Friday.</h1><p>Bring it in by Tuesday evening. We phone you with a fixed price before we touch a bolt.</p><a class="button" href="#visit">Book a repair</a></div>
+ <!-- one drawn picture of the subject, in the page's own colours -->
+ <svg viewBox="0 0 520 330" role="img" aria-label="Drawing of a road bike on a repair stand" fill="none" stroke="#17251f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M0 306h520" stroke="#c5cfc6"/><path d="M262 306V120M214 306h96" stroke="#8b9a90"/>
+  <circle cx="118" cy="214" r="84"/><circle cx="402" cy="214" r="84"/><circle cx="118" cy="214" r="9" fill="#17251f"/><circle cx="402" cy="214" r="9" fill="#17251f"/>
+  <g stroke="#b3271e" stroke-width="10"><path d="M118 214l92-118h138l-96 118zM252 214L200 74M348 96l54 118M348 96l-10-32"/></g>
+  <path d="M172 72h54M338 64h34c20 0 20 30 0 30"/><circle cx="252" cy="214" r="20" fill="#eef1ea"/><path d="M252 214l24 34m-8 2h18"/>
+ </svg>
+</section>
+<section class="prices" id="prices"><div class="wrap split">
+ <div><h2>What it costs</h2><p class="muted" style="margin-top:16px">Labour included. Parts are extra, and you agree to them first.</p></div>
+ <dl>
+  <div><dt>Safety check</dt><dd class="price">£25</dd><dd class="what">Brakes, gears, bolts and tyres, while you wait</dd></div>
+  <div><dt>Full service</dt><dd class="price">£85</dd><dd class="what">Stripped, cleaned, greased and rebuilt in three days</dd></div>
+  <div><dt>Puncture</dt><dd class="price">£12</dd><dd class="what">New tube included, usually within the hour</dd></div>
+ </dl></div></section>
+<section class="visit wrap split" id="visit">
+ <div><h2>Book a repair</h2><address>8 Mill Lane, Harrow<br><a href="tel:+442055501420">020 5550 1420</a><br>Tuesday to Saturday, 9:00 to 18:00</address></div>
+ <form><label>Your name<input name="name" autocomplete="name" required></label><label>Phone<input name="phone" type="tel" autocomplete="tel" required></label>
+  <label>What does it need?<select name="job"><option>Safety check</option><option>Full service</option><option>Puncture</option><option>I am not sure</option></select></label>
+  <div><button class="button">Request a slot</button></div><output aria-live="polite"></output></form>
+</section>
+</main>
+<footer><div class="wrap muted">Harrow Cycle Works, 8 Mill Lane, Harrow</div></footer>
+<script>
+document.querySelector("form").addEventListener("submit",e=>{e.preventDefault();const f=e.target;f.querySelector("output").textContent=`Thanks, ${f.name.value}. We will ring ${f.phone.value} today to agree a time.`});
+</script>
+</body>
+</html>
